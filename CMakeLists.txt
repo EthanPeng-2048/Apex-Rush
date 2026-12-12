@@ -209,6 +209,13 @@ add_executable(rpc-pileup-tests
 target_link_libraries(rpc-pileup-tests PRIVATE rush-physics-core)
 add_test(NAME rpc-pileup COMMAND rpc-pileup-tests --cars 40 --seconds 2)
 
+# Penetration resolution: sunk box must rise, overlap stack must separate.
+add_executable(rpc-penetration-tests
+    rush-engine/third_party/rush-physics-core/tests/test_penetration.cpp
+)
+target_link_libraries(rpc-penetration-tests PRIVATE rush-physics-core)
+add_test(NAME rpc-penetration COMMAND rpc-penetration-tests)
+
 # Ray-index conformance: BVH vs static-grid+sweep vs brute force, plus injected
 # factory (proves the rpcRayIndex seam). Fails on any closest-hit mismatch.
 add_executable(rpc-ray-index-tests
@@ -216,6 +223,13 @@ add_executable(rpc-ray-index-tests
 )
 target_link_libraries(rpc-ray-index-tests PRIVATE rush-physics-core)
 add_test(NAME rpc-ray-index COMMAND rpc-ray-index-tests)
+
+# Gates must prove the ROOT cure: no velocity clips anywhere in the suite
+# (production keeps the clamp as a bug-safety net only).
+set_tests_properties(
+    drive-test rpc-compute-aabb rpc-pileup rpc-penetration rpc-ray-index
+    PROPERTIES ENVIRONMENT "RPC_NO_VELOCITY_CLIP=1"
+)
 
 if(WIN32)
     # iphlpapi: discovery reads the interface table to derive subnet broadcasts.
