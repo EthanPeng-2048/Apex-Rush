@@ -2755,6 +2755,10 @@ int main(int argc, char** argv) {
     int netHostCode = -1;
     int netJoinCode = -1;
     const char* netJoinIp = nullptr;
+    // --game-port: override net.game_port/discovery_port. Needed when the
+    // default falls inside a Windows excluded UDP range (Hyper-V/WSL shift
+    // these ranges; bind then fails with WSA error 0).
+    int gamePort = 0;
     // --player <name>: explicit identity for LAN play and automation. Highest
     // priority name source (see Game::ChosenPlayerName).
     const char* playerName = nullptr;
@@ -2773,6 +2777,8 @@ int main(int argc, char** argv) {
             netAuto = true;
         } else if (std::strcmp(argv[i], "--net-seconds") == 0 && i + 1 < argc) {
             netSeconds = std::max(1, std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--game-port") == 0 && i + 1 < argc) {
+            gamePort = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--net-host") == 0) {
             netHostCode = 0;
             if (i + 1 < argc && argv[i + 1][0] != '-') netHostCode = std::atoi(argv[++i]);
@@ -2838,6 +2844,10 @@ int main(int argc, char** argv) {
     }
     if (settingsShot) config.SetString("race", "settings_qa", "true");
     if (netAuto) config.SetString("net", "autostart_race", "true");
+    if (gamePort > 0 && gamePort < 65535) {
+        config.SetString("net", "game_port", std::to_string(gamePort));
+        config.SetString("net", "discovery_port", std::to_string(gamePort + 1));
+    }
 
     // JobSystem width: deterministic serial for drive-test; native parallel
     // pool for bench (async performance) and interactive play. Emscripten
