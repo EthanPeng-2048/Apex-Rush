@@ -165,6 +165,7 @@ add_executable(apex-rush
     src/game/Track.cpp
     src/game/Game.cpp
     src/game/net/NetCars.cpp
+    src/game/net/Rc1Cars.cpp
     src/game/net/LanGame.cpp
     src/net/protocol/wire_codec.cpp
     src/net/identity.cpp

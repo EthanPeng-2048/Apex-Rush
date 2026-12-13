@@ -17,6 +17,7 @@ import rush.engine.job;
 
 #include "audio/MiniaudioAudio.h"
 #include "game/Game.h"
+#include "game/net/Rc1Cars.h"
 #include "net/net_selftest.h"
 #include "net/rc1/rc1_selftest.h"
 import rush.engine.physics;
@@ -2153,12 +2154,9 @@ int RunParamsDigestTest() {
 }
 
 // ---------------------------------------------------------------------------
-// Client rollback (docs/online/roadmap.md M5, architecture §4): the client must
-// replay its unconfirmed inputs on top of the authority instead of snapping to
-// it, and the same authority must never be applied twice. Driven directly
-// through LocalPredictor on a real car — the failure mode this guards against
-// (authority re-applied every frame, no replay) is invisible to any test that
-// only looks at the final position of a single snapshot.
+// RC1 remote fleet (system-rc1.md §5–§6): isomorphic dynamic bodies + hard-snap
+// anchors. Remotes must be real Vehicles (shovable), not mass=0 proxies; OnAnchor
+// hard-snaps R while viewOff keeps the drawn pose continuous.
 // ---------------------------------------------------------------------------
 
 static std::unique_ptr<IPhysicsWorld> MakeTestWorld(const char* engine, float stepDt) {
@@ -2166,6 +2164,154 @@ static std::unique_ptr<IPhysicsWorld> MakeTestWorld(const char* engine, float st
     if (std::strcmp(engine, "rpc") == 0) return std::make_unique<RushPhysicsCore>(stepDt);
     return std::make_unique<Qu3eWorld>(stepDt);
 }
+
+int RunRc1RemoteTestForEngine(const char* engine) {
+    int failures = 0;
+    auto check = [&failures, engine](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] rc1remote[%s]: %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL",
+                    engine, what, got, want);
+        if (!ok) ++failures;
+    };
+
+    constexpr float dt = 1.f / 240.f;
+    auto world = MakeTestWorld(engine, dt);
+    if (!world) return 1;
+    world->SetGravity({0.f, -9.81f, 0.f});
+
+    BodyDesc ground;
+    ground.halfExtents = Vec3{600.f, 0.5f, 600.f};
+    ground.mass = 0.f;
+    ground.friction = 1.f;
+    ground.transform.position = Vec3{0.f, -0.5f, 0.f};
+    (void)world->CreateBody(ground);
+
+    std::array<Transform, net::kMaxCars> grid{};
+    grid[0].position = Vec3{-2.f, 0.9f, 0.f};
+    grid[1].position = Vec3{2.f, 0.9f, 0.f};
+
+    VehicleParams params;
+    Vehicle local;
+    local.Spawn(*world, grid[0], params);
+
+    Rc1RemoteFleet fleet;
+    fleet.Build(*world, grid, params, /*localSeat=*/0, /*carCount=*/2);
+    check(fleet.ActiveCount() == 1, "one remote spawned", static_cast<float>(fleet.ActiveCount()),
+          1.f);
+
+    auto* remote = fleet.Find(1);
+    check(remote != nullptr, "remote seat 1 present", remote ? 1.f : 0.f, 1.f);
+    if (!remote) {
+        fleet.Dispose(*world);
+        return failures;
+    }
+
+    check(remote->vehicle().Chassis() != kInvalidBody, "remote has chassis",
+          remote->vehicle().Chassis() != kInvalidBody ? 1.f : 0.f, 1.f);
+
+    for (int i = 0; i < 120; ++i) {
+        local.Update(CarInput{}, dt);
+        fleet.PhysicsStep(dt);
+        world->Step(dt);
+    }
+
+    CarInput throttle;
+    throttle.throttle = 0.7f;
+    for (int i = 0; i < 180; ++i) {
+        local.Update(throttle, dt);
+        fleet.PhysicsStep(dt);
+        world->Step(dt);
+    }
+
+    VehicleSnapshotState snap = remote->vehicle().SaveState();
+    net::rc1::NetCarState wire;
+    PackNetCarState(snap, wire);
+
+    const Transform drawnBefore = remote->DrawnTransform();
+    const Vec3 posBefore = remote->vehicle().State().transform.position;
+
+    net::rc1::NetCarState far = wire;
+    far.xMm += 20'000;
+    net::rc1::NetInputFrame held{};
+    const bool snapped = remote->OnAnchor(/*k=*/0, /*localStep=*/0, far, held, dt);
+    check(snapped, "anchor hard-snaps", snapped ? 1.f : 0.f, 1.f);
+
+    const Vec3 posAfter = remote->vehicle().State().transform.position;
+    const float jump = Length(posAfter - posBefore);
+    check(jump > 10.f, "R moved to authority (hard snap)", jump, 20.f);
+
+    // viewOff clamps to 2.5 m: drawn lands (jump − 2.5) from the old drawn pose.
+    // The residual visual jump on a 20 m teleport is expected (§17伤口 / §5.3).
+    const Transform drawnAfter = remote->DrawnTransform();
+    const float drawJump = Length(drawnAfter.position - drawnBefore.position);
+    check(remote->Offset().PosMagnitude() > 2.4f && remote->Offset().PosMagnitude() <= 2.51f,
+          "viewOff clamped to 2.5 m", remote->Offset().PosMagnitude(), 2.5f);
+    check(drawJump > jump - 3.f && drawJump < jump,
+          "drawn jump = R jump − clamped offset", drawJump, jump - 2.5f);
+
+    // Small correction from a clean offset: drawn must stay continuous (§5.3).
+    // (Saturation after a 20 m teleport is a separate case — clamp already tested.)
+    {
+        // Re-adopt current authority so viewOff is zeroed, then nudge 0.3 m.
+        VehicleSnapshotState s2 = remote->vehicle().SaveState();
+        net::rc1::NetCarState base;
+        PackNetCarState(s2, base);
+        remote->Adopt(base, held);
+        check(remote->Offset().PosMagnitude() == 0.f, "adopt clears viewOff",
+              remote->Offset().PosMagnitude(), 0.f);
+
+        net::rc1::NetCarState nearAuth = base;
+        nearAuth.xMm += 300;  // +0.3 m
+        const Transform d0 = remote->DrawnTransform();
+        remote->OnAnchor(1, 1, nearAuth, held, dt);
+        const Transform d1 = remote->DrawnTransform();
+        const float smallJump = Length(d1.position - d0.position);
+        check(smallJump < 0.05f, "small correction keeps drawn continuous", smallJump, 0.f);
+        check(remote->Offset().PosMagnitude() > 0.2f, "offset holds the 0.3 m error",
+              remote->Offset().PosMagnitude(), 0.3f);
+    }
+
+    // Isomorphic dynamic body: drop a heavy box straight onto the remote.
+    BodyDesc heavy;
+    heavy.halfExtents = Vec3{1.5f, 1.5f, 1.5f};
+    heavy.mass = 800.f;
+    heavy.friction = 0.6f;
+    const Vec3 remotePos = remote->vehicle().State().transform.position;
+    heavy.transform.position = remotePos + Vec3{0.f, 2.5f, 0.f};
+    const auto heavyBody = world->CreateBody(heavy);
+    check(heavyBody.has_value(), "heavy body created", heavyBody ? 1.f : 0.f, 1.f);
+
+    const Vec3 remoteBeforeHit = remote->vehicle().State().transform.position;
+    for (int i = 0; i < 240; ++i) {
+        local.Update(CarInput{}, dt);
+        fleet.PhysicsStep(dt);
+        world->Step(dt);
+    }
+    const float shoved = Length(remote->vehicle().State().transform.position - remoteBeforeHit);
+    // A kinematic/mass=0 proxy would not move under an 800 kg drop.
+    check(shoved > 0.01f, "remote is a dynamic body (gets shoved)", shoved, 0.f);
+
+    remote->SetAbsent(true);
+    for (int i = 0; i < 60; ++i) {
+        remote->PhysicsStep(dt);
+        world->Step(dt);
+    }
+    check(remote->Absent(), "absent flag sticks", remote->Absent() ? 1.f : 0.f, 1.f);
+    check(remote->vehicle().Chassis() != kInvalidBody, "absent car still collidable",
+          remote->vehicle().Chassis() != kInvalidBody ? 1.f : 0.f, 1.f);
+
+    fleet.Dispose(*world);
+    local.Despawn();
+    return failures;
+}
+
+// ---------------------------------------------------------------------------
+// Client rollback (docs/online/roadmap.md M5, architecture §4): the client must
+// replay its unconfirmed inputs on top of the authority instead of snapping to
+// it, and the same authority must never be applied twice. Driven directly
+// through LocalPredictor on a real car — the failure mode this guards against
+// (authority re-applied every frame, no replay) is invisible to any test that
+// only looks at the final position of a single snapshot.
+// ---------------------------------------------------------------------------
 
 int RunRollbackTestForEngine(const char* engine) {
     int failures = 0;
@@ -2346,6 +2492,7 @@ int RunDriveTest(Config& config) {
         const auto start = std::chrono::steady_clock::now();
         failures += RunDriveTestForEngine(config, engine);
         failures += RunRollbackTestForEngine(engine);
+        failures += RunRc1RemoteTestForEngine(engine);
         const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
         std::printf("drive-test[%s] wall time: %.2f s\n", engine, elapsed.count());
     }
