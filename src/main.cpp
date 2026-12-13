@@ -2904,6 +2904,7 @@ int main(int argc, char** argv) {
     int netHostCode = -1;
     int netJoinCode = -1;
     const char* netJoinIp = nullptr;
+    int netJoinPort = 0;  // optional host port for dual-instance loopback
     // --game-port: override net.game_port/discovery_port. Needed when the
     // default falls inside a Windows excluded UDP range (Hyper-V/WSL shift
     // these ranges; bind then fails with WSA error 0).
@@ -2937,6 +2938,7 @@ int main(int argc, char** argv) {
             netJoinCode = 0;
             if (i + 1 < argc && argv[i + 1][0] != '-') netJoinCode = std::atoi(argv[++i]);
             if (i + 1 < argc && argv[i + 1][0] != '-') netJoinIp = argv[++i];
+            if (i + 1 < argc && argv[i + 1][0] != '-') netJoinPort = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--drive-test") == 0) {
             driveTest = true;
         } else if (std::strcmp(argv[i], "--stress") == 0) {
@@ -3080,7 +3082,8 @@ int main(int argc, char** argv) {
         if (netHostCode >= 0) {
             if (!game.AutoHost(static_cast<std::uint16_t>(netHostCode))) return 1;
         } else if (!game.AutoJoin(static_cast<std::uint16_t>(netJoinCode),
-                                  netJoinIp ? netJoinIp : "")) {
+                                  netJoinIp ? netJoinIp : "",
+                                  static_cast<std::uint16_t>(netJoinPort))) {
             return 1;
         }
         const int frames = (netSeconds > 0 ? netSeconds : 10) * 60;
@@ -3162,7 +3165,9 @@ int main(int argc, char** argv) {
             return 1;
         }
     } else if (netJoinCode >= 0) {
-        if (!game.AutoJoin(static_cast<std::uint16_t>(netJoinCode), netJoinIp ? netJoinIp : "")) {
+        if (!game.AutoJoin(static_cast<std::uint16_t>(netJoinCode),
+                           netJoinIp ? netJoinIp : "",
+                           static_cast<std::uint16_t>(netJoinPort))) {
             std::fprintf(stderr, "net-join: failed to connect to room %d\n", netJoinCode);
             backend.Shutdown();
             return 1;
