@@ -116,8 +116,12 @@ include(FetchContent)
 # under .deps/) across build trees and across build/ wipes — the configure-time
 # GitHub clone was the "build hangs forever". Only the sources are shared; each
 # build tree keeps its own raylib-build (native vs emscripten must not clash).
+# Also accept a root-level raylib-src/ checkout (common on Linux/WSL where
+# .deps/ was never seeded and git clone has no network).
 if(EXISTS "${CMAKE_SOURCE_DIR}/.deps/raylib-src/CMakeLists.txt")
     set(FETCHCONTENT_SOURCE_DIR_RAYLIB "${CMAKE_SOURCE_DIR}/.deps/raylib-src")
+elseif(EXISTS "${CMAKE_SOURCE_DIR}/raylib-src/CMakeLists.txt")
+    set(FETCHCONTENT_SOURCE_DIR_RAYLIB "${CMAKE_SOURCE_DIR}/raylib-src")
 endif()
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(BUILD_GAMES OFF CACHE BOOL "" FORCE)

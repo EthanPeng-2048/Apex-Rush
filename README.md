@@ -46,22 +46,27 @@ sudo apt install clang lld ninja-build cmake git pkg-config \
     libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
     libgl1-mesa-dev                 # Vulkan 后端另加 libvulkan-dev
 
-CC=clang CXX=clang++ cmake --preset release-linux
+# 编译器名因发行版而异：Debian/Ubuntu 常见 clang++-20 / clang++-24（无裸 clang++ 软链）
+CC=clang-24 CXX=clang++-24 cmake --preset release-linux
 cmake --build --preset release-linux     # → build-linux/apex-rush
 ctest --preset release-linux             # rpc-* 物理测试，无需显示器
-./build-linux/apex-rush --net-selftest   # 无头网络自检
+./build-linux/apex-rush --rc1-selftest   # RC1 协议/会话自检（无头）
+./build-linux/apex-rush --net-selftest   # v4 网络自检
 ```
 
 - `linux` presets 不写死编译器，取 `CC` / `CXX`（缺省即系统 `cc` / `c++`）；
   装了多版本 clang 时用 `CC=clang-24 CXX=clang++-24`。
+- **raylib 源码种子**：配置期优先用 `.deps/raylib-src/`，否则用仓库根
+  `raylib-src/`（已检出的本地树）；两者都没有才会走 GitHub `FetchContent`
+  克隆——无网或克隆极慢时会像“卡死”。Linux/WSL 请先保证二者之一存在。
 - ThinLTO 需要 lld。配置期自动探测（含 Debian/Ubuntu 只有带版本号
   `ld.lld-20`、没有 `lld` 软链的情况）；找不到就只用 `-O3`，不报错。
   `-DAPEX_THIN_LTO=OFF` 可强制关闭。
 - raylib 内嵌的 GLFW 默认只编 X11 后端（Wayland 会话走 XWayland）；需要原生
   Wayland 时加 `-DAPEX_GLFW_WAYLAND=ON`（另需 wayland/xkbcommon 开发包）。
 - `--drive-test` 会开窗口，Linux 上需要 X11/Wayland 显示，无头机器用
-  `xvfb-run ./build-linux/apex-rush --drive-test`。`rpc-*` 测试与
-  `--net-selftest` 不需要。
+  `xvfb-run ./build-linux/apex-rush --drive-test`。`rpc-*` 测试、
+  `--rc1-selftest`、`--net-selftest` 不需要。
 - `web-single` 的最后一步打包仍用 PowerShell（要把多 MB 的 `.data` 做 base64），
   该 preset 需要 `pwsh`；普通桌面构建不需要。
 
