@@ -18,6 +18,7 @@ import rush.engine.job;
 #include "audio/MiniaudioAudio.h"
 #include "game/Game.h"
 #include "net/net_selftest.h"
+#include "net/rc1/rc1_selftest.h"
 import rush.engine.physics;
 import rush.engine.render;
 import rush.engine.input;
@@ -2747,6 +2748,7 @@ int main(int argc, char** argv) {
     double stressSeconds = 20.0;
     const char* stressEngine = "rpc";
     bool netSelfTest = false;
+    bool rc1SelfTest = false;
     int discoProbeSeconds = -1;
     int discoProbeRoom = 0;
     bool uiSelfTest = false;
@@ -2767,6 +2769,8 @@ int main(int argc, char** argv) {
             playerName = argv[++i];
         } else if (std::strcmp(argv[i], "--net-selftest") == 0) {
             netSelfTest = true;
+        } else if (std::strcmp(argv[i], "--rc1-selftest") == 0) {
+            rc1SelfTest = true;
         } else if (std::strcmp(argv[i], "--net-disco-probe") == 0) {
             discoProbeSeconds = 10;
             if (i + 1 < argc && argv[i + 1][0] != '-') discoProbeSeconds = std::atoi(argv[++i]);
@@ -2852,6 +2856,9 @@ int main(int argc, char** argv) {
     // JobSystem width: deterministic serial for drive-test; native parallel
     // pool for bench (async performance) and interactive play. Emscripten
     // has no pthreads in our build (no COOP/COEP) — always serial there.
+    if (rc1SelfTest) {
+        return RunRc1SelfTest();
+    }
     if (netSelfTest) {
         return RunNetSelfTest();
     }

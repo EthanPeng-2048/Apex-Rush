@@ -173,6 +173,8 @@ add_executable(apex-rush
     src/net/discovery.cpp
     src/net/session.cpp
     src/net/net_selftest.cpp
+    src/net/rc1/wire_codec.cpp
+    src/net/rc1/rc1_selftest.cpp
 )
 
 target_include_directories(apex-rush PRIVATE src third_party/miniaudio rush-engine/src)  # rush-engine/src: TEMP probe
