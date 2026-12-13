@@ -82,6 +82,13 @@ struct Rc1Config {
     // Physics rates for the race rules (system-rc1.md §2.6, §12).
     std::uint32_t hz = 240;
     std::uint32_t netHz = 120;
+    // §12 local [net] keys (not in buildSig unless noted).
+    std::uint32_t staleMs = 300;
+    float corrTauMs = 120.f;
+    float verifyEps = 0.05f;       // 0 = speed bands (§4.4)
+    std::uint8_t contactRunMax = 5;
+    std::uint32_t fullHz = 1;
+    bool enableTransferVerify = true;  // N3: switch separates verify cost
 };
 
 // Host + client sessions share this surface (tick / events / step epoch).

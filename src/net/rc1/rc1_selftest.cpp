@@ -6,10 +6,12 @@
 #include <vector>
 
 #include "net/rc1/rc1_selftest.h"
+#include "net/rc1/absent.h"
 #include "net/rc1/remote_car.h"
 #include "net/rc1/scoring.h"
 #include "net/rc1/session.h"
 #include "net/rc1/step.h"
+#include "net/rc1/verify.h"
 #include "net/rc1/wire.h"
 #include "net/discovery.h"
 #include "net/transport.h"
@@ -742,6 +744,105 @@ void TestScoring() {
     Check(StepsToMs(240, 1.f / 240.f) == 1000, "240 steps @240Hz = 1000ms");
 }
 
+void TestVerifyAndAbsent() {
+    using namespace apex::net::rc1;
+    std::printf("[verify/absent]\n");
+
+    // Position-only delta.
+    NetCarState a{};
+    a.xMm = 0;
+    NetCarState b{};
+    b.xMm = 50;  // 5 cm
+    Check(std::abs(PoseDeltaMm(a, b) - 0.05f) < 1e-4f, "PoseDeltaMm 50mm = 0.05m");
+
+    // Speed-band eps.
+    Check(VerifyEps(10.f) == 0.02f, "eps <20 m/s");
+    Check(VerifyEps(30.f) == 0.05f, "eps 20–50");
+    Check(VerifyEps(80.f) == 0.10f, "eps >50");
+    Check(VerifyEps(80.f, 0.03f) == 0.03f, "fixed eps override");
+
+    // Clean-air: prediction matches report → not suspect.
+    VerifyParams vp;
+    vp.spr = 2;
+    vp.dt = 1.f / 240.f;
+    vp.fixedEpsM = 0.05f;
+
+    // stepFn: advance x by 1000 mm per step (1 m/step) along +x.
+    auto stepFn = [](NetCarState& s, const NetInputFrame&, float) {
+        s.xMm += 1000;
+    };
+    auto poseDelta = [](const NetCarState& p, const NetCarState& r) {
+        return PoseDeltaMm(p, r);
+    };
+
+    VerifySeat seat;
+    CarReport r1;
+    r1.step = 10;
+    r1.state.xMm = 0;
+    r1.contact = 0;
+    auto v1 = VerifyReport(seat, r1, vp, stepFn, poseDelta);
+    Check(!v1.checked, "first sample not checked");
+
+    // Next: prev stepped 2 times (spr gap from 10→12): x=2000mm. Report matches.
+    CarReport r2 = r1;
+    r2.step = 12;
+    r2.state.xMm = 2000;
+    r2.contact = 0;
+    auto v2 = VerifyReport(seat, r2, vp, stepFn, poseDelta);
+    Check(v2.checked, "second sample checked");
+    Check(!v2.suspect, "matching clean-air not suspect");
+    Check(v2.errM < 0.001f, "err ≈ 0");
+
+    // Teleport: report jumps 50 m in clean air → suspect.
+    CarReport r3 = r2;
+    r3.step = 14;
+    r3.state.xMm = r2.state.xMm + 50'000;  // +50 m
+    r3.contact = 0;
+    auto v3 = VerifyReport(seat, r3, vp, stepFn, poseDelta);
+    Check(v3.checked && v3.suspect, "teleport marked SUSPECT");
+    Check(seat.suspectCount == 1, "suspectCount=1");
+    // SUSPECT must not be authority: seat.prev follows the report (latest).
+    Check(seat.prev.xMm == r3.state.xMm, "prev follows report (no override)");
+
+    // Contact run forces check after max.
+    VerifySeat seat2;
+    CarReport c0;
+    c0.step = 0;
+    c0.contact = 1;
+    VerifyReport(seat2, c0, vp, stepFn, poseDelta);
+    bool forced = false;
+    for (int i = 1; i <= 6; ++i) {
+        CarReport c;
+        c.step = static_cast<std::uint32_t>(i * 2);
+        c.state.xMm = c0.state.xMm;  // no movement while "in contact" — err grows
+        c.contact = 1;
+        const auto v = VerifyReport(seat2, c, vp, stepFn, poseDelta);
+        if (v.forcedByContactRun) forced = true;
+    }
+    Check(forced, "contactRun > max forces check");
+    Check(seat2.contactRun >= 1, "contactRun tracked");
+
+    // Absent / coast.
+    Check(IsStale(1000, 0), "no report is stale");
+    Check(!IsStale(1000, 900), "fresh not stale");
+    Check(IsStale(1000, 500), "500ms silent > 300ms stale");
+    Check(CoastThrottle(255, 900, 900) == 255, "coast holds when fresh");
+    Check(CoastThrottle(255, 1300, 900) == 0, "coast zero after staleMs");
+    const auto mid = CoastThrottle(255, 1000, 900);
+    Check(mid > 0 && mid < 255, "coast decays mid-window");
+    Check(ShouldMarkAbsent(false, 0, 0), "no report → absent");
+    Check(!ShouldMarkAbsent(true, 1000, 999), "fresh → not absent");
+    Check(ShouldMarkAbsent(true, 1000, 500), "stale → absent");
+
+    // Config defaults match §12.
+    Rc1Config cfg;
+    Check(cfg.hz == 240 && cfg.netHz == 120, "hz/netHz defaults");
+    Check(cfg.staleMs == 300, "stale_ms default");
+    Check(cfg.corrTauMs == 120.f, "corr_tau default");
+    Check(cfg.enableTransferVerify, "verify on by default");
+    Check(SamplesPerReport(cfg.hz, cfg.netHz) == 2, "spr derived 240/120");
+}
+
 }  // namespace
 
 namespace apex {
@@ -757,6 +858,7 @@ int RunRc1SelfTest() {
     TestDataPlane();
     TestRemoteCar();
     TestScoring();
+    TestVerifyAndAbsent();
     if (g_failures == 0) {
         std::printf("rc1-selftest: OK\n");
         return 0;
