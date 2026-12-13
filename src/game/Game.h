@@ -11,8 +11,10 @@
 import rush.engine.core;
 #include "game/Track.h"
 #include "game/net/NetCars.h"
+#include "game/net/Rc1Cars.h"
 #include "net/discovery.h"
 #include "net/identity.h"
+#include "net/rc1/session.h"
 #include "net/session.h"
 #include "net/transport.h"
 import rush.engine.physics;
@@ -320,12 +322,13 @@ private:
     void LanHandleEvents();
     void LanRequestRaceLoad();            // host: freeze the roster + build the race
     void LanBeginClientRace();            // client: enter the race on RaceStart
-    void LanApplyRemoteInputs();          // host sim thread
-    void LanClientSimTick(float frameDt); // client sim thread (own car + proxies)
-    void LanPublishHostWorld();           // main thread: hand the world to the session
-    void LanBuildHostWorld(net::INetSession::HostWorld& out);  // sim thread
+    void LanApplyRemoteInputs();          // legacy v4 (unused on RC1 path)
+    void LanClientSimTick(float frameDt); // client sim thread (own car + RC1 fleet)
+    void LanBuildHostWorld(net::INetSession::HostWorld& out);  // legacy v4
     net::InputSample LanSampleLocalInput();    // main thread: InputState -> wire sample
-    void LanApplySessionToRacer(std::uint8_t slot);           // HUD mirrors
+    void LanBuildRc1Fleet();
+    void ApplyRc1WorldCar(const net::rc1::WorldCar& car, std::uint32_t localStep, float dt);
+    void LanPublishOwnCarReport();
     double LanRenderTimeMs() const;
     // Client seat/car count from the host's frozen roster; copies the rules that
     // decide the physics (season gates, assists, damage) so both ends simulate
@@ -342,11 +345,21 @@ private:
 
     std::unique_ptr<net::ITransport> netTransport_;
     std::unique_ptr<net::IRoomDiscovery> netDiscovery_;
-    std::unique_ptr<net::INetSession> netSession_;
+    // RC1-patch2 session (system-rc1.md) — the live path. v4 INetSession is
+    // kept only until the last call sites migrate; do not add new uses.
+    std::unique_ptr<net::rc1::IRc1Session> netSession_;
+    std::unique_ptr<net::INetSession> netSessionV4_;
     net::NetConfig netConfig_{};
+    net::rc1::Rc1Config rc1Config_{};
     std::unique_ptr<RemoteInterpolator> netInterp_;
     std::unique_ptr<LocalPredictor> netPredict_;
     std::unique_ptr<RemoteProxies> netProxies_;
+    // RC1 remote fleet: isomorphic dynamics for every non-local seat.
+    std::unique_ptr<Rc1RemoteFleet> rc1Fleet_;
+    // Integration counter on the local step axis (§2.3).
+    std::uint32_t rc1LocalStep_ = 0;
+    std::uint16_t rc1InputSeq_ = 0;
+    std::uint32_t rc1LastReportStep_ = 0;
 
     std::uint32_t localTick_ = 0;
     std::uint32_t hostTick_ = 0;

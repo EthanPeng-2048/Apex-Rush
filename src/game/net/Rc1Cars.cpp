@@ -196,7 +196,8 @@ float WirePoseDeltaM(const NetCarState& a, const NetCarState& b) {
 void Rc1RemoteCar::Spawn(IPhysicsWorld& world, const Transform& pose,
                          const VehicleParams& params, std::uint8_t seat) {
     seat_ = seat;
-    vehicle_.Spawn(world, pose, params, nullptr);
+    owned_.Spawn(world, pose, params, nullptr);
+    vehicle_ = &owned_;
     active_ = true;
     absent_ = false;
     hasPose_ = true;
@@ -207,24 +208,39 @@ void Rc1RemoteCar::Spawn(IPhysicsWorld& world, const Transform& pose,
     lastAnchorStep_ = 0;
 }
 
+void Rc1RemoteCar::Bind(Vehicle* vehicle, std::uint8_t seat) {
+    seat_ = seat;
+    vehicle_ = vehicle;
+    active_ = vehicle_ != nullptr;
+    absent_ = false;
+    hasPose_ = active_;
+    if (active_) lastDrawn_ = vehicle_->State().transform;
+    viewOff_ = ViewOffset{};
+    heldWire_ = NetInputFrame{};
+    heldInput_ = CarInput{};
+    lastAnchorStep_ = 0;
+}
+
 void Rc1RemoteCar::Despawn(IPhysicsWorld& world) {
     if (!active_) return;
-    vehicle_.Despawn();
+    // Only despawn bodies this type owns; bound vehicles live in Game::racers_.
+    if (vehicle_ == &owned_) {
+        owned_.Despawn();
+    }
+    vehicle_ = nullptr;
     active_ = false;
     hasPose_ = false;
 }
 
 void Rc1RemoteCar::PhysicsStep(float dt) {
-    if (!active_) return;
+    if (!active_ || !vehicle_) return;
     CarInput input = heldInput_;
     if (absent_) {
-        // §10: coast — throttle exp decay, no freeze wall; car stays collidable.
         input.throttle = 0.f;
-        input.brake = std::max(input.brake, 0.15f);  // light drag, not a wall
+        input.brake = std::max(input.brake, 0.15f);
     }
-    vehicle_.Update(input, dt);
-    // viewOff decay (draw only)
-    const float k = std::exp(-dt / 0.12f);  // corr_tau default 120 ms
+    vehicle_->Update(input, dt);
+    const float k = std::exp(-dt / 0.12f);
     viewOff_.posX *= k;
     viewOff_.posY *= k;
     viewOff_.posZ *= k;
@@ -250,12 +266,12 @@ bool Rc1RemoteCar::OnAnchor(std::uint32_t k, std::uint32_t localStep, const NetC
 
     if (stepsBehind > catchupMax) {
         // Far behind: accept one draw jump (§5.3).
-        auto snap = vehicle_.SaveState();
+        auto snap = vehicle().SaveState();
         UnpackNetCarState(sk, snap);
-        vehicle_.RestoreState(snap);
+        vehicle().RestoreState(snap);
         viewOff_ = ViewOffset{};
         hasPose_ = true;
-        lastDrawn_ = vehicle_.State().transform;
+        lastDrawn_ = vehicle().State().transform;
         return true;
     }
 
@@ -265,18 +281,18 @@ bool Rc1RemoteCar::OnAnchor(std::uint32_t k, std::uint32_t localStep, const NetC
     // fix viewOff from the pre-snap drawn pose. Update() without world.Step only
     // advances internal forces — world bodies lag one Step. Acceptable: anchors
     // arrive at net_hz; game loop Steps every frame.
-    VehicleSnapshotState t = vehicle_.SaveState();
+    VehicleSnapshotState t = vehicle().SaveState();
     UnpackNetCarState(sk, t);
     // Zero body velocities into the world body for the catch-up window.
-    vehicle_.RestoreState(t);
+    vehicle().RestoreState(t);
     for (std::int32_t i = 0; i < stepsBehind; ++i) {
-        vehicle_.Update(heldInput_, dt);
+        vehicle().Update(heldInput_, dt);
     }
     // Note: without world->Step during catch-up, pose integration is partial;
     // RestoreState wrote pose from wire, Update advances suspension/tires. The
     // game's next world.Step completes integration. This matches "R = VehicleStep".
 
-    Transform tPose = vehicle_.State().transform;
+    Transform tPose = vehicle().State().transform;
 
     const float dx = oldDrawn.position.x - tPose.position.x;
     const float dy = oldDrawn.position.y - tPose.position.y;
@@ -291,9 +307,9 @@ bool Rc1RemoteCar::OnAnchor(std::uint32_t k, std::uint32_t localStep, const NetC
         viewOff_.posY = dy * scale;
         viewOff_.posZ = dz * scale;
         const float kv = 0.3f;
-        float dvx = (oldVel.x - vehicle_.State().velocity.x) * kv;
-        float dvy = (oldVel.y - vehicle_.State().velocity.y) * kv;
-        float dvz = (oldVel.z - vehicle_.State().velocity.z) * kv;
+        float dvx = (oldVel.x - vehicle().State().velocity.x) * kv;
+        float dvy = (oldVel.y - vehicle().State().velocity.y) * kv;
+        float dvz = (oldVel.z - vehicle().State().velocity.z) * kv;
         const float vmag = std::sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
         if (vmag > 5.f) {
             const float vs = 5.f / vmag;
@@ -318,20 +334,20 @@ void Rc1RemoteCar::Adopt(const NetCarState& sk, const NetInputFrame& held) {
     if (!active_) return;
     heldWire_ = held;
     heldInput_ = ToCarInput(held);
-    auto snap = vehicle_.SaveState();
+    auto snap = vehicle().SaveState();
     UnpackNetCarState(sk, snap);
-    vehicle_.RestoreState(snap);
+    vehicle().RestoreState(snap);
     viewOff_ = ViewOffset{};
     hasPose_ = true;
-    lastDrawn_ = vehicle_.State().transform;
+    lastDrawn_ = vehicle().State().transform;
     absent_ = false;
 }
 
 Transform Rc1RemoteCar::DrawnTransform() const {
-    Transform t = hasPose_ ? lastDrawn_ : vehicle_.State().transform;
+    Transform t = hasPose_ ? lastDrawn_ : vehicle().State().transform;
     // Prefer live R + offset when active (R is source of truth for pose).
     if (active_) {
-        t = vehicle_.State().transform;
+        t = vehicle().State().transform;
         t.position.x += viewOff_.posX;
         t.position.y += viewOff_.posY;
         t.position.z += viewOff_.posZ;
@@ -341,7 +357,7 @@ Transform Rc1RemoteCar::DrawnTransform() const {
 
 Vec3 Rc1RemoteCar::DrawnVelocity() const {
     if (!active_) return {};
-    Vec3 v = vehicle_.State().velocity;
+    Vec3 v = vehicle().State().velocity;
     v.x += viewOff_.velX;
     v.y += viewOff_.velY;
     v.z += viewOff_.velZ;
@@ -403,6 +419,12 @@ bool Rc1RemoteFleet::ApplyWorldCar(std::uint32_t hostStep, std::uint32_t localSt
         return true;
     }
     return rc->OnAnchor(car.step, localStep, car.state, car.input, dt);
+}
+
+void Rc1RemoteFleet::Bind(std::uint8_t seat, Vehicle* vehicle) {
+    if (seat >= net::kMaxCars) return;
+    cars_[seat].Bind(vehicle, seat);
+    if (vehicle) carCount_ = std::max<std::uint8_t>(carCount_, static_cast<std::uint8_t>(seat + 1));
 }
 
 std::size_t Rc1RemoteFleet::ActiveCount() const {

@@ -6,6 +6,7 @@
 #include "game/Game.h"
 
 #include "net/roster.h"
+#include "net/rc1/scoring.h"
 
 #include <algorithm>
 #include <chrono>
@@ -193,22 +194,42 @@ bool Game::AutoJoin(std::uint16_t roomCode, const std::string& hostIp) {
 void Game::LanStartHost(std::uint16_t roomCode) {
     const std::string name = EffectivePlayerName(true);
     localPlayerId_ = MakePlayerId(name);
+    rc1Config_ = net::rc1::Rc1Config{};
+    rc1Config_.playerName = name;
+    rc1Config_.playerId = localPlayerId_;
+    rc1Config_.roomCode = roomCode;
+    rc1Config_.gamePort = static_cast<std::uint16_t>(
+        std::clamp(config_.GetInt("net", "game_port", net::kGamePortDefault), 1, 65535));
+    rc1Config_.discoveryPort = static_cast<std::uint16_t>(
+        std::clamp(config_.GetInt("net", "discovery_port", net::kDiscoveryPortDefault), 1, 65535));
+    rc1Config_.maxPlayers = std::clamp(config_.GetInt("net", "max_players", 8), 2, net::kMaxCars);
+    rc1Config_.hz = static_cast<std::uint32_t>(
+        std::clamp(config_.GetInt("physics", "hz", 240), 60, 480));
+    rc1Config_.netHz = static_cast<std::uint32_t>(
+        std::clamp(config_.GetInt("net", "net_hz", 120), 30, 240));
+    rc1Config_.staleMs = static_cast<std::uint32_t>(
+        std::clamp(config_.GetInt("net", "stale_ms", 300), 50, 5000));
+    rc1Config_.corrTauMs = static_cast<float>(
+        std::clamp(config_.GetInt("net", "corr_tau_ms", 120), 0, 1000));
+    rc1Config_.buildSig = BuildSignature();
+    rc1Config_.mapHash = HashMapFile(mapName_);
+    rc1Config_.mapName = mapName_;
+    // Fill rules from host config (laps/season/…); roster filled at freeze.
+    net::RulesPacket rules;
+    FillHostRules(rules);
+    rules.carCount = 1;
+    rc1Config_.rules = rules;
+    // v4 NetConfig kept for map/ports parity in UI logs only.
     netConfig_ = net::NetConfig{};
+    netConfig_.roomCode = roomCode;
+    netConfig_.gamePort = rc1Config_.gamePort;
+    netConfig_.discoveryPort = rc1Config_.discoveryPort;
     netConfig_.playerName = name;
     netConfig_.playerId = localPlayerId_;
-    netConfig_.roomCode = roomCode;
-    netConfig_.gamePort = static_cast<std::uint16_t>(
-        std::clamp(config_.GetInt("net", "game_port", net::kGamePortDefault), 1, 65535));
-    netConfig_.discoveryPort = static_cast<std::uint16_t>(
-        std::clamp(config_.GetInt("net", "discovery_port", net::kDiscoveryPortDefault), 1, 65535));
-    netConfig_.maxPlayers = std::clamp(config_.GetInt("net", "max_players", 8), 2, net::kMaxCars);
-    netConfig_.snapshotHz = std::clamp(config_.GetInt("net", "snapshot_hz", 30), 10, 60);
-    netConfig_.inputHz = std::clamp(config_.GetInt("net", "input_hz", 60), 10, 60);
-    netConfig_.buildSig = BuildSignature();
-    netConfig_.mapHash = HashMapFile(mapName_);
+    netConfig_.buildSig = rc1Config_.buildSig;
+    netConfig_.mapHash = rc1Config_.mapHash;
     netConfig_.mapName = mapName_;
-    FillHostRules(netConfig_.rules);
-    netConfig_.rules.carCount = 1;
+    netConfig_.rules = rules;
 
     netTransport_ = net::MakeEnetTransport();
     if (!netTransport_) {
@@ -216,19 +237,22 @@ void Game::LanStartHost(std::uint16_t roomCode) {
         return;
     }
     if (!netDiscovery_) netDiscovery_ = MakeDiscovery();
-    netSession_ = net::CreateHostSession(netConfig_, *netTransport_, *netDiscovery_);
+    netSession_ = net::rc1::CreateHost(rc1Config_, *netTransport_, *netDiscovery_,
+                                       /*initialStep=*/0);
     netRole_ = NetRole::Host;
     const net::DiscoveryStatus disco =
         netDiscovery_ ? netDiscovery_->Status() : net::DiscoveryStatus{};
-    std::printf("[net] hosting room %04u on udp %u (discovery %u%s) as %s\n",
-                static_cast<unsigned>(netConfig_.roomCode),
-                static_cast<unsigned>(netConfig_.gamePort),
+    std::printf("[net/rc1] hosting room %04u on udp %u (discovery %u%s) as %s\n",
+                static_cast<unsigned>(rc1Config_.roomCode),
+                static_cast<unsigned>(rc1Config_.gamePort),
                 static_cast<unsigned>(disco.boundPort),
-                disco.multicast ? "" : " broadcast-only", netConfig_.playerName.c_str());
+                disco.multicast ? "" : " broadcast-only", rc1Config_.playerName.c_str());
     netCarCount_ = 1;
     netLobbyCount_ = 0;
     netRoster_ = net::Roster{};
     netLocalSeat_.store(0, std::memory_order_relaxed);
+    rc1LocalStep_ = 0;
+    rc1InputSeq_ = 0;
     lanUi_ = LanUi::Lobby;
     phase_ = RacePhase::Lan;
 }
@@ -238,16 +262,29 @@ void Game::LanStartClient(std::uint16_t roomCode, const net::Endpoint& host) {
     ++lanJoinOrdinal_;
     const std::string name = EffectivePlayerName(false);
     localPlayerId_ = MakePlayerId(name);
+    rc1Config_ = net::rc1::Rc1Config{};
+    rc1Config_.playerName = name;
+    rc1Config_.playerId = localPlayerId_;
+    rc1Config_.roomCode = roomCode;
+    rc1Config_.gamePort = static_cast<std::uint16_t>(
+        std::clamp(config_.GetInt("net", "game_port", net::kGamePortDefault), 1, 65535));
+    rc1Config_.discoveryPort = static_cast<std::uint16_t>(
+        std::clamp(config_.GetInt("net", "discovery_port", net::kDiscoveryPortDefault), 1, 65535));
+    rc1Config_.buildSig = BuildSignature();
+    rc1Config_.mapHash = HashMapFile(mapName_);
+    rc1Config_.mapName = mapName_;
+    rc1Config_.staleMs = static_cast<std::uint32_t>(
+        std::clamp(config_.GetInt("net", "stale_ms", 300), 50, 5000));
+    rc1Config_.corrTauMs = static_cast<float>(
+        std::clamp(config_.GetInt("net", "corr_tau_ms", 120), 0, 1000));
     netConfig_ = net::NetConfig{};
     netConfig_.playerName = name;
     netConfig_.playerId = localPlayerId_;
     netConfig_.roomCode = roomCode;
-    netConfig_.gamePort = static_cast<std::uint16_t>(
-        std::clamp(config_.GetInt("net", "game_port", net::kGamePortDefault), 1, 65535));
-    netConfig_.discoveryPort = static_cast<std::uint16_t>(
-        std::clamp(config_.GetInt("net", "discovery_port", net::kDiscoveryPortDefault), 1, 65535));
-    netConfig_.buildSig = BuildSignature();
-    netConfig_.mapHash = HashMapFile(mapName_);
+    netConfig_.gamePort = rc1Config_.gamePort;
+    netConfig_.discoveryPort = rc1Config_.discoveryPort;
+    netConfig_.buildSig = rc1Config_.buildSig;
+    netConfig_.mapHash = rc1Config_.mapHash;
     netConfig_.mapName = mapName_;
 
     netTransport_ = net::MakeEnetTransport();
@@ -256,23 +293,26 @@ void Game::LanStartClient(std::uint16_t roomCode, const net::Endpoint& host) {
         return;
     }
     if (!netDiscovery_) netDiscovery_ = MakeDiscovery();
-    netSession_ = net::CreateClientSession(netConfig_, *netTransport_, *netDiscovery_, host);
+    netSession_ = net::rc1::CreateClient(rc1Config_, *netTransport_, *netDiscovery_, host);
     netRole_ = NetRole::Client;
-    std::printf("[net] joining room %04u at %u.%u.%u.%u:%u as %s\n",
-                static_cast<unsigned>(netConfig_.roomCode), (host.ipv4 >> 24) & 0xFF,
+    std::printf("[net/rc1] joining room %04u at %u.%u.%u.%u:%u as %s\n",
+                static_cast<unsigned>(rc1Config_.roomCode), (host.ipv4 >> 24) & 0xFF,
                 (host.ipv4 >> 16) & 0xFF, (host.ipv4 >> 8) & 0xFF, host.ipv4 & 0xFF,
-                static_cast<unsigned>(host.port), netConfig_.playerName.c_str());
+                static_cast<unsigned>(host.port), rc1Config_.playerName.c_str());
     lanUi_ = LanUi::Lobby;
     lanJoinStartMs_ = NowMs();
     phase_ = RacePhase::Lan;
 }
 
 void Game::LanStop(const std::string& message) {
+    if (rc1Fleet_ && world_) rc1Fleet_->Dispose(*world_);
+    rc1Fleet_.reset();
     if (netProxies_ && world_) netProxies_->Dispose(*world_);
     netProxies_.reset();
     netPredict_.reset();
     netInterp_.reset();
     netSession_.reset();
+    netSessionV4_.reset();
     if (netDiscovery_) netDiscovery_->StopAdvertising();
     netTransport_.reset();
     netRole_ = NetRole::Offline;
@@ -283,6 +323,9 @@ void Game::LanStop(const std::string& message) {
     netReadout_ = NetRaceReadout{};
     netAppliedSeq_.fill(0);
     clientCorrection_.Reset();
+    rc1LocalStep_ = 0;
+    rc1InputSeq_ = 0;
+    rc1LastReportStep_ = 0;
     {
         std::lock_guard lock(netInputMutex_);
         netRemoteFresh_.fill(false);
@@ -305,191 +348,162 @@ void Game::LanTick() {
     LanHandleEvents();
     if (!netSession_) return;   // events may have torn the session down
 
+    // Advance local step axis with wall clock (§2.3 accumulator is in sim;
+    // here we only mirror hostStep for logs / report gating).
     if (netRole_ == NetRole::Host) {
-        {
-            // Remote input mailbox: main thread fills, sim thread consumes. It
-            // is keyed by seat (a peer's slot is its seat once the roster is
-            // frozen), so a hole in the numbering simply leaves a slot cold
-            // instead of shifting everyone's input onto the wrong car.
-            std::lock_guard lock(netInputMutex_);
-            for (int slot = 0; slot < net::kMaxCars; ++slot) {
-                netRemoteInput_[static_cast<std::size_t>(slot)] = netSession_->LatestInput(
-                    static_cast<std::uint8_t>(slot));
-                // The seq travels with the sample it belongs to: the host reports
-                // "this state was built from that input" per recipient.
-                netRemoteInputSeq_[static_cast<std::size_t>(slot)] = netSession_->LatestInputSeq(
-                    static_cast<std::uint8_t>(slot));
-                netRemoteFresh_[static_cast<std::size_t>(slot)] = netSession_->HasFreshInput(
-                    static_cast<std::uint8_t>(slot));
-            }
-        }
-        std::lock_guard lock(hostWorldMutex_);
-        if (hostWorldFresh_) {
-            hostWorldFresh_ = false;
-            netSession_->PublishSnapshot(hostWorld_);
-        }
         if (now - netLogMs_ >= 1000) {
             netLogMs_ = now;
             const net::PeerStats st = netSession_->LocalStats();
-            std::printf("[net] host t=%.0fs phase=%d cars=%d session=%d lobby=%u\n",
+            std::printf("[net/rc1] host t=%.0fs phase=%d cars=%d session=%d step=%u lobby=%u\n",
                         static_cast<double>(now) / 1000.0,
                         static_cast<int>(static_cast<RacePhase>(phase_)),
                         static_cast<int>(netCarCount_), static_cast<int>(netSession_->State()),
+                        static_cast<unsigned>(netSession_->HostStep()),
                         static_cast<unsigned>(netLobbyCount_));
             (void)st;
-            for (const Racer& racer : racers_) {
-                const Vec3& p = racer.vehicle.State().transform.position;
-                std::printf("[net] host car seat=%d name=%s pos=(%.1f,%.1f,%.1f)\n", racer.seat,
-                            racer.name.c_str(), static_cast<double>(p.x),
-                            static_cast<double>(p.y), static_cast<double>(p.z));
-            }
             std::fflush(stdout);
         }
         return;
     }
 
-    // Client: publish the sample, feed the interpolator, mirror the authority.
-    // The handshake events already synced the seat; re-reading it here covers
-    // the case where the session moved on without an event.
-    netLocalSeat_.store(netSession_->LocalSlot(), std::memory_order_relaxed);
+    // Client: adopt seat, sample input for report path, log.
+    netLocalSeat_.store(netSession_->LocalSeat(), std::memory_order_relaxed);
     if (phase_ == RacePhase::Racing || phase_ == RacePhase::Countdown) {
         const net::InputSample sample = LanSampleLocalInput();
         {
             std::lock_guard lock(netInputMutex_);
             netLocalSample_ = sample;
         }
-        netSession_->SubmitLocalInput(sample);
-        // One sequence space: the session stamps the sample, the rollback history
-        // records the same number, the host echoes it back in appliedInputSeq.
-        localInputSeq_ = netSession_->LocalInputSeq();
     }
-    if (const net::SnapshotPacket* snap = netSession_->LatestSnapshot()) {
-        if (netInterp_ && snap->hostTick != lastPushedHostTick_) {
-            netInterp_->Push(*snap, now);
-            lastPushedHostTick_ = snap->hostTick;
-        }
-        if (now - netLogMs_ >= 1000) {
-            netLogMs_ = now;
-            const net::PeerStats st = netSession_->LocalStats();
-            const VehicleState& own =
-                racers_.empty() ? VehicleState{} : LocalRacer().vehicle.State();
-            std::printf("[net] client t=%.0fs rtt=%ums cars=%u lap=%u pos=%u/%u seat=%d "
-                        "pos3=(%.1f,%.1f,%.1f) speed=%.0fkm/h "
-                        "rollback=%d snap=%d corr=%.0fmm\n",
-                        static_cast<double>(now) / 1000.0, st.rttMs,
-                        static_cast<unsigned>(snap->carCount), static_cast<unsigned>(netReadout_.lap),
-                        static_cast<unsigned>(netReadout_.position),
-                        static_cast<unsigned>(netReadout_.carCount), LocalSeat(),
-                        static_cast<double>(own.transform.position.x),
-                        static_cast<double>(own.transform.position.y),
-                        static_cast<double>(own.transform.position.z),
-                        static_cast<double>(own.speedKmh), netReconciles_, netSnaps_,
-                        static_cast<double>(netCorrMaxM_ * 1000.f));
-            netReconciles_ = 0;
-            netSnaps_ = 0;
-            netCorrMaxM_ = 0.f;
-            std::fflush(stdout);
-        }
-        netReadout_.valid = true;
-        netReadout_.phase = snap->phase;
-        netReadout_.raceClockMs = snap->raceClockMs;
-        netReadout_.carCount = snap->carCount;
-        const std::uint8_t localSeat = netLocalSeat_.load(std::memory_order_relaxed);
-        for (int i = 0; i < snap->carCount; ++i) {
-            const net::CarNetState& car = snap->cars[static_cast<std::size_t>(i)];
-            if (car.slot != localSeat) continue;
-            netReadout_.lap = car.lap;
-            netReadout_.position = car.position;
-            break;
-        }
+    if (now - netLogMs_ >= 1000) {
+        netLogMs_ = now;
+        const net::PeerStats st = netSession_->LocalStats();
+        const VehicleState& own =
+            racers_.empty() ? VehicleState{} : LocalRacer().vehicle.State();
+        std::printf("[net/rc1] client t=%.0fs rtt=%ums step=%u seat=%d "
+                    "pos3=(%.1f,%.1f,%.1f) speed=%.0fkm/h\n",
+                    static_cast<double>(now) / 1000.0, st.rttMs,
+                    static_cast<unsigned>(netSession_->HostStep()), LocalSeat(),
+                    static_cast<double>(own.transform.position.x),
+                    static_cast<double>(own.transform.position.y),
+                    static_cast<double>(own.transform.position.z),
+                    static_cast<double>(own.speedKmh));
+        std::fflush(stdout);
     }
 }
 
 void Game::LanHandleEvents() {
     if (!netSession_) return;
-    for (const net::SessionEvent& ev : netSession_->DrainEvents()) {
+    for (const net::rc1::SessionEvent& ev : netSession_->DrainEvents()) {
+        using Ev = net::rc1::SessionEventKind;
         switch (ev.kind) {
-            case net::SessionEventKind::PeerJoined: {
-                std::printf("[net] peer %u joined as slot %u\n", static_cast<unsigned>(ev.peer.value),
-                            static_cast<unsigned>(ev.slot));
+            case Ev::PeerJoined: {
+                std::printf("[net/rc1] peer joined seat %u\n",
+                            static_cast<unsigned>(ev.seat));
                 if (lanUi_ == LanUi::Lobby) lanMessage_.clear();
                 break;
             }
-            case net::SessionEventKind::LobbyChanged: {
+            case Ev::LobbyChanged: {
                 netLobbyCount_ = static_cast<std::uint8_t>(
                     std::min<std::size_t>(ev.lobby.size(), net::kMaxCars));
-                for (std::size_t i = 0; i < netLobbyCount_; ++i) netLobby_[i] = ev.lobby[i];
+                for (std::size_t i = 0; i < netLobbyCount_; ++i) {
+                    netLobby_[i].peerId = static_cast<std::uint8_t>(ev.lobby[i].seat);
+                    netLobby_[i].slot = ev.lobby[i].seat;
+                    netLobby_[i].name = ev.lobby[i].name;
+                    netLobby_[i].color = ev.lobby[i].color;
+                    netLobby_[i].ready = ev.lobby[i].ready;
+                }
+                // Welcome rides as LobbyChanged with rules populated.
+                if (ev.rules.roster.count > 0) {
+                    netConfig_.rules = ev.rules;
+                    ApplyHostRules(ev.rules);
+                }
                 break;
             }
-            case net::SessionEventKind::RulesReceived: {
-                // Sync the seat inside the event: the same frame's RaceStarted
-                // must not read the previous (arrival-order) slot.
-                netLocalSeat_.store(ev.slot, std::memory_order_relaxed);
-                netConfig_.rules = ev.rules;
-                ApplyHostRules(ev.rules);
-                std::printf("[net] joined as slot %u (%s)\n", static_cast<unsigned>(ev.slot),
-                            netConfig_.playerName.c_str());
-                break;
-            }
-            case net::SessionEventKind::JoinRejected: {
+            case Ev::JoinRejected: {
                 LanStop(std::string("JOIN REJECTED: ") + RejectText(ev.reason));
                 return;
             }
-            case net::SessionEventKind::RaceStarted: {
-                std::printf("[net] race starting (laps=%u cars=%u seat=%u)\n",
+            case Ev::RaceStarted: {
+                std::printf("[net/rc1] race starting (laps=%u cars=%u startStep=%u)\n",
                             static_cast<unsigned>(ev.rules.laps),
                             static_cast<unsigned>(ev.rules.carCount),
-                            static_cast<unsigned>(ev.slot));
+                            static_cast<unsigned>(ev.startStep));
                 if (netRole_ == NetRole::Client) {
-                    // The roster travels with the rules: our seat is our rank in
-                    // it, known before a single snapshot arrives.
-                    netLocalSeat_.store(ev.slot, std::memory_order_relaxed);
+                    netLocalSeat_.store(netSession_->LocalSeat(), std::memory_order_relaxed);
                     netConfig_.rules = ev.rules;
                     ApplyHostRules(ev.rules);
                     LanBeginClientRace();
                 }
                 break;
             }
-            case net::SessionEventKind::Restart: {
+            case Ev::Restart: {
                 if (netRole_ == NetRole::Client) {
                     if (racers_.empty()) {
                         LanBeginClientRace();
                     } else {
-                        // Same grid formula as the spawn: our own box, not box 0.
                         ResetGridForStart();
                         localTick_ = 0;
+                        rc1LocalStep_ = 0;
                         if (netPredict_) netPredict_->Reset(0);
                         clientCorrection_.Reset();
+                        if (rc1Fleet_ && world_) {
+                            // Drop remote anchors; fleet rebuilds from next Full.
+                            for (std::uint8_t s = 0; s < net::kMaxCars; ++s) {
+                                if (auto* rc = rc1Fleet_->Find(s)) rc->SetAbsent(true);
+                            }
+                        }
                         phase_ = RacePhase::Countdown;
-                        phaseTimer_ = static_cast<float>(ev.countdownCs) * 0.01f;
+                        const float dt = fixedDt_ > 0.f ? fixedDt_ : (1.f / 240.f);
+                        phaseTimer_ = static_cast<float>(
+                            net::rc1::StepDelta(ev.startStep, netSession_->HostStep())) * dt;
+                        if (phaseTimer_ < 0.f) phaseTimer_ = 0.f;
                         raceClock_ = 0.f;
                     }
                 }
                 break;
             }
-            case net::SessionEventKind::LapComplete: {
+            case Ev::LapComplete: {
                 netReadout_.valid = true;
+                netReadout_.lap = ev.value;
                 break;
             }
-            case net::SessionEventKind::PlayerFinished:
-            case net::SessionEventKind::RaceEnded: {
+            case Ev::PlayerFinished:
+            case Ev::RaceEnded: {
                 if (netRole_ == NetRole::Client) {
                     netReadout_.valid = true;
+                    if (ev.value > 0) netReadout_.position = ev.value;
                     phase_ = RacePhase::Finished;
                 }
                 break;
             }
-            case net::SessionEventKind::HostGone: {
+            case Ev::HostGone: {
                 LanStop("HOST DISCONNECTED");
                 return;
             }
-            case net::SessionEventKind::SessionEnded: {
+            case Ev::SessionEnded: {
                 LanStop("SESSION ENDED");
                 return;
             }
-            case net::SessionEventKind::PeerLeft: {
+            case Ev::PeerLeft: {
                 break;
             }
+            case Ev::WorldUpdated: {
+                // Client (and host remote seats): apply authority cars as anchors.
+                if (!world_ || racers_.empty()) break;
+                if (const net::rc1::WorldFull* full = netSession_->ClientWorld()) {
+                    const std::uint32_t localStep = rc1LocalStep_;
+                    const float dt = fixedDt_ > 0.f ? fixedDt_ : (1.f / 240.f);
+                    for (std::uint8_t i = 0; i < full->count; ++i) {
+                        const auto& car = full->cars[i];
+                        if (car.seat == netLocalSeat_.load(std::memory_order_relaxed)) continue;
+                        ApplyRc1WorldCar(car, localStep, dt);
+                    }
+                }
+                break;
+            }
+            case Ev::CarAccepted:
+            case Ev::CarDropped:
             default:
                 break;
         }
@@ -813,27 +827,34 @@ void Game::RenderLan() {
 // ------------------------------------------------------------- race start ---
 
 void Game::LanRequestRaceLoad() {
-    // Host: freeze the seat layout first (rank of playerId, see net/roster.h),
-    // then build the grid from it. The same roster goes out with the rules, so
-    // every client puts itself on the box the host gave it.
+    // Host: freeze the seat layout first (rank of playerId), then build the
+    // grid from it. RC1: startStep = hostStep + countdown (§8.2).
     netEndSent_ = false;
     FillHostRules(netConfig_.rules);
     netSession_->SetRules(netConfig_.rules);
     netSession_->FreezeRoster();
     netConfig_.rules = netSession_->Rules();
+    rc1Config_.rules = netConfig_.rules;
     netRoster_ = netConfig_.rules.roster;
     netCarCount_ = static_cast<std::uint8_t>(std::clamp<int>(netRoster_.count, 1, net::kMaxCars));
     if (const auto seat = net::SeatOf(netRoster_, localPlayerId_)) {
         netLocalSeat_.store(*seat, std::memory_order_relaxed);
     }
     netSession_->BroadcastLobby();
-    std::lock_guard lock(hostWorldMutex_);
-    hostWorldFresh_ = false;
+    {
+        std::lock_guard lock(hostWorldMutex_);
+        hostWorldFresh_ = false;
+    }
     StartRace();
     if (netRole_ == NetRole::Host) {
-        netSession_->StartRace(static_cast<std::uint16_t>(3.5f * 100));
+        // 3.5 s countdown in physics steps (hz default 240 → 840 steps).
+        const std::uint32_t hz = rc1Config_.hz ? rc1Config_.hz : 240;
+        const std::uint32_t countdown = static_cast<std::uint32_t>(3.5f * static_cast<float>(hz));
+        netSession_->StartRace(countdown);
+        // Host also builds its remote fleet for other seats' isomorphic bodies.
+        LanBuildRc1Fleet();
     }
-    std::printf("[net] grid:");
+    std::printf("[net/rc1] grid:");
     for (const Racer& racer : racers_) {
         std::printf(" seat=%d:%s", racer.seat, racer.name.c_str());
     }
@@ -858,7 +879,8 @@ void Game::ApplyHostRules(const net::RulesPacket& rules) {
 }
 
 void Game::LanBeginClientRace() {
-    // Client: same track (signature checked at join), only its own car spawned.
+    // RC1: client spawns the FULL roster as isomorphic dynamics (§6.1).
+    // Local seat is isPlayer; every other seat is driven by Rc1RemoteFleet.
     const std::string mapName = netConfig_.mapName.empty() ? mapName_ : netConfig_.mapName;
     mapName_ = mapName;
     totalLaps_ = std::clamp<int>(netConfig_.rules.laps, 1, 99);
@@ -866,23 +888,45 @@ void Game::LanBeginClientRace() {
     netRulesLocked_ = true;
     netRemoteFresh_.fill(false);
     StartRace();
-    netInterp_ = std::make_unique<RemoteInterpolator>();
-    netInterp_->SetDelayMs(
-        std::clamp(config_.GetInt("net", "interp_buffer_ms", 40), 10, 150));
-    netPredict_ = std::make_unique<LocalPredictor>();
-    netPredict_->Reset(0);
+    // Legacy predictor/proxies unused on the RC1 path; keep null.
+    netInterp_.reset();
+    netPredict_.reset();
+    netProxies_.reset();
     localTick_ = 0;
     localInputSeq_ = 0;
-    // Corrections are absorbed visually over this window (§4.4); 0 snaps instead.
+    rc1LocalStep_ = 0;
+    rc1InputSeq_ = 0;
+    rc1LastReportStep_ = 0;
     clientCorrection_.SetTauMs(
-        static_cast<float>(config_.GetInt("net", "correction_tau_ms", 80)));
+        static_cast<float>(config_.GetInt("net", "corr_tau_ms", 120)));
     clientCorrection_.Reset();
-    if (world_ && !racers_.empty()) {
-        netProxies_ = std::make_unique<RemoteProxies>();
-        netProxies_->Build(*world_, netCarCount_, netLocalSeat_.load(std::memory_order_relaxed),
-                           LocalRacer().vehicle.Params());
-        netProxies_->SetEnabled(true);
+    LanBuildRc1Fleet();
+}
+
+void Game::LanBuildRc1Fleet() {
+    if (racers_.empty()) return;
+    if (rc1Fleet_ && world_) rc1Fleet_->Dispose(*world_);
+    rc1Fleet_ = std::make_unique<Rc1RemoteFleet>();
+    const auto localSeat = static_cast<std::uint8_t>(
+        std::clamp<int>(netLocalSeat_.load(std::memory_order_relaxed), 0, net::kMaxCars - 1));
+    for (Racer& r : racers_) {
+        if (r.seat < 0 || r.seat >= net::kMaxCars) continue;
+        const auto seat = static_cast<std::uint8_t>(r.seat);
+        if (seat == localSeat) continue;
+        rc1Fleet_->Bind(seat, &r.vehicle);
     }
+    std::printf("[net/rc1] fleet: %zu remote cars bound (local seat %u)\n",
+                rc1Fleet_->ActiveCount(), static_cast<unsigned>(localSeat));
+}
+
+void Game::ApplyRc1WorldCar(const net::rc1::WorldCar& car, std::uint32_t localStep, float dt) {
+    if (!rc1Fleet_) return;
+    // Map wire seat → local Racer vehicle: fleet owns its own Vehicles for
+    // remotes (isomorphic, spawned in Build). Apply anchor on the fleet car.
+    (void)localStep;
+    (void)dt;
+    rc1Fleet_->ApplyWorldCar(netSession_ ? netSession_->HostStep() : 0, rc1LocalStep_, car,
+                             fixedDt_ > 0.f ? fixedDt_ : (1.f / 240.f));
 }
 
 // ------------------------------------------------------------- host world ---
@@ -1032,43 +1076,15 @@ net::InputSample Game::LanSampleLocalInput() {
 void Game::LanClientSimTick(float frameDt) {
     if (racers_.empty() || !netSession_) return;
     Racer& player = LocalRacer();
-    const std::uint8_t localSeat = netLocalSeat_.load(std::memory_order_relaxed);
-
-    // Snapshot -> predictor mailbox (converted here so the sim thread only sees
-    // engine types). The authority for our car is the car on our seat; taking
-    // car 0 instead would snap us onto the host's car every snapshot.
-    if (netPredict_ && netSession_) {
-        if (const net::SnapshotPacket* snap = netSession_->LatestSnapshot()) {
-            for (int i = 0; i < snap->carCount; ++i) {
-                const net::CarNetState& car = snap->cars[static_cast<std::size_t>(i)];
-                if (car.slot != localSeat) continue;
-                netPredict_->PushAuthority(car, snap->hasSelf ? &snap->self : nullptr,
-                                           snap->appliedInputSeq, snap->hostTick);
-                break;
-            }
-        }
-    }
 
     accumulator_ += frameDt;
     int guard = 0;
     while (accumulator_ >= fixedDt_ && guard++ < 8) {
         accumulator_ -= fixedDt_;
         ++localTick_;
+        ++rc1LocalStep_;
 
         const bool racing = phase_ == RacePhase::Racing;
-        if (netPredict_) {
-            // Rollback to the last authority, replay our unconfirmed inputs up to
-            // the tick that has already run, then simulate the current one below.
-            ReconcileCorrection correction;
-            if (netPredict_->Reconcile(player.vehicle, *world_, fixedDt_, localTick_ - 1,
-                                       &correction)) {
-                clientCorrection_.Push(correction);
-                netCorrMaxM_ = std::max(netCorrMaxM_, Length(correction.position));
-                ++netReconciles_;
-                if (!correction.replayed) ++netSnaps_;
-            }
-        }
-
         CarInput in{};
         if (racing) {
             net::InputSample s;{std::lock_guard lock(netInputMutex_); s = netLocalSample_;}
@@ -1094,12 +1110,16 @@ void Game::LanClientSimTick(float frameDt) {
         }
         player.input = in;
         player.vehicle.Update(in, fixedDt_);
+        // §5.2 remote isomorphic bodies integrate with heldInput.
+        if (rc1Fleet_) rc1Fleet_->PhysicsStep(fixedDt_);
         (*world_).Step(fixedDt_);
-        if (netPredict_) netPredict_->Record(localTick_, localInputSeq_, in);
 
-        // Remote cars block but are never pushed.
-        if (netProxies_ && netInterp_) {
-            netProxies_->Update(*world_, *netInterp_, LanRenderTimeMs(), netCarCount_);
+        const auto spr = net::rc1::SamplesPerReport(rc1Config_.hz ? rc1Config_.hz : 240,
+                                                    rc1Config_.netHz ? rc1Config_.netHz : 120);
+        if (net::rc1::IsReportStep(rc1LocalStep_, spr) &&
+            rc1LocalStep_ != rc1LastReportStep_) {
+            rc1LastReportStep_ = rc1LocalStep_;
+            LanPublishOwnCarReport();
         }
 
         // Local race bookkeeping (HUD only - results stay authoritative).
@@ -1114,8 +1134,6 @@ void Game::LanClientSimTick(float frameDt) {
             }
         }
     }
-    // The visual offset left by a rollback ages on wall-clock time, not on the
-    // authority timeline: it exists only to hide the seam from the player.
     clientCorrection_.Decay(frameDt);
     if (phase_ == RacePhase::Countdown) {
         phaseTimer_ -= frameDt;
@@ -1127,6 +1145,38 @@ void Game::LanClientSimTick(float frameDt) {
         raceClock_ += frameDt;
     }
     PublishSnapshot();
+}
+
+void Game::LanPublishOwnCarReport() {
+    if (!netSession_ || racers_.empty() || !world_) return;
+    Racer& self = LocalRacer();
+    Transform chassis = self.vehicle.State().transform;
+    if (const auto t = world_->GetTransform(self.vehicle.Chassis())) chassis = *t;
+
+    net::rc1::CarReport rep;
+    rep.seat = static_cast<std::uint8_t>(
+        std::clamp(self.seat, 0, net::kMaxCars - 1));
+    rep.step = rc1LocalStep_;
+    rep.phase = static_cast<std::uint8_t>(
+        phase_ == RacePhase::Racing ? net::rc1::Phase::Racing
+        : phase_ == RacePhase::Countdown ? net::rc1::Phase::Countdown
+        : net::rc1::Phase::Lobby);
+    PackNetCarState(self.vehicle.SaveState(), rep.state);
+    // Overlay transform from world body (SaveState already has it; keep both).
+    rep.state.xMm = static_cast<std::int32_t>(std::lround(chassis.position.x * 1000.f));
+    rep.state.yMm = static_cast<std::int32_t>(std::lround(chassis.position.y * 1000.f));
+    rep.state.zMm = static_cast<std::int32_t>(std::lround(chassis.position.z * 1000.f));
+    rep.input = FromCarInput(self.input);
+    ++rc1InputSeq_;
+    rep.inputSeq = rc1InputSeq_;
+    rep.lapHint = static_cast<std::uint8_t>(std::clamp(self.lap, 0, 255));
+    rep.contact = 0;
+
+    if (netRole_ == NetRole::Host) {
+        netSession_->PublishCar(rep);
+    } else {
+        netSession_->SendCarReport(rep);
+    }
 }
 
 }  // namespace apex

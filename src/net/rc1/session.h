@@ -122,6 +122,8 @@ public:
 
     // Host: push one seat's authority sample (inbound CarReport → latest → Delta).
     virtual void PublishCar(const CarReport& report) { (void)report; }
+    // Client: send own CarReport to host (ch0 seq). Host seat uses PublishCar.
+    virtual void SendCarReport(const CarReport& report) { (void)report; }
     // Host: periodic / on-demand full view (join, race start, 1 Hz, RequestFull).
     virtual void PublishFull(const WorldFull& full) { (void)full; }
 

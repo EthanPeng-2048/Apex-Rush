@@ -36,19 +36,21 @@ float WirePoseDeltaM(const net::rc1::NetCarState& a, const net::rc1::NetCarState
 
 // --- remote seat ------------------------------------------------------------
 
-// One remote car: a real dynamic Vehicle plus the RC1 prediction bookkeeping.
-// `world.Step` is driven by the game loop for ALL bodies; this type only
-// calls vehicle.Update(heldInput) each physics step and applies anchors.
+// One remote seat: bookkeeping around an isomorphic Vehicle. The Vehicle may
+// be owned by this type (Spawn) or bound from Game::racers_ (Bind) so the game
+// grid and the fleet never double-spawn bodies.
 class Rc1RemoteCar {
 public:
     void Spawn(IPhysicsWorld& world, const Transform& pose, const VehicleParams& params,
                std::uint8_t seat);
+    // Bind an already-spawned vehicle (Game::racers_[seat].vehicle).
+    void Bind(Vehicle* vehicle, std::uint8_t seat);
     void Despawn(IPhysicsWorld& world);
 
     bool Active() const { return active_; }
     std::uint8_t Seat() const { return seat_; }
-    Vehicle& vehicle() { return vehicle_; }
-    const Vehicle& vehicle() const { return vehicle_; }
+    Vehicle& vehicle() { return vehicle_ ? *vehicle_ : owned_; }
+    const Vehicle& vehicle() const { return vehicle_ ? *vehicle_ : owned_; }
 
     // §5.2 — one local physics step: integrate with heldInput (world.Step is
     // external). Also decays viewOff.
@@ -75,7 +77,8 @@ public:
     bool Absent() const { return absent_; }
 
 private:
-    Vehicle vehicle_;
+    Vehicle owned_;
+    Vehicle* vehicle_ = nullptr;  // non-null when bound from Game::racers_
     net::rc1::NetInputFrame heldWire_{};
     CarInput heldInput_{};
     net::rc1::ViewOffset viewOff_{};
@@ -93,6 +96,8 @@ public:
     // Spawn isomorphic bodies for every seat except `localSeat`.
     void Build(IPhysicsWorld& world, const std::array<Transform, net::kMaxCars>& grid,
                const VehicleParams& params, std::uint8_t localSeat, std::uint8_t carCount);
+    // Bind one already-spawned vehicle (no second body).
+    void Bind(std::uint8_t seat, Vehicle* vehicle);
     void Dispose(IPhysicsWorld& world);
 
     // Each physics step: PhysicsStep on every active remote (world.Step outside).

@@ -259,21 +259,17 @@ void Game::SpawnRacersInto(std::vector<Racer>& out, const Track& track, IPhysics
     // settings CARS row cycles the same range.
     const int carCount = std::clamp(cfg.carCount, 1, 120);
     const int rosterCount = cfg.roster.count;
-    // LAN grid: one car per seat, built from the frozen roster. A client spawns
-    // only its own car (the far side simulates the rest), and its grid box comes
-    // from its seat — never from "I am car 0".
-    const int spawnCount = rosterCount > 0 ? (cfg.lanClient ? 1 : rosterCount) : carCount;
+    // RC1 (system-rc1.md §6.1): every seat is an isomorphic dynamic body on
+    // every machine — including the client. `lanClient` no longer shrinks the
+    // grid; localSeat only marks which racer is the player's.
+    const int spawnCount = rosterCount > 0 ? rosterCount : carCount;
     out.resize(static_cast<size_t>(spawnCount));
     for (int i = 0; i < spawnCount; ++i) {
         Racer& racer = out[static_cast<size_t>(i)];
         const net::RosterEntry* seatEntry = nullptr;
-        for (int s = 0; s < rosterCount; ++s) {
-            const net::RosterEntry& entry = cfg.roster.entries[static_cast<size_t>(s)];
-            const bool mine = cfg.lanClient ? entry.seat == cfg.localSeat : entry.seat == i;
-            if (mine) {
-                seatEntry = &entry;
-                break;
-            }
+        if (i < rosterCount) {
+            // Roster is seat-ordered after FreezeRoster; index == seat slot.
+            seatEntry = &cfg.roster.entries[static_cast<size_t>(i)];
         }
         racer.seat = seatEntry ? static_cast<int>(seatEntry->seat) : i;
         if (seatEntry) {
@@ -370,17 +366,17 @@ Game::RaceBuildConfig Game::MakeRaceBuildConfig() {
     cfg.fixedDt = fixedDt_;
     cfg.engine = config_.GetString("physics", "engine", "qu3e");
     cfg.carCount = std::clamp(config_.GetInt("race", "cars", 4), 1, 120);
-    // LAN roles override the grid: the host drives every seated car, the client
-    // only its own (on its own seat).
+    // LAN roles override the grid: RC1 spawns the full roster on every machine
+    // (isomorphic dynamics); localSeat only marks the player's car.
     if (netRole_ == NetRole::Host) {
         cfg.carCount = std::clamp<int>(netRoster_.count, 1, net::kMaxCars);
         cfg.roster = netRoster_;
         cfg.localSeat = LocalSeat();
         cfg.localPlayerId = localPlayerId_;
     } else if (netRole_ == NetRole::Client) {
-        cfg.carCount = 1;
+        cfg.carCount = std::clamp<int>(netRoster_.count, 1, net::kMaxCars);
         cfg.roster = netRoster_;
-        cfg.lanClient = true;
+        cfg.lanClient = false;  // RC1: full grid on client too
         cfg.localSeat = LocalSeat();
         cfg.localPlayerId = localPlayerId_;
     }
@@ -681,9 +677,10 @@ void Game::UpdateSim(float frameDt) {
     // they never race the sim worker's view of racers_.
     ApplyPlayerIntent();
 
-    if (netRole_ == NetRole::Host) {
-        // Remote cars are driven by their owners' inputs, never by the AI.
-        LanApplyRemoteInputs();
+    if (netRole_ == NetRole::Host || netRole_ == NetRole::Client) {
+        // RC1: remote seats are isomorphic dynamics driven by heldInput inside
+        // rc1Fleet_; never AI, never the v4 input mailbox.
+        (void)0;
     } else if (benchOn_) {
         const BenchClock::time_point t0 = BenchClock::now();
         rush::JobSystem::Get().ParallelFor(racers_.size(), [&](std::size_t i) {
@@ -701,6 +698,18 @@ void Game::UpdateSim(float frameDt) {
     // Fixed-step physics (rate from [physics] hz, default 240).
     accumulator_ += frameDt;
     while (accumulator_ >= fixedDt_) {
+        // Host LAN: step remotes with heldInput + publish own CarReport.
+        if (netRole_ == NetRole::Host && netSession_) {
+            ++rc1LocalStep_;
+            if (rc1Fleet_) rc1Fleet_->PhysicsStep(fixedDt_);
+            const auto spr = net::rc1::SamplesPerReport(
+                rc1Config_.hz ? rc1Config_.hz : 240, rc1Config_.netHz ? rc1Config_.netHz : 120);
+            if (net::rc1::IsReportStep(rc1LocalStep_, spr) &&
+                rc1LocalStep_ != rc1LastReportStep_) {
+                rc1LastReportStep_ = rc1LocalStep_;
+                LanPublishOwnCarReport();
+            }
+        }
         StepPhysics(fixedDt_);
         // Gameplay stage: drain CollisionBus after the physics stage has
         // published (strict async — no producer-side callbacks).
@@ -723,12 +732,8 @@ void Game::UpdateSim(float frameDt) {
     // a published snapshot.
     if (threadedSim_) PublishSnapshot();
 
-    // Host: hand the authoritative world to the net layer at ~snapshot rate.
-    if (netRole_ == NetRole::Host && netSession_) {
-        LanBuildHostWorld(hostWorld_);
-        std::lock_guard lock(hostWorldMutex_);
-        hostWorldFresh_ = true;
-    }
+    // Host: RC1 publishes CarReports from the sim cadence (see below); no v4
+    // snapshot handoff.
 }
 
 void Game::PublishSnapshot() {
@@ -837,32 +842,33 @@ void Game::Render3D() {
             drawT.position += pose.state.velocity * ahead;
             Vehicle::RenderPose(renderer_, drawT, pose.state, pose.params, pose.tint);
         }
-        // LAN client: other players are not simulated locally, so they come
-        // straight from the snapshot playout buffer (rendered slightly in the
-        // past, which is what N-05 asks for).
-        if (netRole_ == NetRole::Client && netInterp_ && !racers_.empty()) {
-            const double now2 = std::chrono::duration<double>(
-                                    std::chrono::steady_clock::now().time_since_epoch())
-                                    .count() * 1000.0;
-            const double renderMs = now2 - netInterp_->DelayMs();
-            for (int s = 0; s < netRoster_.count; ++s) {
-                const std::uint8_t seat = netRoster_.entries[static_cast<std::size_t>(s)].seat;
-                if (seat == netLocalSeat_.load(std::memory_order_relaxed)) continue;
-                Transform chassis;
-                VehicleState state;
-                if (!netInterp_->Sample(seat, renderMs, chassis, state)) continue;
-                Color tint{1.0f, 0.86f, 0.74f, 1.f};
-                tint.r = 0.55f + 0.12f * static_cast<float>(seat % 3);
-                tint.g = 0.75f;
-                tint.b = 0.95f - 0.10f * static_cast<float>(seat % 3);
-                Vehicle::RenderPose(renderer_, chassis, state, LocalRacer().vehicle.Params(), tint);
-            }
-        }
+        // RC1: remotes are real racers_ bodies; viewOff only affects draw.
+        // (v4 netInterp path retired — no mass=0 proxies.)
         return;
     }
 
     for (Racer& racer : racers_) {
         Color tint = racer.isPlayer ? Color{0.88f, 0.92f, 1.0f, 1.f} : Color{1.0f, 0.86f, 0.74f, 1.f};
+        // RC1: remotes may carry a draw-only viewOff — apply at render, never
+        // to the physics body. Collision already ran on R only.
+        if (netRole_ != NetRole::Offline && !racer.isPlayer && rc1Fleet_) {
+            if (const auto* rc = rc1Fleet_->Find(static_cast<std::uint8_t>(
+                    std::clamp(racer.seat, 0, net::kMaxCars - 1)))) {
+                const Transform drawn = rc->DrawnTransform();
+                Transform chassis = racer.vehicle.State().transform;
+                if (world_) {
+                    if (const auto t = world_->GetTransform(racer.vehicle.Chassis()))
+                        chassis = *t;
+                }
+                // Offset the drawn pose relative to R.
+                chassis.position.x += drawn.position.x - racer.vehicle.State().transform.position.x;
+                chassis.position.y += drawn.position.y - racer.vehicle.State().transform.position.y;
+                chassis.position.z += drawn.position.z - racer.vehicle.State().transform.position.z;
+                Vehicle::RenderPose(renderer_, chassis, racer.vehicle.State(),
+                                    racer.vehicle.Params(), tint);
+                continue;
+            }
+        }
         racer.vehicle.Render(renderer_, tint);
     }
 }
@@ -1107,9 +1113,12 @@ void Game::StepPhysics(float dt) {
     // — backends are not thread-safe, so this batch stays serial. Parallel
     // vehicle substeps are an L2 concern only (never inside rpc*/qu3e/nudge).
     // AI above is pure state→input and is safe to split.
-    // Aero areas are computed inside Vehicle's AeroKit now (damage / DRS /
-    // wing mode / pitch); the engine applies the forces each substep.
+    // RC1 LAN: remote seats are stepped by rc1Fleet_ (heldInput) — skip them
+    // here so they are not double-Updated with a stale racer.input.
+    const bool lanRc1 = (netRole_ == NetRole::Host || netRole_ == NetRole::Client) &&
+                        rc1Fleet_ != nullptr;
     for (Racer& racer : racers_) {
+        if (lanRc1 && !racer.isPlayer) continue;
         racer.vehicle.Update(racer.input, dt);
     }
     if (b) {
@@ -1179,11 +1188,12 @@ void Game::UpdateRace(float dt) {
                 }
                 racer.currentLapStart = raceClock_;
                 if (netRole_ == NetRole::Host && netSession_) {
-                    net::LapCompletePacket lapEvent;
-                    lapEvent.slot = static_cast<std::uint8_t>(racer.seat);
+                    net::rc1::LapCompletePacket lapEvent;
+                    lapEvent.seat = static_cast<std::uint8_t>(racer.seat);
                     lapEvent.lap = static_cast<std::uint8_t>(std::min(racer.lap, 255));
                     lapEvent.lapTimeMs = static_cast<std::uint32_t>(lapTime * 1000.f);
                     lapEvent.bestLapMs = static_cast<std::uint32_t>(racer.bestLapTime * 1000.f);
+                    lapEvent.step = rc1LocalStep_;
                     netSession_->SendLapComplete(lapEvent);
                 }
             }
@@ -1191,11 +1201,12 @@ void Game::UpdateRace(float dt) {
                 racer.finished = true;
                 racer.raceTime = raceClock_;
                 if (netRole_ == NetRole::Host && netSession_) {
-                    net::PlayerFinishedPacket fin;
-                    fin.slot = static_cast<std::uint8_t>(racer.seat);
+                    net::rc1::PlayerFinishedPacket fin;
+                    fin.seat = static_cast<std::uint8_t>(racer.seat);
                     fin.position = static_cast<std::uint8_t>(std::clamp(racer.position, 1, 255));
                     fin.raceTimeMs = static_cast<std::uint32_t>(racer.raceTime * 1000.f);
                     fin.bestLapMs = static_cast<std::uint32_t>(racer.bestLapTime * 1000.f);
+                    fin.step = rc1LocalStep_;
                     netSession_->SendPlayerFinished(fin);
                 }
             }
@@ -1245,17 +1256,18 @@ void Game::UpdateRace(float dt) {
         phase_ = RacePhase::Finished;
         if (netRole_ == NetRole::Host && netSession_ && !netEndSent_) {
             netEndSent_ = true;
-            std::vector<net::RaceEndEntry> results;
+            net::rc1::RaceEndPacket results;
+            results.step = rc1LocalStep_;
             for (const Racer& r : racers_) {
-                net::RaceEndEntry entry;
-                entry.slot = static_cast<std::uint8_t>(r.seat);
+                net::rc1::RaceEndEntry entry;
+                entry.seat = static_cast<std::uint8_t>(r.seat);
                 entry.position = static_cast<std::uint8_t>(std::clamp(r.position, 1, 255));
                 entry.finished = r.finished ? 1 : 0;
                 entry.raceTimeMs = static_cast<std::uint32_t>(std::max(0.f, r.raceTime) * 1000.f);
                 entry.bestLapMs = static_cast<std::uint32_t>(std::max(0.f, r.bestLapTime) * 1000.f);
-                results.push_back(entry);
+                results.entries.push_back(entry);
             }
-            netSession_->EndRace(std::move(results));
+            netSession_->SendRaceEnd(results);
         }
     }
 }

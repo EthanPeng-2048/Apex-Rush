@@ -531,6 +531,12 @@ private:
         }
     }
 
+    void SendCarReport(const CarReport& report) override {
+        // Host seat reports go through PublishCar (local path); remote seats
+        // arrive as wire CarReport (HandleCarReport). Nothing to send here.
+        (void)report;
+    }
+
     // 1 Hz Full (§4.2) — call from Tick.
     void MaybeFullHz(std::uint64_t nowMs) {
         if (nowMs - lastFullMs_ < 1000) return;
@@ -722,6 +728,16 @@ public:
     const RulesPacket& Rules() const override { return rules_; }
 
     void BroadcastLobby() override {}
+
+    void SendCarReport(const CarReport& report) override {
+        const auto peer = HostPeer();
+        if (!peer.valid()) return;
+        std::array<std::byte, 512> buf{};
+        const auto n = EncodeCarReport(report, buf);
+        if (!n) return;
+        (void)transport_.Send(peer, Channel::State, Delivery::UnreliableSequenced,
+                              std::span<const std::byte>(buf.data(), *n));
+    }
 
     void SendBye() override {
         std::array<std::byte, 8> buf{};
