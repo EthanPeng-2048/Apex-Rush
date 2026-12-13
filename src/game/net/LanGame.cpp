@@ -174,11 +174,17 @@ bool Game::AutoHost(std::uint16_t roomCode) {
     return netRole_ == NetRole::Host;
 }
 
-bool Game::AutoJoin(std::uint16_t roomCode, const std::string& hostIp) {
+bool Game::AutoJoin(std::uint16_t roomCode, const std::string& hostIp, std::uint16_t hostPort) {
     if (netRole_ != NetRole::Offline) return false;
     net::Endpoint ep;
-    ep.port = static_cast<std::uint16_t>(
-        std::clamp(config_.GetInt("net", "game_port", net::kGamePortDefault), 1, 65535));
+    // Destination = the host's game port. Dual-instance on one machine needs
+    // an explicit port: our bind port (client --game-port) is not the host's.
+    if (hostPort != 0) {
+        ep.port = hostPort;
+    } else {
+        ep.port = static_cast<std::uint16_t>(
+            std::clamp(config_.GetInt("net", "game_port", net::kGamePortDefault), 1, 65535));
+    }
     if (!hostIp.empty() && hostIp != "127.0.0.1") {
         unsigned a = 0, b = 0, c = 0, d = 0;
         if (std::sscanf(hostIp.c_str(), "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
@@ -187,6 +193,10 @@ bool Game::AutoJoin(std::uint16_t roomCode, const std::string& hostIp) {
     } else {
         ep.ipv4 = 0x7F000001u;   // loopback
     }
+    std::printf("[net/rc1] autojoin target %u.%u.%u.%u:%u room=%u\n",
+                (ep.ipv4 >> 24) & 0xFF, (ep.ipv4 >> 16) & 0xFF, (ep.ipv4 >> 8) & 0xFF,
+                ep.ipv4 & 0xFF, static_cast<unsigned>(ep.port),
+                static_cast<unsigned>(roomCode));
     LanStartClient(roomCode, ep);
     return netRole_ == NetRole::Client;
 }
@@ -351,6 +361,9 @@ void Game::LanTick() {
     // Advance local step axis with wall clock (§2.3 accumulator is in sim;
     // here we only mirror hostStep for logs / report gating).
     if (netRole_ == NetRole::Host) {
+        // Host local sim: apply other seats' latest authority into the fleet
+        // (collision with our car uses the same isomorphic bodies as clients).
+        LanApplyHostLatestToRc1();
         if (now - netLogMs_ >= 1000) {
             netLogMs_ = now;
             const net::PeerStats st = netSession_->LocalStats();
@@ -716,7 +729,9 @@ void Game::UpdateLan() {
             netDiscovery_ ? netDiscovery_->Rooms() : std::span<const net::RoomInfo>{};
         lanRooms_.clear();
         for (const net::RoomInfo& room : rooms) {
-            if (room.announce.protocolVersion != net::kProtocolVersion) continue;
+            // Accept RC1 (0x11) and legacy v4 (2) so either stack can browse.
+            const auto pv = room.announce.protocolVersion;
+            if (pv != net::rc1::kProtoVer && pv != net::kProtocolVersion) continue;
             if (code != 0 && room.announce.roomCode != code) continue;
             lanRooms_.push_back(room);
         }
@@ -853,6 +868,9 @@ void Game::LanRequestRaceLoad() {
         netSession_->StartRace(countdown);
         // Host also builds its remote fleet for other seats' isomorphic bodies.
         LanBuildRc1Fleet();
+        // Push a Full so every client (and late joiners of the race start)
+        // has authority poses before the first Delta arrives.
+        if (netSession_) netSession_->PublishFull(netSession_->BuildFull());
     }
     std::printf("[net/rc1] grid:");
     for (const Racer& racer : racers_) {
@@ -921,12 +939,26 @@ void Game::LanBuildRc1Fleet() {
 
 void Game::ApplyRc1WorldCar(const net::rc1::WorldCar& car, std::uint32_t localStep, float dt) {
     if (!rc1Fleet_) return;
-    // Map wire seat → local Racer vehicle: fleet owns its own Vehicles for
-    // remotes (isomorphic, spawned in Build). Apply anchor on the fleet car.
-    (void)localStep;
-    (void)dt;
     rc1Fleet_->ApplyWorldCar(netSession_ ? netSession_->HostStep() : 0, rc1LocalStep_, car,
                              fixedDt_ > 0.f ? fixedDt_ : (1.f / 240.f));
+    (void)localStep;
+    (void)dt;
+}
+
+void Game::LanApplyHostLatestToRc1() {
+    if (!netSession_ || !rc1Fleet_) return;
+    const auto localSeat = netLocalSeat_.load(std::memory_order_relaxed);
+    const float dt = fixedDt_ > 0.f ? fixedDt_ : (1.f / 240.f);
+    for (std::uint8_t s = 0; s < net::kMaxCars; ++s) {
+        if (s == localSeat) continue;
+        const net::rc1::WorldCar* car = netSession_->LatestCar(s);
+        if (!car || car->step == 0) continue;
+        auto* rc = rc1Fleet_->Find(s);
+        if (!rc) continue;
+        const auto last = rc->LastAnchorStep();
+        if (last != 0 && !net::rc1::Newer(car->step, last)) continue;
+        rc1Fleet_->ApplyWorldCar(netSession_->HostStep(), rc1LocalStep_, *car, dt);
+    }
 }
 
 // ------------------------------------------------------------- host world ---
@@ -1113,6 +1145,8 @@ void Game::LanClientSimTick(float frameDt) {
         // §5.2 remote isomorphic bodies integrate with heldInput.
         if (rc1Fleet_) rc1Fleet_->PhysicsStep(fixedDt_);
         (*world_).Step(fixedDt_);
+        // Client mirrors the host step axis from WorldFull/Delta (§8.3);
+        // local integration counter still advances for report grid.
 
         const auto spr = net::rc1::SamplesPerReport(rc1Config_.hz ? rc1Config_.hz : 240,
                                                     rc1Config_.netHz ? rc1Config_.netHz : 120);

@@ -111,7 +111,10 @@ public:
     // Headless automation: start a host / join a room immediately (used by
     // --net-host / --net-join; no menu interaction).
     bool AutoHost(std::uint16_t roomCode);
-    bool AutoJoin(std::uint16_t roomCode, const std::string& hostIp);
+    // hostPort: TCP/UDP port of the host process (not our bind port). 0 →
+    // use [net] game_port (same-machine default where host/client share it).
+    bool AutoJoin(std::uint16_t roomCode, const std::string& hostIp,
+                  std::uint16_t hostPort = 0);
     // Highest-priority player name (CLI --player). Empty = not given.
     void SetPlayerName(const std::string& name) { playerNameCli_ = name; }
 
@@ -328,6 +331,7 @@ private:
     net::InputSample LanSampleLocalInput();    // main thread: InputState -> wire sample
     void LanBuildRc1Fleet();
     void ApplyRc1WorldCar(const net::rc1::WorldCar& car, std::uint32_t localStep, float dt);
+    void LanApplyHostLatestToRc1();
     void LanPublishOwnCarReport();
     double LanRenderTimeMs() const;
     // Client seat/car count from the host's frozen roster; copies the rules that

@@ -50,7 +50,13 @@ public:
         rules_ = cfg_.rules;
         rules_.roster.count = 1;
         rules_.roster.entries[0] = {cfg_.playerId, 0, cfg_.playerName};
-        (void)transport_.Listen({0, cfg_.gamePort}, cfg_.maxPlayers);
+        if (const auto listen = transport_.Listen({0, cfg_.gamePort}, cfg_.maxPlayers);
+            !listen.has_value()) {
+            std::fprintf(stderr, "[net/rc1] Listen(port=%u) failed\n",
+                         static_cast<unsigned>(cfg_.gamePort));
+            state_ = SessionState::Closed;
+            return;
+        }
         if (cfg_.roomCode != 0) {
             AnnouncePacket ad;
             ad.roomCode = cfg_.roomCode;

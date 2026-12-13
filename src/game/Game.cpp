@@ -701,6 +701,7 @@ void Game::UpdateSim(float frameDt) {
         // Host LAN: step remotes with heldInput + publish own CarReport.
         if (netRole_ == NetRole::Host && netSession_) {
             ++rc1LocalStep_;
+            netSession_->StepAdvance(1);
             if (rc1Fleet_) rc1Fleet_->PhysicsStep(fixedDt_);
             const auto spr = net::rc1::SamplesPerReport(
                 rc1Config_.hz ? rc1Config_.hz : 240, rc1Config_.netHz ? rc1Config_.netHz : 120);
