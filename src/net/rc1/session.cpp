@@ -91,6 +91,7 @@ public:
             lastLobbyMs_ = nowMs;
             BroadcastLobby();
         }
+        MaybeFullHz(nowMs);
 
         for (const auto& ev : transport_.Poll(nowMs)) {
             switch (ev.kind) {
@@ -300,13 +301,199 @@ private:
             case Msg::Hello:
                 HandleHello(ev);
                 break;
+            case Msg::CarReport:
+                HandleCarReport(ev);
+                break;
+            case Msg::RequestFull:
+                SendFullTo(ev.peer);
+                break;
             case Msg::Bye:
                 HandlePeerGone(ev.peer);
                 break;
-            case Msg::RequestFull:
-                break;
             default:
                 break;
+        }
+    }
+
+    // §4.1: seat in roster, step newer → store latest, forward Delta (no merge).
+    void HandleCarReport(const NetEvent& ev) {
+        const auto r = DecodeCarReport(ev.payload);
+        if (!r) return;
+        if (r->seat >= kMaxCars || seated_[r->seat] == kInvalidPlayerId) {
+            SessionEvent e;
+            e.kind = SessionEventKind::CarDropped;
+            e.seat = r->seat;
+            e.step = r->step;
+            e.text = "seat";
+            events_.push_back(e);
+            return;
+        }
+        // Only the owner's peer may publish that seat (except host seat 0,
+        // which is this process — host still goes through the wire path in
+        // production; here seat 0 accepts local PublishCar only).
+        if (r->seat != 0) {
+            const auto from = SeatOfPeer(ev.peer);
+            if (from != r->seat) {
+                SessionEvent e;
+                e.kind = SessionEventKind::CarDropped;
+                e.seat = r->seat;
+                e.step = r->step;
+                e.text = "owner";
+                events_.push_back(e);
+                return;
+            }
+        } else if (ev.peer.valid()) {
+            // Remote peer claiming host seat: drop (H-x3: host client is not
+            // a second authority; host seat reports arrive via PublishCar).
+            SessionEvent e;
+            e.kind = SessionEventKind::CarDropped;
+            e.seat = r->seat;
+            e.step = r->step;
+            e.text = "host-seat";
+            events_.push_back(e);
+            return;
+        }
+        auto& slot = latest_[r->seat];
+        if (slot.used && !Newer(r->step, slot.report.step)) {
+            SessionEvent e;
+            e.kind = SessionEventKind::CarDropped;
+            e.seat = r->seat;
+            e.step = r->step;
+            e.text = "stale";
+            events_.push_back(e);
+            return;
+        }
+        // §4.4 verify is S5; store + forward now.
+        slot.used = true;
+        slot.report = *r;
+        slot.absent = 0;
+        slot.recvMs = nowMs_;
+
+        SessionEvent e;
+        e.kind = SessionEventKind::CarAccepted;
+        e.seat = r->seat;
+        e.step = r->step;
+        e.hostStep = hostStep_;
+        events_.push_back(e);
+
+        // Forward same-frequency Delta on ch0 (§4.2). Host seat 0 also
+        // broadcasts so remote clients see the host car.
+        WorldDelta d;
+        d.hostStep = hostStep_;
+        d.car = ToWorldCar(*r, /*absent=*/0);
+        BroadcastDelta(d);
+    }
+
+    static WorldCar ToWorldCar(const CarReport& r, std::uint8_t absent) {
+        WorldCar c;
+        c.seat = r.seat;
+        c.step = r.step;
+        c.state = r.state;
+        c.input = r.input;
+        c.inputSeq = r.inputSeq;
+        c.absent = absent;
+        return c;
+    }
+
+    void BroadcastDelta(const WorldDelta& d) {
+        std::array<std::byte, kMaxDatagram> buf{};
+        const auto n = EncodeWorldDelta(d, buf);
+        if (!n) return;
+        // Send to every connected peer (state channel).
+        for (const auto& peer : transport_.Peers()) {
+            (void)transport_.Send(peer, Channel::State, Delivery::UnreliableSequenced,
+                                  std::span<const std::byte>(buf.data(), *n));
+        }
+    }
+
+    void SendFullTo(PeerId to) {
+        WorldFull full = BuildFullInternal();
+        std::array<std::byte, kMaxDatagram> buf{};
+        const auto n = EncodeWorldFull(full, buf);
+        if (!n || !to.valid()) return;
+        (void)transport_.Send(to, Channel::Control, Delivery::Reliable,
+                              std::span<const std::byte>(buf.data(), *n));
+    }
+
+    void BroadcastFull() {
+        WorldFull full = BuildFullInternal();
+        std::array<std::byte, kMaxDatagram> buf{};
+        const auto n = EncodeWorldFull(full, buf);
+        if (!n) return;
+        for (const auto& peer : transport_.Peers()) {
+            (void)transport_.Send(peer, Channel::Control, Delivery::Reliable,
+                                  std::span<const std::byte>(buf.data(), *n));
+        }
+    }
+
+    WorldFull BuildFullInternal() const {
+        WorldFull f;
+        f.hostStep = hostStep_;
+        f.phase = static_cast<std::uint8_t>(PhaseFromState());
+        f.startStep = startStep_;
+        std::uint8_t n = 0;
+        for (std::uint8_t s = 0; s < kMaxCars; ++s) {
+            if (seated_[s] == kInvalidPlayerId) continue;
+            auto& c = f.cars[n++];
+            if (latest_[s].used) {
+                c = ToWorldCar(latest_[s].report, latest_[s].absent);
+            } else {
+                c.seat = s;
+                c.step = 0;
+                c.absent = 1;
+            }
+        }
+        f.count = n;
+        return f;
+    }
+
+    const WorldCar* LatestCar(std::uint8_t seat) const override {
+        if (seat >= kMaxCars || !latest_[seat].used) return nullptr;
+        static thread_local WorldCar tmp;
+        tmp = ToWorldCar(latest_[seat].report, latest_[seat].absent);
+        return &tmp;
+    }
+
+    WorldFull BuildFull() const override { return BuildFullInternal(); }
+
+    void PublishCar(const CarReport& report) override {
+        // Local (host seat) path: same store + broadcast, no peer ownership check.
+        if (report.seat >= kMaxCars) return;
+        auto& slot = latest_[report.seat];
+        if (slot.used && !Newer(report.step, slot.report.step)) return;
+        slot.used = true;
+        slot.report = report;
+        slot.absent = 0;
+        slot.recvMs = nowMs_;
+        SessionEvent e;
+        e.kind = SessionEventKind::CarAccepted;
+        e.seat = report.seat;
+        e.step = report.step;
+        e.hostStep = hostStep_;
+        events_.push_back(e);
+        WorldDelta d;
+        d.hostStep = hostStep_;
+        d.car = ToWorldCar(report, 0);
+        BroadcastDelta(d);
+    }
+
+    void PublishFull(const WorldFull& full) override {
+        std::array<std::byte, kMaxDatagram> buf{};
+        const auto n = EncodeWorldFull(full, buf);
+        if (!n) return;
+        for (const auto& peer : transport_.Peers()) {
+            (void)transport_.Send(peer, Channel::Control, Delivery::Reliable,
+                                  std::span<const std::byte>(buf.data(), *n));
+        }
+    }
+
+    // 1 Hz Full (§4.2) — call from Tick.
+    void MaybeFullHz(std::uint64_t nowMs) {
+        if (nowMs - lastFullMs_ < 1000) return;
+        lastFullMs_ = nowMs;
+        if (state_ == SessionState::Lobby || state_ == SessionState::Countdown ||
+            state_ == SessionState::Racing) {
+            BroadcastFull();
         }
     }
 
@@ -365,6 +552,8 @@ private:
         rules_.carCount = seatCount_;
 
         SendWelcome(ev.peer, slot);
+        // §4.2: Full on join (reliable).
+        SendFullTo(ev.peer);
 
         SessionEvent e;
         e.kind = SessionEventKind::PeerJoined;
@@ -405,6 +594,14 @@ private:
     std::uint64_t nowMs_ = 0;
     std::uint64_t lastAdvertiseMs_ = 0;
     std::uint64_t lastLobbyMs_ = 0;
+    std::uint64_t lastFullMs_ = 0;
+    struct LatestSlot {
+        bool used = false;
+        std::uint8_t absent = 1;
+        CarReport report{};
+        std::uint64_t recvMs = 0;
+    };
+    std::array<LatestSlot, kMaxCars> latest_{};
     std::vector<SessionEvent> events_;
     std::vector<SessionEvent> pending_;
 };
@@ -599,10 +796,67 @@ private:
                 events_.push_back(e);
                 break;
             }
+            case Msg::WorldFull: {
+                const auto f = DecodeWorldFull(ev.payload);
+                if (!f) return;
+                world_ = *f;
+                hasWorld_ = true;
+                // hostStep on Full is diagnostic (§2.3); adopt if behind.
+                if (f->hostStep > hostStep_) hostStep_ = f->hostStep;
+                SessionEvent e;
+                e.kind = SessionEventKind::WorldUpdated;
+                e.hostStep = hostStep_;
+                e.step = f->hostStep;
+                e.value = f->count;
+                events_.push_back(e);
+                break;
+            }
+            case Msg::WorldDelta: {
+                const auto d = DecodeWorldDelta(ev.payload);
+                if (!d) return;
+                if (!hasWorld_) {
+                    world_ = WorldFull{};
+                    world_.hostStep = d->hostStep;
+                    world_.count = 0;
+                    hasWorld_ = true;
+                }
+                if (d->hostStep > world_.hostStep) world_.hostStep = d->hostStep;
+                if (d->hostStep > hostStep_) hostStep_ = d->hostStep;
+                // Upsert car by seat (no dirtyMask — one seat per Delta).
+                bool replaced = false;
+                for (std::uint8_t i = 0; i < world_.count; ++i) {
+                    if (world_.cars[i].seat == d->car.seat) {
+                        world_.cars[i] = d->car;
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced && world_.count < kMaxCars) {
+                    world_.cars[world_.count++] = d->car;
+                }
+                SessionEvent e;
+                e.kind = SessionEventKind::WorldUpdated;
+                e.hostStep = hostStep_;
+                e.seat = d->car.seat;
+                e.step = d->car.step;
+                events_.push_back(e);
+                break;
+            }
             default:
                 break;
         }
     }
+
+    const WorldCar* LatestCar(std::uint8_t seat) const override {
+        if (!hasWorld_) return nullptr;
+        for (std::uint8_t i = 0; i < world_.count; ++i) {
+            if (world_.cars[i].seat == seat) return &world_.cars[i];
+        }
+        return nullptr;
+    }
+
+    WorldFull BuildFull() const override { return world_; }
+    const WorldFull* ClientWorld() const override { return hasWorld_ ? &world_ : nullptr; }
 
     Rc1Config cfg_;
     ITransport& transport_;
@@ -617,6 +871,8 @@ private:
     std::uint64_t nowMs_ = 0;
     std::uint64_t joinedAtMs_ = 0;
     std::uint64_t lastHelloMs_ = 0;
+    WorldFull world_{};
+    bool hasWorld_ = false;
     std::vector<SessionEvent> events_;
     std::vector<SessionEvent> pending_;
 };

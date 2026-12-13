@@ -352,6 +352,183 @@ void TestHandshakeAndEpoch() {
     }
 }
 
+void TestDataPlane() {
+    using namespace apex::net;
+    using namespace apex::net::rc1;
+    std::printf("[session/carreport-full-delta]\n");
+
+    LoopbackNet net;
+    auto hostT = MakeLoopbackTransport(net, true);
+    auto clientT = MakeLoopbackTransport(net, false);
+    auto hostDisco = MakeNullDiscovery();
+    auto clientDisco = MakeNullDiscovery();
+
+    Rc1Config hostCfg;
+    hostCfg.playerName = "Host";
+    hostCfg.playerId = apex::MakePlayerId("Host");
+    hostCfg.buildSig = 42;
+    hostCfg.mapHash = 1;
+    hostCfg.mapName = "t";
+    hostCfg.roomCode = 0;
+
+    Rc1Config clientCfg = hostCfg;
+    clientCfg.playerName = "Guest";
+    clientCfg.playerId = apex::MakePlayerId("Guest");
+
+    Endpoint hostEp;
+    hostEp.ipv4 = 0x7F000001;
+    hostEp.port = 51230;
+
+    auto host = CreateHost(hostCfg, *hostT, *hostDisco, 500);
+    auto client = CreateClient(clientCfg, *clientT, *clientDisco, hostEp);
+
+    // Handshake.
+    for (int frame = 0; frame < 60 && client->State() != SessionState::Lobby; ++frame) {
+        const auto now = 16ull * static_cast<std::uint64_t>(frame + 1);
+        host->Tick(now);
+        client->Tick(now);
+        for (const auto& ev : host->DrainEvents()) (void)ev;
+        for (const auto& ev : client->DrainEvents()) (void)ev;
+    }
+    Check(client->State() == SessionState::Lobby, "handshake for data plane");
+
+    // Host publishes its own car (seat 0) via PublishCar → Delta.
+    CarReport self;
+    self.seat = 0;
+    self.step = 10;
+    self.state.xMm = 1000;
+    self.state.rpm = 5000;
+    self.input.throttle = 128;
+    self.inputSeq = 1;
+    host->PublishCar(self);
+
+    // Guest sends CarReport for seat 1 over the wire.
+    CarReport guestRep;
+    guestRep.seat = 1;
+    guestRep.step = 11;
+    guestRep.state.xMm = -2000;
+    guestRep.state.rpm = 6000;
+    guestRep.input.steer = 40;
+    guestRep.inputSeq = 2;
+    {
+        std::array<std::byte, 512> buf{};
+        const auto n = EncodeCarReport(guestRep, buf);
+        Check(n.has_value(), "guest CarReport encodes");
+        // Send as if from client peer — loopback routes client→host on State ch.
+        // Host expects CarReport on any channel; use Control for reliability in test.
+        const auto peers = clientT->Peers();
+        Check(!peers.empty(), "client has host peer");
+        if (n && !peers.empty()) {
+            (void)clientT->Send(peers[0], Channel::State, Delivery::UnreliableSequenced,
+                                std::span<const std::byte>(buf.data(), *n));
+        }
+    }
+
+    // Stale report must drop.
+    CarReport stale = guestRep;
+    stale.step = 5;
+    stale.state.xMm = 999999;
+    {
+        std::array<std::byte, 512> buf{};
+        const auto n = EncodeCarReport(stale, buf);
+        const auto peers = clientT->Peers();
+        if (n && !peers.empty()) {
+            (void)clientT->Send(peers[0], Channel::State, Delivery::UnreliableSequenced,
+                                std::span<const std::byte>(buf.data(), *n));
+        }
+    }
+
+    // Unknown seat must drop.
+    CarReport badSeat = guestRep;
+    badSeat.seat = 7;
+    badSeat.step = 99;
+    {
+        std::array<std::byte, 512> buf{};
+        const auto n = EncodeCarReport(badSeat, buf);
+        const auto peers = clientT->Peers();
+        if (n && !peers.empty()) {
+            (void)clientT->Send(peers[0], Channel::State, Delivery::UnreliableSequenced,
+                                std::span<const std::byte>(buf.data(), *n));
+        }
+    }
+
+    bool acceptedSelf = false;
+    bool acceptedGuest = false;
+    int droppedStale = 0;
+    int droppedSeat = 0;
+    bool clientGotWorld = false;
+    std::uint32_t guestStepOnClient = 0;
+    std::uint32_t selfStepOnClient = 0;
+
+    for (int frame = 0; frame < 40; ++frame) {
+        const auto now = 1000ull + 16ull * static_cast<std::uint64_t>(frame + 1);
+        host->Tick(now);
+        client->Tick(now);
+        for (const auto& ev : host->DrainEvents()) {
+            if (ev.kind == SessionEventKind::CarAccepted && ev.seat == 0 && ev.step == 10)
+                acceptedSelf = true;
+            if (ev.kind == SessionEventKind::CarAccepted && ev.seat == 1 && ev.step == 11)
+                acceptedGuest = true;
+            if (ev.kind == SessionEventKind::CarDropped && ev.step == 5) ++droppedStale;
+            if (ev.kind == SessionEventKind::CarDropped && ev.seat == 7) ++droppedSeat;
+        }
+        for (const auto& ev : client->DrainEvents()) {
+            if (ev.kind == SessionEventKind::WorldUpdated) clientGotWorld = true;
+        }
+        if (client->ClientWorld()) {
+            if (const auto* c = client->LatestCar(1)) guestStepOnClient = c->step;
+            if (const auto* c = client->LatestCar(0)) selfStepOnClient = c->step;
+        }
+        if (acceptedSelf && acceptedGuest && clientGotWorld && guestStepOnClient == 11 &&
+            selfStepOnClient == 10) {
+            break;
+        }
+    }
+
+    Check(acceptedSelf, "host PublishCar accepted seat 0");
+    Check(acceptedGuest, "guest CarReport accepted seat 1");
+    Check(droppedStale >= 1, "stale step dropped");
+    Check(droppedSeat >= 1, "unknown seat dropped");
+    Check(clientGotWorld, "client received WorldUpdated");
+    Check(guestStepOnClient == 11, "client LatestCar(1).step == 11");
+    Check(selfStepOnClient == 10, "client LatestCar(0).step == 10");
+
+    // Host BuildFull reflects latest.
+    const auto full = host->BuildFull();
+    Check(full.count >= 2, "BuildFull has both cars");
+    bool foundGuest = false;
+    for (std::uint8_t i = 0; i < full.count; ++i) {
+        if (full.cars[i].seat == 1 && full.cars[i].step == 11) foundGuest = true;
+    }
+    Check(foundGuest, "BuildFull contains guest step 11");
+
+    // Owner mismatch: seat 0 report from remote peer must drop.
+    CarReport spoof;
+    spoof.seat = 0;
+    spoof.step = 50;
+    spoof.state.xMm = 777;
+    {
+        std::array<std::byte, 512> buf{};
+        const auto n = EncodeCarReport(spoof, buf);
+        const auto peers = clientT->Peers();
+        if (n && !peers.empty()) {
+            (void)clientT->Send(peers[0], Channel::State, Delivery::UnreliableSequenced,
+                                std::span<const std::byte>(buf.data(), *n));
+        }
+    }
+    int spoofDrops = 0;
+    for (int frame = 0; frame < 20; ++frame) {
+        const auto now = 2000ull + 16ull * static_cast<std::uint64_t>(frame + 1);
+        host->Tick(now);
+        client->Tick(now);
+        for (const auto& ev : host->DrainEvents()) {
+            if (ev.kind == SessionEventKind::CarDropped && ev.text == "host-seat") ++spoofDrops;
+        }
+        for (const auto& ev : client->DrainEvents()) (void)ev;
+    }
+    Check(spoofDrops >= 1, "remote cannot publish host seat");
+}
+
 }  // namespace
 
 namespace apex {
@@ -364,6 +541,7 @@ int RunRc1SelfTest() {
     TestHelloWelcome();
     TestPeekAndIsolation();
     TestHandshakeAndEpoch();
+    TestDataPlane();
     if (g_failures == 0) {
         std::printf("rc1-selftest: OK\n");
         return 0;

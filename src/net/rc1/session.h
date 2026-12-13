@@ -45,6 +45,10 @@ enum class SessionEventKind : std::uint8_t {
     Restart,
     HostGone,
     SessionEnded,
+    // S2 data plane
+    CarAccepted,     // host: a CarReport was stored into latest
+    CarDropped,      // host: seat unknown or step not newer
+    WorldUpdated,    // client: Full or Delta applied
 };
 
 struct SessionEvent {
@@ -56,6 +60,7 @@ struct SessionEvent {
     std::uint32_t bestMs = 0;
     std::uint32_t hostStep = 0;
     std::uint32_t startStep = 0;
+    std::uint32_t step = 0;  // CarReport/World step for data-plane events
     std::string text;
     RejectReason reason = RejectReason::Internal;
     RulesPacket rules{};
@@ -104,10 +109,18 @@ public:
     virtual void BroadcastLobby() {}
     virtual void SendBye() {}
 
-    // Host: push one seat's authority sample (S2 will wire CarReport → latest).
+    // Host: push one seat's authority sample (inbound CarReport → latest → Delta).
     virtual void PublishCar(const CarReport& report) { (void)report; }
-    // Host: periodic / on-demand full view (S2).
+    // Host: periodic / on-demand full view (join, race start, 1 Hz, RequestFull).
     virtual void PublishFull(const WorldFull& full) { (void)full; }
+
+    // --- data plane (S2) ----------------------------------------------------
+    // Host: latest authority sample per seat (empty step=0 means none yet).
+    virtual const WorldCar* LatestCar(std::uint8_t seat) const { (void)seat; return nullptr; }
+    // Host: build a WorldFull from latest (caller may also PublishFull a custom one).
+    virtual WorldFull BuildFull() const { return {}; }
+    // Client: last Full/Delta view (nullptr before first packet).
+    virtual const WorldFull* ClientWorld() const { return nullptr; }
 
     virtual PeerStats LocalStats() const = 0;
 };
