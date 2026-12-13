@@ -6,8 +6,11 @@
 #include <vector>
 
 #include "net/rc1/rc1_selftest.h"
+#include "net/rc1/session.h"
 #include "net/rc1/step.h"
 #include "net/rc1/wire.h"
+#include "net/discovery.h"
+#include "net/transport.h"
 
 namespace {
 
@@ -224,6 +227,131 @@ void TestPeekAndIsolation() {
     Check(kProtoVer != 2, "RC1 protoVer distinct from v4");
 }
 
+void TestHandshakeAndEpoch() {
+    using namespace apex::net;
+    using namespace apex::net::rc1;
+    std::printf("[session/hello-welcome-epoch]\n");
+
+    LoopbackNet net;
+    auto hostT = MakeLoopbackTransport(net, true);
+    auto clientT = MakeLoopbackTransport(net, false);
+    auto hostDisco = MakeNullDiscovery();
+    auto clientDisco = MakeNullDiscovery();
+
+    Rc1Config hostCfg;
+    hostCfg.playerName = "Host";
+    hostCfg.playerId = apex::MakePlayerId("Host");
+    hostCfg.buildSig = 0xC0FFEEu;
+    hostCfg.mapHash = 7;
+    hostCfg.mapName = "island";
+    hostCfg.roomCode = 0;  // no advertise in this test
+    hostCfg.rules.laps = 3;
+
+    Rc1Config clientCfg;
+    clientCfg.playerName = "Guest";
+    clientCfg.playerId = apex::MakePlayerId("Guest");
+    clientCfg.buildSig = 0xC0FFEEu;
+    clientCfg.mapHash = 7;
+    clientCfg.mapName = "island";
+
+    Endpoint hostEp;
+    hostEp.ipv4 = 0x7F000001;
+    hostEp.port = 51230;
+
+    auto host = CreateHost(hostCfg, *hostT, *hostDisco, /*initialStep=*/1000);
+    auto client = CreateClient(clientCfg, *clientT, *clientDisco, hostEp);
+
+    // Pump until both reach Lobby (or timeout).
+    bool clientLobby = false;
+    bool hostSawJoin = false;
+    std::uint32_t welcomeStep = 0;
+    for (int frame = 0; frame < 120 && !(clientLobby && hostSawJoin); ++frame) {
+        const std::uint64_t now = 16ull * static_cast<std::uint64_t>(frame + 1);
+        host->Tick(now);
+        client->Tick(now);
+        for (const auto& ev : host->DrainEvents()) {
+            if (ev.kind == SessionEventKind::PeerJoined) hostSawJoin = true;
+        }
+        for (const auto& ev : client->DrainEvents()) {
+            if (ev.kind == SessionEventKind::LobbyChanged && client->State() == SessionState::Lobby) {
+                clientLobby = true;
+                welcomeStep = client->HostStep();
+            }
+            if (ev.kind == SessionEventKind::JoinRejected) {
+                std::printf("  FAIL client rejected (reason=%u)\n",
+                            static_cast<unsigned>(ev.reason));
+                ++g_failures;
+            }
+        }
+    }
+
+    Check(host->State() == SessionState::Lobby || host->State() == SessionState::Advertising,
+          "host accepts join");
+    Check(clientLobby, "client reaches Lobby after Welcome");
+    Check(hostSawJoin, "host sees PeerJoined");
+    Check(welcomeStep == 1000, "client step epoch = Welcome.hostStep (1000)");
+    Check(client->HostStep() == 1000, "client HostStep adopted once");
+    Check(client->LocalSeat() == 1, "client seat from Welcome (host=0, guest=1)");
+
+    // Step advance is independent per side until game syncs (§2.3: each side
+    // integrates its own localStep; hostStep travels on packets).
+    host->StepAdvance(5);
+    Check(host->HostStep() == 1005, "host StepAdvance");
+    Check(client->HostStep() == 1000, "client counter not bumped by host alone");
+
+    // RaceStart: client adopts startStep, must not reset epoch below host's.
+    host->FreezeRoster();
+    host->StartRace(/*countdownSteps=*/240);
+    bool sawStart = false;
+    for (int frame = 0; frame < 60 && !sawStart; ++frame) {
+        const std::uint64_t now = 1000ull + 16ull * static_cast<std::uint64_t>(frame + 1);
+        host->Tick(now);
+        client->Tick(now);
+        for (const auto& ev : client->DrainEvents()) {
+            if (ev.kind == SessionEventKind::RaceStarted) {
+                sawStart = true;
+                Check(client->StartStep() == host->StartStep(), "startStep matches");
+                Check(client->HostStep() >= 1000, "epoch not reset by RaceStart");
+            }
+        }
+        for (const auto& ev : host->DrainEvents()) {
+            (void)ev;
+        }
+    }
+    Check(sawStart, "client receives RaceStart");
+    Check(host->StartStep() == 1005 + 240, "host startStep = hostStep + countdown");
+
+    // Reject path: bad buildSig.
+    {
+        LoopbackNet net2;
+        auto hT = MakeLoopbackTransport(net2, true);
+        auto cT = MakeLoopbackTransport(net2, false);
+        auto hD = MakeNullDiscovery();
+        auto cD = MakeNullDiscovery();
+        Rc1Config h2 = hostCfg;
+        Rc1Config c2 = clientCfg;
+        c2.buildSig = 0xDEADu;
+        auto hS = CreateHost(h2, *hT, *hD, 0);
+        auto cS = CreateClient(c2, *cT, *cD, hostEp);
+        bool rejected = false;
+        for (int frame = 0; frame < 60 && !rejected; ++frame) {
+            const std::uint64_t now = 16ull * static_cast<std::uint64_t>(frame + 1);
+            hS->Tick(now);
+            cS->Tick(now);
+            for (const auto& ev : cS->DrainEvents()) {
+                if (ev.kind == SessionEventKind::JoinRejected) {
+                    rejected = true;
+                    Check(ev.reason == RejectReason::BuildMismatch, "reject BuildMismatch");
+                }
+            }
+            for (const auto& ev : hS->DrainEvents()) {
+                (void)ev;
+            }
+        }
+        Check(rejected, "mismatched buildSig rejected");
+    }
+}
+
 }  // namespace
 
 namespace apex {
@@ -235,6 +363,7 @@ int RunRc1SelfTest() {
     TestWorldFullRoundTrip();
     TestHelloWelcome();
     TestPeekAndIsolation();
+    TestHandshakeAndEpoch();
     if (g_failures == 0) {
         std::printf("rc1-selftest: OK\n");
         return 0;

@@ -174,6 +174,7 @@ add_executable(apex-rush
     src/net/session.cpp
     src/net/net_selftest.cpp
     src/net/rc1/wire_codec.cpp
+    src/net/rc1/session.cpp
     src/net/rc1/rc1_selftest.cpp
 )
 
