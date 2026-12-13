@@ -204,40 +204,58 @@ add_test(NAME drive-test COMMAND apex-rush --drive-test)
 set_tests_properties(drive-test PROPERTIES TIMEOUT 900)
 
 # L1 physics unit tests: pure rush-physics-core, no engine / no game.
-add_executable(rpc-tests
-    rush-engine/third_party/rush-physics-core/tests/test_compute_aabb.cpp
-)
-target_link_libraries(rpc-tests PRIVATE rush-physics-core)
-add_test(NAME rpc-compute-aabb COMMAND rpc-tests)
+# Sources live in the rush-engine submodule; a fresh clone without
+# `git submodule update --init` must still configure (game target only).
+set(RPC_TEST_DIR "${CMAKE_SOURCE_DIR}/rush-engine/third_party/rush-physics-core/tests")
+set(APEX_RPC_TESTS "")
+foreach(_rpc_test_src
+        test_compute_aabb.cpp
+        test_pileup.cpp
+        test_penetration.cpp
+        test_ray_index.cpp)
+    if(EXISTS "${RPC_TEST_DIR}/${_rpc_test_src}")
+        list(APPEND APEX_RPC_TESTS "${_rpc_test_src}")
+    else()
+        message(STATUS "Skipping rpc test ${_rpc_test_src} (run: git submodule update --init --depth 1)")
+    endif()
+endforeach()
 
-# Pile-up stress harness: many multi-box car bodies spawned overlapping.
-add_executable(rpc-pileup-tests
-    rush-engine/third_party/rush-physics-core/tests/test_pileup.cpp
-)
-target_link_libraries(rpc-pileup-tests PRIVATE rush-physics-core)
-add_test(NAME rpc-pileup COMMAND rpc-pileup-tests --cars 40 --seconds 2)
+if("test_compute_aabb.cpp" IN_LIST APEX_RPC_TESTS)
+    add_executable(rpc-tests "${RPC_TEST_DIR}/test_compute_aabb.cpp")
+    target_link_libraries(rpc-tests PRIVATE rush-physics-core)
+    add_test(NAME rpc-compute-aabb COMMAND rpc-tests)
+endif()
+
+if("test_pileup.cpp" IN_LIST APEX_RPC_TESTS)
+    add_executable(rpc-pileup-tests "${RPC_TEST_DIR}/test_pileup.cpp")
+    target_link_libraries(rpc-pileup-tests PRIVATE rush-physics-core)
+    add_test(NAME rpc-pileup COMMAND rpc-pileup-tests --cars 40 --seconds 2)
+endif()
 
 # Penetration resolution: sunk box must rise, overlap stack must separate.
-add_executable(rpc-penetration-tests
-    rush-engine/third_party/rush-physics-core/tests/test_penetration.cpp
-)
-target_link_libraries(rpc-penetration-tests PRIVATE rush-physics-core)
-add_test(NAME rpc-penetration COMMAND rpc-penetration-tests)
+if("test_penetration.cpp" IN_LIST APEX_RPC_TESTS)
+    add_executable(rpc-penetration-tests "${RPC_TEST_DIR}/test_penetration.cpp")
+    target_link_libraries(rpc-penetration-tests PRIVATE rush-physics-core)
+    add_test(NAME rpc-penetration COMMAND rpc-penetration-tests)
+endif()
 
 # Ray-index conformance: BVH vs static-grid+sweep vs brute force, plus injected
 # factory (proves the rpcRayIndex seam). Fails on any closest-hit mismatch.
-add_executable(rpc-ray-index-tests
-    rush-engine/third_party/rush-physics-core/tests/test_ray_index.cpp
-)
-target_link_libraries(rpc-ray-index-tests PRIVATE rush-physics-core)
-add_test(NAME rpc-ray-index COMMAND rpc-ray-index-tests)
+if("test_ray_index.cpp" IN_LIST APEX_RPC_TESTS)
+    add_executable(rpc-ray-index-tests "${RPC_TEST_DIR}/test_ray_index.cpp")
+    target_link_libraries(rpc-ray-index-tests PRIVATE rush-physics-core)
+    add_test(NAME rpc-ray-index COMMAND rpc-ray-index-tests)
+endif()
 
 # Gates must prove the ROOT cure: no velocity clips anywhere in the suite
 # (production keeps the clamp as a bug-safety net only).
-set_tests_properties(
-    drive-test rpc-compute-aabb rpc-pileup rpc-penetration rpc-ray-index
-    PROPERTIES ENVIRONMENT "RPC_NO_VELOCITY_CLIP=1"
-)
+set(_rpc_gate_tests drive-test)
+foreach(_t rpc-compute-aabb rpc-pileup rpc-penetration rpc-ray-index)
+    if(TEST ${_t})
+        list(APPEND _rpc_gate_tests ${_t})
+    endif()
+endforeach()
+set_tests_properties(${_rpc_gate_tests} PROPERTIES ENVIRONMENT "RPC_NO_VELOCITY_CLIP=1")
 
 if(WIN32)
     # iphlpapi: discovery reads the interface table to derive subnet broadcasts.
