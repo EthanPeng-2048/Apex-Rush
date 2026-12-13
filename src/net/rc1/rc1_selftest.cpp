@@ -7,6 +7,7 @@
 
 #include "net/rc1/rc1_selftest.h"
 #include "net/rc1/remote_car.h"
+#include "net/rc1/scoring.h"
 #include "net/rc1/session.h"
 #include "net/rc1/step.h"
 #include "net/rc1/wire.h"
@@ -633,6 +634,114 @@ void TestRemoteCar() {
     Check(CatchupMaxFromHz(60) == 6, "catchupMax 60Hz");
 }
 
+void TestScoring() {
+    using namespace apex::net::rc1;
+    std::printf("[scoring/lap-cross]\n");
+
+    // Wrap detection with step interpolation.
+    ScoreSample a;
+    a.step = 100;
+    a.progressM = 990.f;
+    ScoreSample b;
+    b.step = 104;
+    b.progressM = 10.f;
+    const auto cross = DetectWrap(a, b, 1000.f);
+    Check(cross.has_value(), "wrap detected");
+    if (cross) {
+        Check(cross->step >= 100 && cross->step <= 104, "cross step in interval");
+        Check(cross->fraction > 0.f && cross->fraction < 1.f, "fraction in (0,1)");
+        // span = (1000-990)+10 = 20; frac = 10/20 = 0.5; step = 100 + 4*0.5 = 102
+        Check(cross->step == 102, "interpolated mid-gap step");
+        Check(std::abs(cross->fraction - 0.5f) < 0.01f, "fraction ≈ 0.5");
+    }
+
+    // No wrap mid-lap.
+    ScoreSample c = a;
+    c.progressM = 500.f;
+    Check(!DetectWrap(a, c, 1000.f).has_value(), "no wrap mid-lap");
+
+    // Ring rejects non-newer steps.
+    ScoreRing ring;
+    ScoreSample s1;
+    s1.step = 10;
+    s1.progressM = 100.f;
+    Check(ring.Push(s1), "ring accepts first");
+    Check(!ring.Push(s1), "ring rejects same step");
+    s1.step = 9;
+    Check(!ring.Push(s1), "ring rejects older step");
+    s1.step = 11;
+    Check(ring.Push(s1), "ring accepts newer");
+
+    // Full lap → Lap event; three laps → Finish.
+    HostScorer scorer;
+    scorer.Configure(/*lapM=*/1000.f, /*dt=*/1.f / 240.f, /*totalLaps=*/2,
+                     /*startStep=*/0);
+    scorer.SetActiveSeats(1);
+
+    int laps = 0;
+    int finishes = 0;
+    std::uint8_t finishPos = 0;
+    // Drive two laps: progress 0→990, wrap, 0→990, wrap.
+    float prog = 0.f;
+    std::uint32_t step = 1;
+    auto push = [&](float p) {
+        ScoreSample s;
+        s.step = step++;
+        s.progressM = p;
+        for (const auto& ev : scorer.OnSample(0, s)) {
+            if (ev.kind == HostScorer::OutEvent::Lap) ++laps;
+            if (ev.kind == HostScorer::OutEvent::Finish) {
+                ++finishes;
+                finishPos = ev.position;
+            }
+        }
+    };
+    // Lap 1
+    for (int i = 0; i < 20; ++i) {
+        prog = static_cast<float>(i) * 50.f;  // 0..950
+        push(prog);
+    }
+    push(995.f);
+    push(5.f);  // wrap → lap 1
+    Check(laps == 1, "first lap counted");
+    // Lap 2
+    for (int i = 0; i < 20; ++i) {
+        prog = static_cast<float>(i) * 50.f;
+        push(prog);
+    }
+    push(995.f);
+    push(5.f);  // wrap → lap 2 → finish
+    Check(laps == 2, "second lap counted");
+    Check(finishes == 1, "finish after totalLaps");
+    Check(finishPos == 1, "finish position 1");
+    Check(scorer.Seat(0).finished, "seat marked finished");
+    Check(scorer.Seat(0).bestLapMs > 0, "best lap recorded");
+
+    // Live order: finished car ranks first.
+    HostScorer sc2;
+    sc2.Configure(1000.f, 1.f / 240.f, 5, 0);
+    sc2.SetActiveSeats(2);
+    {
+        ScoreSample s0;
+        s0.step = 10;
+        s0.progressM = 100.f;
+        sc2.OnSample(0, s0);
+        ScoreSample s1;
+        s1.step = 11;
+        s1.progressM = 800.f;
+        sc2.OnSample(1, s1);
+        const auto order = sc2.LiveOrder();
+        Check(order.size() == 2, "two cars ranked");
+        if (order.size() == 2) {
+            Check(order[0].seat == 1, "higher progress ranks first");
+            Check(order[1].seat == 0, "lower progress second");
+        }
+    }
+
+    // Monotone step labels: wrap uses sample steps not wall clock.
+    Check(StepsToMs(240, 1.f / 240.f) == 1000, "240 steps @240Hz = 1000ms");
+}
+
 }  // namespace
 
 namespace apex {
@@ -647,6 +756,7 @@ int RunRc1SelfTest() {
     TestHandshakeAndEpoch();
     TestDataPlane();
     TestRemoteCar();
+    TestScoring();
     if (g_failures == 0) {
         std::printf("rc1-selftest: OK\n");
         return 0;

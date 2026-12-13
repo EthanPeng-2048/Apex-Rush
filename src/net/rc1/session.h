@@ -108,6 +108,10 @@ public:
     virtual void RestartRace(std::uint32_t countdownSteps) { (void)countdownSteps; }
     virtual void BroadcastLobby() {}
     virtual void SendBye() {}
+    // Reliable race events (§7): host → clients.
+    virtual void SendLapComplete(const LapCompletePacket&) {}
+    virtual void SendPlayerFinished(const PlayerFinishedPacket&) {}
+    virtual void SendRaceEnd(const RaceEndPacket&) {}
 
     // Host: push one seat's authority sample (inbound CarReport → latest → Delta).
     virtual void PublishCar(const CarReport& report) { (void)report; }

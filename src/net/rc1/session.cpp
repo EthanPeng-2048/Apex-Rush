@@ -241,9 +241,53 @@ public:
 
     void SendBye() override {}
 
+    void SendLapComplete(const LapCompletePacket& p) override {
+        BroadcastControl(EncodeLapComplete, p);
+        SessionEvent e;
+        e.kind = SessionEventKind::LapComplete;
+        e.seat = p.seat;
+        e.value = p.lap;
+        e.ms = p.lapTimeMs;
+        e.bestMs = p.bestLapMs;
+        e.step = p.step;
+        events_.push_back(e);
+    }
+
+    void SendPlayerFinished(const PlayerFinishedPacket& p) override {
+        BroadcastControl(EncodePlayerFinished, p);
+        SessionEvent e;
+        e.kind = SessionEventKind::PlayerFinished;
+        e.seat = p.seat;
+        e.value = p.position;
+        e.ms = p.raceTimeMs;
+        e.bestMs = p.bestLapMs;
+        e.step = p.step;
+        events_.push_back(e);
+    }
+
+    void SendRaceEnd(const RaceEndPacket& p) override {
+        BroadcastControl(EncodeRaceEnd, p);
+        state_ = SessionState::Results;
+        SessionEvent e;
+        e.kind = SessionEventKind::RaceEnded;
+        e.step = p.step;
+        e.results = p.entries;
+        events_.push_back(e);
+    }
+
     PeerStats LocalStats() const override { return {}; }
 
 private:
+    template <typename Packet, typename Encode>
+    void BroadcastControl(Encode encode, const Packet& pkt) {
+        std::array<std::byte, kMaxDatagram> buf{};
+        const auto n = encode(pkt, buf);
+        if (!n) return;
+        for (const auto& peer : transport_.Peers()) {
+            (void)transport_.Send(peer, Channel::Control, Delivery::Reliable,
+                                  std::span<const std::byte>(buf.data(), *n));
+        }
+    }
     static constexpr std::size_t kMaxSeatsArray = kMaxCars;
 
     Phase PhaseFromState() const {
@@ -772,6 +816,43 @@ private:
                 e.hostStep = hostStep_;
                 e.startStep = startStep_;
                 e.rules = rules_;
+                events_.push_back(e);
+                break;
+            }
+            case Msg::LapComplete: {
+                const auto lc = DecodeLapComplete(ev.payload);
+                if (!lc) return;
+                SessionEvent e;
+                e.kind = SessionEventKind::LapComplete;
+                e.seat = lc->seat;
+                e.value = lc->lap;
+                e.ms = lc->lapTimeMs;
+                e.bestMs = lc->bestLapMs;
+                e.step = lc->step;
+                events_.push_back(e);
+                break;
+            }
+            case Msg::PlayerFinished: {
+                const auto pf = DecodePlayerFinished(ev.payload);
+                if (!pf) return;
+                SessionEvent e;
+                e.kind = SessionEventKind::PlayerFinished;
+                e.seat = pf->seat;
+                e.value = pf->position;
+                e.ms = pf->raceTimeMs;
+                e.bestMs = pf->bestLapMs;
+                e.step = pf->step;
+                events_.push_back(e);
+                break;
+            }
+            case Msg::RaceEnd: {
+                const auto re = DecodeRaceEnd(ev.payload);
+                if (!re) return;
+                state_ = SessionState::Results;
+                SessionEvent e;
+                e.kind = SessionEventKind::RaceEnded;
+                e.step = re->step;
+                e.results = re->entries;
                 events_.push_back(e);
                 break;
             }
