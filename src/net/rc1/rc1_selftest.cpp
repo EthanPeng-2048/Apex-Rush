@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "net/rc1/rc1_selftest.h"
+#include "net/rc1/remote_car.h"
 #include "net/rc1/session.h"
 #include "net/rc1/step.h"
 #include "net/rc1/wire.h"
@@ -529,6 +530,109 @@ void TestDataPlane() {
     Check(spoofDrops >= 1, "remote cannot publish host seat");
 }
 
+void TestRemoteCar() {
+    using namespace apex::net::rc1;
+    std::printf("[remote-car/snap-viewoff]\n");
+
+    // Toy state: position + velocity; input is throttle 0..255 → accel.
+    struct S {
+        float x = 0, y = 0, z = 0;
+        float vx = 0, vy = 0, vz = 0;
+    };
+    struct I {
+        std::uint8_t throttle = 0;
+    };
+
+    RemoteCarParams p;
+    p.dt = 1.f / 240.f;
+    p.tauSec = 0.12f;
+    p.catchupMax = 24;
+    p.clearEpsM = 0.05f;
+
+    auto stepFn = [](S& s, const I& in, float dt) {
+        const float a = in.throttle * 0.1f;
+        s.vx += a * dt;
+        s.x += s.vx * dt;
+    };
+    auto poseFn = [](const S& s) {
+        PoseSample p;
+        p.x = s.x;
+        p.y = s.y;
+        p.z = s.z;
+        p.vx = s.vx;
+        return p;
+    };
+
+    RemoteCar<S, I> car;
+    car.Configure(p, stepFn, poseFn);
+
+    // First anchor adopts state, no offset.
+    S s0;
+    s0.x = 10.f;
+    I in{200};
+    Check(car.OnAnchor(0, 0, s0, in), "first anchor adopts");
+    Check(car.HasState(), "has state after first anchor");
+    Check(car.Offset().PosMagnitude() == 0.f, "first anchor viewOff=0");
+
+    // Continuous integration advances with heldInput.
+    for (int i = 0; i < 240; ++i) car.PhysicsStep();
+    const float after1s = car.State().x;
+    Check(after1s > 10.f, "PhysicsStep integrates heldInput");
+    Check(car.HeldInput().throttle == 200, "heldInput retained");
+
+    // Divergent authority: anchor far ahead in state space → hard snap + viewOff.
+    // Drawn stays near old drawn; R becomes T.
+    const PoseSample drawnBefore = car.DrawnPose();
+    S wrong;  // authority says car is elsewhere
+    wrong.x = 50.f;
+    wrong.vx = 0.f;
+    // localStep == k → stepsBehind=0 → T = S_k = wrong
+    Check(car.OnAnchor(240, 240, wrong, in), "anchor at same step snaps R");
+    Check(std::abs(car.State().x - 50.f) < 1e-4f, "R hard-snapped to authority");
+    const PoseSample drawnAfter = car.DrawnPose();
+    // viewOff should keep drawn near drawnBefore (within snap clamp).
+    const float drawJump =
+        std::abs(drawnAfter.x - drawnBefore.x);
+    Check(drawJump < 0.01f || car.Offset().PosMagnitude() > 0.f,
+          "viewOff absorbs jump or draw unchanged");
+    // Drawn ≈ old drawn (offset = old - T, clamped).
+    Check(std::abs((car.State().x + car.Offset().posX) - drawnBefore.x) < 0.01f ||
+              car.Offset().PosMagnitude() >= p.snapPosM - 1e-3f,
+          "drawn ≈ previous drawn after snap");
+
+    // Small error clears viewOff (§5.3 anti double-count).
+    RemoteCar<S, I> car2;
+    car2.Configure(p, stepFn, poseFn);
+    S a;
+    a.x = 0.f;
+    I in0{0};
+    car2.OnAnchor(0, 0, a, in0);
+    // Step once so R moves slightly, then anchor almost the same.
+    car2.PhysicsStep();
+    S a2 = a;
+    a2.x = car2.State().x + 0.01f;  // 1 cm off
+    car2.OnAnchor(1, 1, a2, in0);
+    Check(car2.Offset().PosMagnitude() == 0.f, "small error clears viewOff");
+
+    // Catch-up max: huge gap → snap without building offset from zero R history.
+    RemoteCar<S, I> car3;
+    car3.Configure(p, stepFn, poseFn);
+    S base;
+    base.x = 0.f;
+    car3.OnAnchor(0, 0, base, in0);
+    for (int i = 0; i < 10; ++i) car3.PhysicsStep();
+    S far;
+    far.x = 100.f;
+    // gap = 1000 - 0 = 1000 > catchupMax 24
+    Check(car3.OnAnchor(0, 1000, far, in0), "far catch-up snaps");
+    Check(std::abs(car3.State().x - 100.f) < 1e-4f, "far snap R=S_k");
+    Check(car3.Offset().PosMagnitude() == 0.f, "far snap viewOff=0 (jump accepted)");
+
+    // viewOff decays toward zero over time.
+    Check(CatchupMaxFromHz(240) == 24, "catchupMax = hz/10");
+    Check(CatchupMaxFromHz(60) == 6, "catchupMax 60Hz");
+}
+
 }  // namespace
 
 namespace apex {
@@ -542,6 +646,7 @@ int RunRc1SelfTest() {
     TestPeekAndIsolation();
     TestHandshakeAndEpoch();
     TestDataPlane();
+    TestRemoteCar();
     if (g_failures == 0) {
         std::printf("rc1-selftest: OK\n");
         return 0;
