@@ -216,9 +216,16 @@ bool Game::Init() {
 void Game::LoadSettings() {
     mapList_ = ListMaps(DataPath("assets/maps"));
     if (mapList_.empty()) mapList_.push_back("test_circuit");
-    mapName_ = config_.GetString("race", "map", mapList_.front());
+    // Default to the regression circuit when present: ListMaps is sorted, so a
+    // new asset (e.g. shanghai) would otherwise become mapList_.front() and
+    // silently retarget --drive-test / headless suites that leave race.map unset.
+    std::string defaultMap = "test_circuit";
+    if (std::find(mapList_.begin(), mapList_.end(), defaultMap) == mapList_.end()) {
+        defaultMap = mapList_.front();
+    }
+    mapName_ = config_.GetString("race", "map", defaultMap);
     if (std::find(mapList_.begin(), mapList_.end(), mapName_) == mapList_.end()) {
-        mapName_ = mapList_.front();
+        mapName_ = defaultMap;
     }
     totalLaps_ = std::clamp(config_.GetInt("race", "laps", 3), 1, 20);
 
