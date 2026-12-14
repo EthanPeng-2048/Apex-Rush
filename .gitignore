@@ -13,16 +13,5 @@ config.ini
 config.rushconf
 .playwright-mcp/
 .deps/
-.mimocode/
-raylib-src/
 *.rushmap
-# 上赛地图是交付资产：源 CSV 与构建产物一并入库备份
-!assets/maps/shanghai.rushmap
 *.rushconf
-
-# 上海赛道工具链：脚本与报告入库，调试/中间产物忽略
-tools/glb2track/*.png
-tools/glb2track/*.npy
-tools/glb2track/official_ref/
-tools/glb2track/track_glb_baseline.csv
-tools/glb2track/materials_report.txt
