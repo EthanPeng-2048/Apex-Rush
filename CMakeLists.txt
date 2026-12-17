@@ -166,7 +166,6 @@ add_subdirectory(rush-engine)
 add_executable(apex-rush
     src/main.cpp
     src/audio/MiniaudioAudio.cpp
-    src/game/Track.cpp
     src/game/Game.cpp
     src/game/net/NetCars.cpp
     src/game/net/Rc1Cars.cpp

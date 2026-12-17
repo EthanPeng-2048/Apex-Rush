@@ -10,7 +10,7 @@
 #include <mutex>
 #include <vector>
 
-#include "game/Track.h"
+import rush.engine.track;
 import rush.engine.core;
 import rush.engine.physics;
 import rush.engine.render;

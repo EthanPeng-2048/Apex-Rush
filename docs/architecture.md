@@ -103,10 +103,14 @@ RPC 重构进度与基准见 [rpc-refactor.md](rpc-refactor.md)。
 
 | 数据 | 格式 | 路径 |
 |------|------|------|
-| 地图 | KVRec v2 → `*.rushmap` | `assets/maps/*.rushmap` |
-| 地图作者源 | CSV 目录 | `assets/maps/<name>/{track,terrain,decor,zones}.csv` |
+| 地图 | KVRec v3 → `*.rushmap` | `assets/maps/*.rushmap` |
+| 地图作者源 | CSV 目录（v3，见 [track-v3.md](track-v3.md) §9.1） | `assets/maps/<name>/{track,sections,materials,markings,props,zones,environment,terrain}.csv` + `props/*.obj` |
 | 用户配置 | KVRec v2 → `config.rushconf` | EXE 同级（gitignore） |
-| CSV→地图 | `mapconv <csv_dir> <out.rushmap>` | 仅 `debug-tools` 预设 |
+| CSV→地图 | `mapconv <csv_dir> <out.rushmap>` / `--verify` | 仅 `debug-tools` 预设 |
+
+赛道几何在 L2 `rush.engine.track`（采样 / 剖面求值 / 网格与静态碰撞构建），L3 只
+`import rush.engine.track` 并调查询面；地图数据模型与作者源导入在 L2 `rush.engine.core`。
+规范见 [track-v3.md](track-v3.md)。
 
 迁移已完成；过程记录在 [history/kvrec-migration.md](history/kvrec-migration.md)。
 

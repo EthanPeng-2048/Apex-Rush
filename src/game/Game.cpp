@@ -1045,8 +1045,12 @@ void Game::UpdateAI(Racer& racer, float dt) {
     const VehicleParams& p = racer.vehicle.Params();
     const float gripRef = 0.5f * (p.frontTire.D0 + p.rearTire.D0);
     const float aLatBase = 9.81f * gripRef * 0.92f;
-    const float dfPerV2 = 0.5f * p.aero.airDensity * p.aero.downforceArea / p.mass;
-    const float gripDenom = curvMax - dfPerV2;
+    // 抓地预算只算轮胎（aLatBase），不算气动下压力。下压力在这套悬挂/轮胎
+    // 模型里不等于额外的横向抓地：实测 216 km/h 进 T1 时轮胎只能给出 ~0.3 g，
+    // 按"下压力满值折成抓地"去算会让 AI 以 60 m/s 直冲进去、推头推到 10 m 外。
+    // v2 的曲率取自加密折线的切线，量化尖峰凑巧让它提前刹车、把这个问题盖住；
+    // v3 的曲率是准确的，就必须把模型改对，而不是靠数据噪声兜底。
+    const float gripDenom = curvMax;
     float vTarget = gripDenom > 1e-4f ? std::sqrt(aLatBase / gripDenom) : 62.f;
     // 0.90 safety factor: the rigid driveline couples the brakes to the crank
     // inertia, so real decel is ~77% of the old free-wheeling calibration —

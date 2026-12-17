@@ -195,12 +195,6 @@ bool Equivalent(const apex::MapData& a, const apex::MapData& b, std::string& why
         why = "terrain grid";
         return false;
     }
-    if (a.centerline.size() != b.centerline.size() || a.decor.size() != b.decor.size() ||
-        a.buildingProtos.size() != b.buildingProtos.size() ||
-        a.buildings.size() != b.buildings.size() || a.drsZones.size() != b.drsZones.size()) {
-        why = "v2 mirror";
-        return false;
-    }
     return true;
 }
 
@@ -212,21 +206,14 @@ void PrintSummary(const char* in, const char* out, const apex::MapData& map) {
         corridorZones += c.zones.size();
     }
     std::printf(
-        "mapconv: %s -> %s (%zu waypoints, %zu corridors/%zu samples, %zu sections, "
-        "%zu materials, %zu markings, %zu zones, %zu prop protos, %zu props, %zu decor, "
-        "%zu legacy drs)\n",
-        in, out, map.centerline.size(), map.corridors.size(), samples, map.sections.size(),
-        map.materials.size(), map.markings.size(), corridorZones, map.propProtos.size(),
-        map.props.size(), map.decor.size(), map.drsZones.size());
+        "mapconv: %s -> %s (%zu corridors/%zu samples, %zu sections, %zu materials, "
+        "%zu markings, %zu zones, %zu prop protos, %zu props, %zu terrain posts)\n",
+        in, out, map.corridors.size(), samples, map.sections.size(), map.materials.size(),
+        map.markings.size(), corridorZones, map.propProtos.size(), map.props.size(),
+        map.gridY.size());
 }
 
 int Verify(const apex::MapData& map) {
-    if (map.corridors.empty()) {
-        // v2 author source: the v3 sections simply are not there yet. The L2
-        // switch removes this branch together with the v2 mirror (§10).
-        std::printf("mapconv: v2 作者源 — 跳过 v3 结构校验\n");
-        return 0;
-    }
     std::string why;
     if (!apex::ValidateMap(map, why)) {
         std::fprintf(stderr, "mapconv: 结构校验失败: %s\n", why.c_str());

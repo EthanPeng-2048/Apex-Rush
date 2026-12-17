@@ -9,7 +9,7 @@
 
 #include "audio/IAudio.h"
 import rush.engine.core;
-#include "game/Track.h"
+import rush.engine.track;
 #include "game/net/NetCars.h"
 #include "game/net/Rc1Cars.h"
 #include "net/discovery.h"

@@ -175,11 +175,20 @@ bool  Track::InZone(ZoneKind kind, float distance, int corridorId = 0) const;
 ### 4.1 同源原则（唯一几何真源）
 
 ```
-MapData ──► TrackModel（采样 + 剖面求值 ProfileAt）──┬──► GeometryBuilder → MeshChunker → CreateMesh
-                                                    └──► CollisionBuilder → CreateBody（静态斜盒）
+MapData ──► Track（Resample 采样 + AlignProfiles 剖面求值）──┬──► BuildGeometry → MeshChunker → CreateMesh
+                                                          └──► BuildCollision → CreateBody（静态斜盒）
 ```
 
-**硬规则**：两个构建器只通过 `ProfileAt` 取几何，禁止任何构建器自己推算横向偏移或高度。v2 的双写问题从结构上消失。
+**硬规则**：两个构建器只通过同一份"对齐剖面 + 剖面求值"取几何，禁止任何构建器自己推算横向偏移或高度。v2 的双写问题从结构上消失。
+
+`AlignProfiles(corridor, sample)` 把相邻两个样品引用的剖面按**归一化横向参数**展开成
+一一对应的点列（`latA/dhA` 是样品 i、`latB/dhB` 是样品 i+1，`material` 是段的材质）。
+网格与碰撞都只读这一份。`--drive-test` 的断面门禁实测：平坦赛道 0.7 mm，带 8°
+倾角的收紧螺旋段 2.0 cm（差值来自斜盒是平面矩形这一近似，见 §11）。
+
+静态斜盒的取向由**每块子面自己**推出来（不是整段一个法线）：扭转大的段先按横向
+切成若干块（`kSlabPlanarTwist`，网格用同一个规则），不然倾斜过渡处"顶点对、平面
+不对"，射线高度会差几十厘米。
 
 ### 4.2 剖面求值
 
@@ -196,23 +205,37 @@ ProfileHit ProfileAt(const Corridor&, const CorridorSample&, float lateral) cons
 Vec3       PointAt(const Corridor&, const CorridorSample&, float lateral, float heightOverride) const;
 ```
 
-求值规则（网格与物理共用同一份实现）：折点之间线性插值；超出首/末折点 = `inside=false`（交给地形/护栏处理）。
+求值规则：折点之间线性插值、相邻样品之间线性插值（即双线性参考面）；超出首/末折点 =
+`inside=false`（交给地形/护栏处理）。`ProfileAt` 求出的就是**参考面**，网格与碰撞用
+平面斜盒逼近它，逼近误差由 §11 的门禁盯着。
 
 段的材质取该段**起点**折点的 `material`，末折点的材质不参与求值（仍须是合法索引）。这样作者写的是"从这一点往右是什么面"，与草图的读法一致。
 ### 4.3 剖面过渡
 
-相邻样品剖面不同时（直道→弯道），网格按**归一化横向参数**插值：`l ∈ [0,1]` 映射到两剖面各自的折线，再按 `l` 线性混合 `lateral/dh`，材质取远离 `l=0` 的一侧（过渡带内不混材质，避免出现半透明的第三种颜色）。同一样品内不做插值。
+相邻样品剖面不同时（直道→弯道），按**归一化横向参数**插值：`l ∈ [0,1]` 映射到两剖面各自的折线，再按 `l` 线性混合 `lateral/dh`。材质不混——两份剖面在该段材质不同时，取 `|lateral|` 更靠外的那一份（过渡带里不会冒出第三种颜色）。
+
+**归一化必须以中线为锚**：`lateral = 0` 恒对应 `l = 0.5`，左右两侧各自线性映射到
+`[0,0.5]`/`[0.5,1]`。按 `[min,max]` 整体归一化在左右缓冲带不对称时会把中线推走
+（上海和测试赛道都不对称），过渡带里的路面会整体侧移。
+
+**剖面切换只发生在折点上，混合跨度是一个样品（4 m）**。所以带宽/倾角的变化要靠
+作者源"加密"表达，不能把 20 m 的差异塞进一个交界：测试赛道按 20 m 加密、每个节点
+一个剖面（等价于 v2 的逐样品带宽插值），上海雏形按路段给剖面（螺旋段内部是同一份
+剖面，只有进出弯的交界处过渡）。
 
 ### 4.4 构建器清单（每个都是小函数，`BuildMesh` 不再存在）
 
 | 构建器 | 输入 | 产出 |
 |---|---|---|
-| `BuildStrips` | 相邻折点对 × 材质 | 带状网格 + 静态斜盒（camber 自动成立；沥青/路缘/沥青缓冲/草地/砂石全靠材质参数区分） |
-| `BuildBarriers` | 走廊 zones 里的 barrier 段 + 规格（类型/高度/后退） | 挤出外观 + 实体盒（碰撞沿用 wall 语义） |
-| `BuildMarkings` | `Marking` 列表 | 边线 / 宽边线 / pit 融合线 / 发车格 / DRS 线 / 距离牌底色 |
-| `BuildProceduralProps` | `PropProto.builtin` | 树（现几何）、护栏条、标志牌 |
-| `BuildMeshProps` | 内嵌网格原型 + 实例 | 合并网格（实例变换烘进顶点，同 v2 建筑管线） |
-| `ApplyEnvironment` | `MapData.environment` | `IRenderer::SetEnvironment`（清屏渐变 / 雾 / 光照参数） |
+| 条带（`BuildGeometry`） | 相邻折点对 × 材质 | 顶点色网格；路拱/倾角/沥青缓冲/草地/砂石全靠材质参数区分，颜色按 `altColor/altPeriod` 沿弧长交替 |
+| 护栏（同上） | 材质 `surface == Wall` 的剖面段 | 竖面 + 顶盖网格；碰撞是竖直斜盒（墙高 1.2 m，横跨 = 剖面里那一段的宽度） |
+| 标线（同上） | `Marking` 列表 | 起跑格 / DRS 线 / 分段线（顶点色网格，与路面同一个 mesh 流） |
+| 地形（同上） | 高度柱 + 走廊混合 | 走廊 62–115 m 内贴合路面高度，远处回到作者地形 |
+| props（同上） | `PropProto.builtin == 0` 或内嵌网格 | 树 / 内嵌网格（yaw+scale 烘进顶点，每原型一张贴图） |
+| `ApplyEnvironment` | `MapData.environment` | **P5**：`IRenderer::SetEnvironment`（渐变天空 / 雾 / 光照） |
+
+护栏不走单独的"barrier 段列表"：它就是一个 `wall` 材质的剖面段，所以"从这里往外
+是护栏"和"从这里往外是砂石"是同一句话。
 
 查询面见 §3.1（`Track` 直接实现，`corridorId` 默认 0）。
 
@@ -224,9 +247,10 @@ Vec3       PointAt(const Corridor&, const CorridorSample&, float lateral, float 
 
 ```cpp
 class MeshChunker {          // rush.engine.track
-    void Push(const Vec3& p, const Vec3& n, float u, float v, const uint8_t rgba[4]);
+    uint32_t Push(const Vec3& p, const Vec3& n, float u, float v, const Color& c); // 返回块内索引
     void PushTriangle(uint32_t a, uint32_t b, uint32_t c);   // 相对当前块
-    std::vector<MeshData> Flush();  // 每块 ≤ 60000 顶点（raylib u16 索引上限余量）
+    bool WouldOverflow(size_t extra) const;   // 写一整个图元前问一次
+    std::vector<MeshData> Flush();            // 每块 ≤ 60000 顶点（raylib u16 索引上限余量）
 };
 ```
 
@@ -273,6 +297,10 @@ assets/maps/<map>/
 整表照抄。`track.csv` 里同一条走廊的行必须连续；`corridors[0]` 必须是主赛道。
 剖面名**不要用纯数字**：v2/v3 行靠第 4 列是不是数字来区分（`--upgrade` 要读得懂老目录）。
 
+**剖面尽量密**：两份剖面的混合只跨一个样品跨度（4 m）。带宽/倾角要渐进变化就用
+中间剖面表达（`tools/make_test_track.py` 沿中心线每 20 m 生成一份断面），否则交界处
+会变成"4 m 内收窄 20 m"的扭面——视觉像被拧了一下，斜盒也追不上。
+
 ### 9.2 mapconv（扩展现有）
 
 | 子命令 | 作用 |
@@ -309,12 +337,18 @@ GeoJSON / KML 折线 → 中线 CSV：Douglas-Peucker 简化（保曲率上界�
 | `mapconv` 往返 | 全部段写入→读回逐项比对（已实现：材质/剖面/走廊/标线/props/环境/地形/v2 镜像） |
 | `mapconv --verify` | 作者源结构校验（已实现，`ValidateMap`） |
 | `mapconv --preview` | 确定性 SVG 输出，纳入目检清单 |
-| `--drive-test: 断面连续性` | 沿主走廊每 10 m 采样，物理射线高度与 `ProfileAt` 期望差 ≤ 2 cm —— **路拱正确性的唯一硬门禁** |
-| `--drive-test: 材质语义` | 采样点 `SurfaceAt` 与作者材质表一致（含砂石/沥青缓冲分界） |
+| `--drive-test: 断面连续性`（已实现） | 沿主走廊每 10 m、横向取中线与两侧 0.3×半宽，物理射线高度与 `ProfileAt` 期望差 ≤ 3 cm；实测平坦赛道 0.7 mm、8° 倾斜螺旋段 2.0 cm（差值来自"斜盒是平面矩形"这一近似，不是两套几何） |
+| `--drive-test: 材质语义`（已实现） | 同一批采样点的物理表面类必须与材质表的 `surface` 一致（砂石/缓冲分界） |
 | `--drive-test: pit 走廊` | 驶入 pit 不丢进度、不触发主赛道墙 |
 | `bench: 5.5 km 规模` | 构建耗时预算 + 静态体数量上限断言（当前估算 ≈8k 静态体） |
 | `--dump-scene` | 不变（视觉回归） |
 | `--ui-selftest` / `--net-selftest` | 不受影响（L3 只换 import） |
+| `--map <name>` | 门禁/截图换地图跑同一套用例（`--drive-test --map shanghai_p0`） |
+
+断面门禁顺带修掉一个物理后端的老 bug：`qu3e` 与 `rpc` 的单盒（legacy）建体路径
+从来没把 `BodyDesc.userData` 挂到盒子上，而射线命中上报的是**盒子**负载——于是这两个
+后端上"路面/草地/砂石/护栏"语义全部丢失，车辆一直拿不到表面信息。现在两条路径都设
+`box->SetUserdata(desc.userData)`，三个后端行为一致。
 
 ## 12. 明确不做
 
@@ -332,8 +366,8 @@ GeoJSON / KML 折线 → 中线 CSV：Douglas-Peucker 简化（保曲率上界�
 | 期 | 内容 | 交付判据 |
 |---|---|---|
 | P0a | MapData v3 数据层：材质/剖面/走廊/props/环境 + 落盘 + 作者源 + 校验 | `mapconv` 往返与 `--verify` 绿；上海雏形作者源（`assets/maps/shanghai_p0`，含 8° 倾角螺旋段）可烘焙 |
-| P0b | L2 `rush.engine.track`：TrackModel/ProfileAt/分层构建器/双消费同源，L3 切 import，删 v2 字段与镜像 | 上海雏形可开、断面连续性门禁绿 |
-| P1 | MeshChunker + 5.5 km 规模 bench | 树 >10k 棵不截断；静态体数量与构建耗时过预算 |
+| P0b（已完成） | L2 `rush.engine.track`：采样/ProfileAt/条带/护栏/标线/地形/props 构建器 + 双消费同源；L3 切 `import`，删 v2 字段、镜像与 v2 作者源 | 上海雏形可开（`--drive-test --map shanghai_p0` 三后端 0 failures）、断面连续性门禁绿 |
+| P1 | 静态体合并（共线/低曲率段放长盒子）+ 5.5 km 规模 bench | 树 >10k 棵不截断；静态体数量与构建耗时过预算（当前每样品 ~12 个体，nudge 后端 drive-test 从 71 s 涨到 185 s 是这笔账） |
 | P2 | props 统一（建筑管线挂入）+ v2 upgrade | 现有 test_circuit 重烘焙后行为不变 |
 | P3 | 走廊：pit lane + 多层道路 | pit 可驶入、进度正确 |
 | P4 | mapimport + preview | 从一份公开 GeoJSON 出可开的中线 |

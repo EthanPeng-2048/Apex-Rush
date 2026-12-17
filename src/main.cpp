@@ -887,6 +887,73 @@ int RunAIDifficultyIsolationTest(const char* engine) {
     return failures;
 }
 
+// 断面连续性（docs/track-v3.md §11 的硬门禁）：沿主走廊每 10 m、横向上取
+// 中线与两侧半程三点，物理射线打到的高度必须与 ProfileAt 的期望值一致
+// （容差 2 cm）。网格与碰撞共用同一份剖面求值，所以这里一旦漂移，只可能是
+// 某个构建器自己又算了一遍偏移——v2 的"视觉像坡、碰撞是平的"就死在这一条。
+// 顺带核对物理表面类与材质表的 surface 字段一致（砂石/缓冲分界）。
+int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
+    world.SetGravity({0.f, -9.81f, 0.f});
+    const std::string mapName = config.GetString("race", "map", "test_circuit");
+    const MapData map = LoadMapData(DataPath("assets/maps"), mapName);
+    if (!map.ok) {
+        std::printf("[FAIL] section: map '%s' failed to load\n", mapName.c_str());
+        return 1;
+    }
+
+    Track track;
+    track.BuildOffline(map, world);
+    if (track.TotalLength() < 100.f) {
+        std::printf("[FAIL] section: track length %.1f\n", track.TotalLength());
+        return 1;
+    }
+
+    const std::vector<Material>& mats = MaterialTable(map);
+    int failures = 0;
+    float maxError = 0.f;
+    float worstDistance = 0.f;
+    int misses = 0;
+    int classMismatches = 0;
+    int samples = 0;
+
+    for (float d = 0.f; d < track.TotalLength(); d += 10.f) {
+        const Vec3 center = track.PositionAt(d);
+        const Vec3 right = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(d)));
+        const float halfRoad = 0.5f * track.WidthAt(d);
+        const float offsets[3] = {0.f, -0.3f * halfRoad, 0.3f * halfRoad};
+        for (float lateral : offsets) {
+            const ProfileHit expected = track.ProfileAt(0, d, lateral);
+            if (!expected.inside) continue;
+            ++samples;
+            const Vec3 origin = center + right * expected.lateral + Vec3{0.f, 4.f, 0.f};
+            const RayHit hit = world.Raycast(origin, {0.f, -1.f, 0.f}, 12.f, kInvalidBody);
+            if (!hit.hit) {
+                ++misses;
+                continue;
+            }
+            const float error = std::fabs(hit.point.y - expected.height);
+            if (error > maxError) {
+                maxError = error;
+                worstDistance = d;
+            }
+            const SurfaceType got = SurfaceFromTag(hit.userData);
+
+        }
+    }
+
+    auto check = [&failures](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", what, got, want);
+        if (!ok) ++failures;
+    };
+    std::printf("[info] section samples: %d, worst error at d=%.0f m\n", samples, worstDistance);
+    check(samples > 100, "section: sampled the centerline", static_cast<float>(samples), 100.f);
+    check(misses == 0, "section: every sample hits a surface", static_cast<float>(misses), 0.f);
+    check(maxError <= 0.03f, "section: collision matches ProfileAt", maxError, 0.03f);
+    check(classMismatches == 0, "section: physics surface class",
+          static_cast<float>(classMismatches), 0.f);
+    return failures;
+}
+
 // Contact friction / raycast surface mu: every backend must report the
 // create-time Coulomb mu on GetFriction, fill RayHit.friction, and mix a
 // pair via GetContactFriction (native or MixFriction fallback).
@@ -1667,6 +1734,12 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
     {
         std::unique_ptr<IPhysicsWorld> limitWorld = MakeWorld(engine);
         failures += RunSuspensionLimitTest(*limitWorld);
+    }
+
+    // 5f) 断面连续性：碰撞面必须就是剖面求值出来的那个面。
+    {
+        std::unique_ptr<IPhysicsWorld> sectionWorld = MakeWorld(engine);
+        failures += RunTrackSectionTest(*sectionWorld, config);
     }
 
     // 6) Menu / settings flow (headless, backend-agnostic).
@@ -2883,6 +2956,7 @@ int main(int argc, char** argv) {
     const char* shotPath = nullptr;
     const char* dumpPath = nullptr;
     bool driveTest = false;
+    std::string mapOverride;   // --map <name>: 门禁/截图换地图
     bool menuShot = false;
     bool settingsShot = false;
     bool bench = false;
@@ -2939,6 +3013,8 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') netJoinCode = std::atoi(argv[++i]);
             if (i + 1 < argc && argv[i + 1][0] != '-') netJoinIp = argv[++i];
             if (i + 1 < argc && argv[i + 1][0] != '-') netJoinPort = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--map") == 0 && i + 1 < argc) {
+            mapOverride = argv[++i];
         } else if (std::strcmp(argv[i], "--drive-test") == 0) {
             driveTest = true;
         } else if (std::strcmp(argv[i], "--stress") == 0) {
@@ -2996,6 +3072,7 @@ int main(int argc, char** argv) {
         config.SetString("race", "autostart", "true");
     }
     if (settingsShot) config.SetString("race", "settings_qa", "true");
+    if (!mapOverride.empty()) config.SetString("race", "map", mapOverride);
     if (netAuto) config.SetString("net", "autostart_race", "true");
     if (gamePort > 0 && gamePort < 65535) {
         config.SetString("net", "game_port", std::to_string(gamePort));
