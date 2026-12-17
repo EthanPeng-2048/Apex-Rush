@@ -1,0 +1,8 @@
+# key, value[, value, value]
+sky_top,0.35,0.55,0.82
+sky_bottom,0.80,0.87,0.93
+fog,0.78,0.83,0.88
+fog_density,0.0012
+sun_dir,0.42,0.78,0.22
+sun_intensity,1.00
+ambient,0.32,0.34,0.38

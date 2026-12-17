@@ -1,0 +1,47 @@
+# profile_name, lateral, dh, material
+# lateral is +right of the running direction. material names the
+# segment that STARTS at that point; the last row's id is unused.
+straight,-30.300,-0.3500,grass
+straight,-20.300,-0.2000,asphalt_runoff
+straight,-8.300,-0.0600,kerb
+straight,-7.500,-0.1000,line
+straight,-7.250,-0.0967,asphalt
+straight,0.000,0.0000,asphalt
+straight,7.250,-0.0967,line
+straight,7.500,-0.1000,kerb
+straight,8.300,-0.0600,asphalt_runoff
+straight,20.300,-0.2000,grass
+straight,30.300,-0.3500,grass
+wide,-38.300,-0.3500,grass
+wide,-28.300,-0.2000,asphalt_runoff
+wide,-8.300,-0.0600,kerb
+wide,-7.500,-0.1000,line
+wide,-7.250,-0.0967,asphalt
+wide,0.000,0.0000,asphalt
+wide,7.250,-0.0967,line
+wide,7.500,-0.1000,kerb
+wide,8.300,-0.0600,asphalt_runoff
+wide,28.300,-0.2000,grass
+wide,38.300,-0.3500,grass
+bank4,-30.300,-0.3500,grass
+bank4,-20.300,-0.2000,asphalt_runoff
+bank4,-8.300,0.4645,kerb
+bank4,-7.500,0.4245,line
+bank4,-7.250,0.4103,asphalt
+bank4,0.000,0.0000,asphalt
+bank4,7.250,-0.6036,line
+bank4,7.500,-0.6245,kerb
+bank4,8.300,-0.5845,asphalt_runoff
+bank4,26.300,-0.2000,grass
+bank4,36.300,-0.3500,grass
+bank8,-28.300,-0.3500,grass
+bank8,-18.300,-0.2000,asphalt_runoff
+bank8,-8.300,0.9941,kerb
+bank8,-7.500,0.9541,line
+bank8,-7.250,0.9223,asphalt
+bank8,0.000,0.0000,asphalt
+bank8,7.250,-1.1156,line
+bank8,7.500,-1.1541,kerb
+bank8,8.300,-1.1141,asphalt_runoff
+bank8,28.300,-0.2000,grass
+bank8,38.300,-0.3500,grass

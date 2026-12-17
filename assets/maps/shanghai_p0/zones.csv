@@ -1,0 +1,5 @@
+# kind, start_frac, end_frac[, corridor]  (fractions of corridor length)
+# two DRS straights; fractions are approximate by nature (% of the lap)
+drs,0.0200,0.1300
+drs,0.6000,0.7100
+# lap length ~2314 m
