@@ -1,7 +1,7 @@
 # 系统架构（现行）
 
 状态：**现行真源**（取代根目录旧 `design.md` 架构章节；玩法需求仍可参考 [history/design-v1.md](history/design-v1.md)）  
-关联：[input.md](input.md) · [rpc-refactor.md](rpc-refactor.md) · [perf-async-engine.md](perf-async-engine.md) · [history/kvrec-migration.md](history/kvrec-migration.md)
+关联：[input.md](input.md) · [rpc-refactor.md](rpc-refactor.md) · [perf-async-engine.md](perf-async-engine.md) · [track-v3.md](track-v3.md) · [history/kvrec-migration.md](history/kvrec-migration.md)
 
 ---
 
