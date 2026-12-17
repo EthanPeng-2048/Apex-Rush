@@ -1,0 +1,3 @@
+newmtl wall
+Kd 0.9500 0.9500 0.9500
+map_Kd house.png

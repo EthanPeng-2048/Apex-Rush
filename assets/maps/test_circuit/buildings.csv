@@ -1,0 +1,5 @@
+# proto, x, z, y, yaw_deg, scale   (y = terrain-relative offset)
+grandstand, -75.0, 200.0, 0.0, -90.0, 1.0
+grandstand, -75.0, 420.0, 0.0, -90.0, 1.0
+house, 90.0, 250.0, 0.0, 180.0, 1.0
+house, 95.0, 380.0, 0.0, 180.0, 1.2

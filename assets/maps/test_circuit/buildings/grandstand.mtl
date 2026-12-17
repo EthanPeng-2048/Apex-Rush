@@ -1,0 +1,5 @@
+newmtl concrete
+Kd 0.7200 0.7200 0.7000
+
+newmtl seat
+Kd 0.2000 0.3500 0.7000

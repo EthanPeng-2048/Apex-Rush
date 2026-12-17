@@ -15,3 +15,10 @@ config.rushconf
 .deps/
 *.rushmap
 *.rushconf
+/raylib-src/
+/.mimocode/
+
+# Map authoring building meshes: Wavefront .obj/PNG under buildings/, not
+# build outputs or MSVC objects. Re-include after build*/ and *.obj above.
+!assets/maps/*/buildings/
+!assets/maps/*/buildings/**

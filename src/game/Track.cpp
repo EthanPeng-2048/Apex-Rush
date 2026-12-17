@@ -181,6 +181,14 @@ void Track::Dispose(IRenderer& renderer) {
     grassBandMesh_ = roadMesh_ = edgeLineMesh_ = kerbRedMesh_ = kerbWhiteMesh_ =
         gravelBandMesh_ = wallMesh_ = terrainMesh_ = treeMesh_ = treeMeshLarge_ =
             startLineWhiteMesh_ = startLineBlackMesh_ = kInvalidMesh;
+    for (const BuildingDraw& d : buildingDraws_) {
+        if (d.mesh != kInvalidMesh) renderer.DestroyMesh(d.mesh);
+    }
+    buildingDraws_.clear();
+    for (TextureHandle texture : buildingTextures_) {
+        if (texture != kInvalidTexture) renderer.DestroyTexture(texture);
+    }
+    buildingTextures_.clear();
     wallBodies_.clear();
     groundBodies_.clear();
     trees_.clear();
@@ -499,30 +507,30 @@ void Track::BuildMesh(const MapData& map, IRenderer& renderer) {
     // gets buried. The corridor plane sits below the gravel band (-0.06) so
     // the layered strips never z-fight with it, and the lattice is fine
     // enough that the undulating road cannot poke through the terrain.
+    const float inner = 62.f, outer = 115.f;
+    auto corridorInfo = [&](float x, float z, float& dist, float& corridorY, float& lateral,
+                            float& bandOuter) {
+        const Sample* s = NearestSample(Vec3{x, 0.f, z}, dist);
+        corridorY = s->position.y;
+        const Vec3 d = Vec3{x, 0.f, z} - s->position;
+        lateral = Dot(d, s->right);
+        bandOuter = s->width * 0.5f +
+                    ((lateral > 0.f) ? s->grassR + s->gravelR : s->grassL + s->gravelL);
+    };
+    auto blendedHeight = [&](float x, float z) {
+        float dist = 0.f, corridorY = 0.f, lateral = 0.f, bandOuter = 0.f;
+        corridorInfo(x, z, dist, corridorY, lateral, bandOuter);
+        float h = map.TerrainHeight(x, z);
+        if (dist < outer) {
+            float t = Clampf((dist - inner) / (outer - inner), 0.f, 1.f);
+            t = t * t * (3.f - 2.f * t);
+            h = Lerp(corridorY - 0.12f, h, t);
+        }
+        return h;
+    };
+
     MeshData terrain;
     if (map.gridX.size() >= 2 && map.gridZ.size() >= 2) {
-        const float inner = 62.f, outer = 115.f;
-        auto corridorInfo = [&](float x, float z, float& dist, float& corridorY, float& lateral,
-                                float& bandOuter) {
-            const Sample* s = NearestSample(Vec3{x, 0.f, z}, dist);
-            corridorY = s->position.y;
-            const Vec3 d = Vec3{x, 0.f, z} - s->position;
-            lateral = Dot(d, s->right);
-            bandOuter = s->width * 0.5f +
-                        ((lateral > 0.f) ? s->grassR + s->gravelR : s->grassL + s->gravelL);
-        };
-        auto blendedHeight = [&](float x, float z) {
-            float dist = 0.f, corridorY = 0.f, lateral = 0.f, bandOuter = 0.f;
-            corridorInfo(x, z, dist, corridorY, lateral, bandOuter);
-            float h = map.TerrainHeight(x, z);
-            if (dist < outer) {
-                float t = Clampf((dist - inner) / (outer - inner), 0.f, 1.f);
-                t = t * t * (3.f - 2.f * t);
-                h = Lerp(corridorY - 0.12f, h, t);
-            }
-            return h;
-        };
-
         const float step = 25.f;
         const float minX = map.gridX.front(), maxX = map.gridX.back();
         const float minZ = map.gridZ.front(), maxZ = map.gridZ.back();
@@ -629,6 +637,71 @@ void Track::BuildMesh(const MapData& map, IRenderer& renderer) {
         addTree(t.scale < 1.25f ? treesSmall : treesLarge, t.position, t.scale);
     }
 
+    // Custom buildings: bake every instance of a prototype (yaw + uniform
+    // scale into the vertices — Transform carries no scale) into merged
+    // meshes, spilling into extra buckets past the 16-bit index limit.
+    for (size_t pi = 0; pi < map.buildingProtos.size(); ++pi) {
+        const MapData::BuildingProto& proto = map.buildingProtos[pi];
+        const size_t vertCount = proto.positions.size() / 3;
+        if (vertCount < 3 || proto.indices.empty() || proto.normals.size() < vertCount * 3) {
+            continue;
+        }
+
+        TextureHandle texture = kInvalidTexture;
+        if (!proto.textureBytes.empty()) {
+            const TextureData decoded = DecodeTexture(proto.textureBytes);
+            if (decoded.pixels) {
+                texture = renderer.CreateTexture(decoded);
+                FreeTexturePixels(decoded.pixels);
+            }
+            if (texture != kInvalidTexture) buildingTextures_.push_back(texture);
+        }
+
+        constexpr size_t kMaxVertsPerMesh = 60000;
+        MeshData bucket;
+        auto flush = [&]() {
+            if (bucket.positions.empty()) return;
+            BuildingDraw draw;
+            draw.mesh = renderer.CreateMesh(bucket);
+            draw.texture = texture;
+            buildingDraws_.push_back(draw);
+            bucket = MeshData{};
+        };
+
+        for (const MapData::BuildingInstance& b : map.buildings) {
+            if (b.proto != static_cast<int>(pi)) continue;
+            const Quat yaw = Quat::FromAxisAngle(Vec3{0.f, 1.f, 0.f}, b.yawDeg * kDegToRad);
+            const Vec3 base{b.position.x,
+                            blendedHeight(b.position.x, b.position.z) + b.position.y,
+                            b.position.z};
+            if (bucket.positions.size() + vertCount > kMaxVertsPerMesh) flush();
+
+            const uint32_t vbase = static_cast<uint32_t>(bucket.positions.size());
+            for (size_t v = 0; v < vertCount; ++v) {
+                Vec3 p{proto.positions[v * 3 + 0], proto.positions[v * 3 + 1],
+                       proto.positions[v * 3 + 2]};
+                p = Rotate(yaw, p * b.scale) + base;
+                bucket.positions.push_back(p);
+                Vec3 n{proto.normals[v * 3 + 0], proto.normals[v * 3 + 1],
+                       proto.normals[v * 3 + 2]};
+                n = Rotate(yaw, n);
+                bucket.normals.push_back(n);
+                if (!proto.uvs.empty()) {
+                    bucket.uvs.push_back(proto.uvs[v * 2 + 0]);
+                    bucket.uvs.push_back(proto.uvs[v * 2 + 1]);
+                }
+                if (!proto.colors.empty()) {
+                    bucket.colors.push_back(proto.colors[v * 4 + 0]);
+                    bucket.colors.push_back(proto.colors[v * 4 + 1]);
+                    bucket.colors.push_back(proto.colors[v * 4 + 2]);
+                    bucket.colors.push_back(proto.colors[v * 4 + 3]);
+                }
+            }
+            for (uint32_t idx : proto.indices) bucket.indices.push_back(vbase + idx);
+        }
+        flush();
+    }
+
     // Start/finish checker band across the road, oriented with the centerline.
     {
         MeshData lineWhite, lineBlack;
@@ -708,6 +781,11 @@ void Track::Render(IRenderer& renderer) const {
     }
     if (treeMeshLarge_ != kInvalidMesh) {
         renderer.DrawMesh(treeMeshLarge_, origin, Color::White());
+    }
+    for (const BuildingDraw& d : buildingDraws_) {
+        if (d.mesh != kInvalidMesh) {
+            renderer.DrawMesh(d.mesh, origin, Color::White(), d.texture);
+        }
     }
     if (startLineWhiteMesh_ != kInvalidMesh) {
         renderer.DrawMesh(startLineWhiteMesh_, origin, Color::White());

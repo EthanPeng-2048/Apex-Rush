@@ -111,6 +111,16 @@ private:
     };
     std::vector<TreeInstance> trees_;
 
+    // Baked building draws: one merged mesh per bucket (raylib's index buffer
+    // is 16-bit), sharing its prototype's texture. Textures are owned
+    // separately so one proto spilling into several meshes frees once.
+    struct BuildingDraw {
+        MeshHandle mesh = kInvalidMesh;
+        TextureHandle texture = kInvalidTexture;
+    };
+    std::vector<BuildingDraw> buildingDraws_;
+    std::vector<TextureHandle> buildingTextures_;
+
     // Build-time helper: nearest centerline sample by horizontal distance.
     const Sample* NearestSample(const Vec3& pos, float& dist) const;
 };
