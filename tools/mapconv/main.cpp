@@ -344,10 +344,29 @@ bool WritePreviewSvg(const apex::MapData& map, const std::string& outPath,
         const char* color = kColors[ci % 4];
         std::string center, edgeA, edgeB;
         char buf[160];
-        for (size_t k = 0; k + 1 < c.samples.size(); ++k) {
-            const apex::Vec3 p = c.samples[k].position;
-            const apex::Vec3 right = PreviewRight(c.samples[k], c.samples[k + 1]);
-            const PreviewBand band = PreviewBandOf(map, c.samples[k].section);
+        // 闭环要画到"最后样品 -> samples[0]"这一收尾段上：作者源不重复写首点，
+        // 引擎按 closed 隐式闭合，预览要是只画到倒数第二个样品，就正好在起终点
+        // 上留一道假缝——看图的人会以为赛道没接上。
+        // 闭环要画到 n+1 个顶点（最后一个 = samples[0]），否则收尾段没画出来：
+        // 作者源不重复写首点、引擎按 closed 隐式闭合，预览少画这一段就正好在起终点
+        // 上留一道假缝——看图的人会以为赛道没接上。
+        const size_t ns = c.samples.size();
+        const size_t segCount = c.closed ? ns : ns - 1;
+        for (size_t k = 0; k <= segCount; ++k) {
+            const size_t kAt = (k < ns) ? k : 0;
+            size_t kFrom = kAt;
+            size_t kNext = kAt + 1;
+            if (kNext >= ns) {
+                if (c.closed) {
+                    kNext = 0;
+                } else {
+                    kNext = kAt;                       // 开口走廊：用进入它的那一段定方向
+                    kFrom = kAt > 0 ? kAt - 1 : kAt;
+                }
+            }
+            const apex::Vec3 p = c.samples[kAt].position;
+            const apex::Vec3 right = PreviewRight(c.samples[kFrom], c.samples[kNext]);
+            const PreviewBand band = PreviewBandOf(map, c.samples[kAt].section);
             std::snprintf(buf, sizeof(buf), "%.1f,%.1f ", px(p.x), py(p.z));
             center += buf;
             std::snprintf(buf, sizeof(buf), "%.1f,%.1f ", px(p.x + right.x * band.hi),

@@ -123,7 +123,6 @@
 4.190,-21.063,0.000,bank4
 1.875,-14.245,0.000,bank4
 0.471,-7.184,0.000,bank4
--0.000,-0.000,0.000,bank4
 # pit lane: open corridor, parallel to the main straight
 -14.600,60.000,0.000,pit,pit,0
 -14.600,330.000,0.000,pit,pit,0

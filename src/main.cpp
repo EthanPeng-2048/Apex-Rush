@@ -952,6 +952,18 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
         std::printf("[%s] %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", what, got, want);
         if (!ok) ++failures;
     };
+    // 闭环的收尾段（最后样品 -> samples[0]）：作者源不重复写首点，闭合靠
+    // closed 标志。这条盯的就是那一段有没有真的建出碰撞体——漏了的话赛车在
+    // 起终点会掉进 4 m 的沟里，而按 10 m 步长扫中线的门禁照样全绿。
+    const TrackCorridor& mainCorridor = track.CorridorAt(0);
+    if (mainCorridor.closed && mainCorridor.samples.size() > 2) {
+        const Vec3 seam = (mainCorridor.samples.back().position +
+                           mainCorridor.samples.front().position) * 0.5f;
+        const RayHit seamHit = world.Raycast(seam + Vec3{0.f, 4.f, 0.f}, {0.f, -1.f, 0.f}, 12.f,
+                                            kInvalidBody);
+        check(seamHit.hit, "section: closing segment is solid", seamHit.hit ? 1.f : 0.f, 1.f);
+    }
+
     // 进度精度：沿中线每 1 m 取点回投，误差必须远小于采样间距。只按"最近样品"
     // 返回进度会量化到 4 m（80 m/s 下就是 50 ms 的圈速误差），这条盯着它别再退回去。
     float maxProjErr = 0.f;

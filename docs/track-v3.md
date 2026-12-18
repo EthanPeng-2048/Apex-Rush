@@ -290,6 +290,8 @@ class MeshChunker {          // rush.engine.track
 assets/maps/<map>/
   track.csv        # x, z, y, profile[, corridor[, closed[, terrain_blend]]]
                    # corridor 缺省 = main，closed 缺省 = 1，terrain_blend 缺省 = 1
+                   # 闭合由 closed 表达：**末点不要再写一遍首点**。两套写法引擎都吃，
+                   # 但只该有一种——重复写会让"首尾相距一格"看起来像没接上。
   sections.csv     # profile_name, lateral, dh, material(id)
   materials.csv    # id, friction, restitution, r,g,b,a[, alt_period, alt_r..alt_a, surface]
   markings.csv     # kind, start_frac, end_frac, param0, param1
@@ -316,7 +318,7 @@ assets/maps/<map>/
 | `mapconv <dir> <out>` | 作者源 → v3。转换前跑结构校验，写完再读回**逐段逐字段**比对（材质/剖面/走廊/标线/props/环境/地形/v2 镜像） |
 | `mapconv --verify <dir>` | 只校验作者源，不产出文件（改图后先跑它） |
 | `mapconv --upgrade <dir>` | v2 作者源 → v3：`width/grass/gravel` 合成三段剖面；`decor` → tree props；`buildings` → 内嵌网格 props。**P2 实现**（要它先有 v3 运行时） |
-| `mapconv --preview <dir> <out.svg>` | 俯视图：中线、剖面外沿、标线、实例位置、走廊重叠检查（无窗口目检）。**已实现**（P4 前半） |
+| `mapconv --preview <dir> <out.svg>` | 俯视图：中线、剖面外沿、标线、实例位置、走廊重叠检查（无窗口目检）。**已实现**（P4 前半）。画的是**作者折线**（不是重采样后的样条），闭环走廊画 n+1 个顶点把收尾段闭上 |
 
 校验（错误级，`ValidateMap`）：材质 id 为空/重复、剖面折点未按 lateral 严格升序、
 `profile` 引用不存在、标线/语义区比例越界或倒置、内嵌网格索引越界、地形柱数量不符。
@@ -354,6 +356,7 @@ assets/maps/<map>/
 | `mapconv --verify` | 作者源结构校验（已实现，`ValidateMap`） |
 | `mapimport` 往返（已实现） | 把上海夹具的主中线导成 GeoJSON 再导入：124 点 → 63 折点、长度 2314→2312 m、闭合识别正确；产物 `mapconv --verify` 绿、烘焙后 `--drive-test --map import_demo` 0 failures（含断面连续性门禁） |
 | `mapconv --preview`（已实现） | 确定性 SVG（无时间戳/无随机数，连跑两次字节相同）：中线 + 剖面左右外沿（按剖面的真实左右区间，不是对称带宽）+ 标线 + props；重叠检查 = 「某条走廊的中线落进另一条走廊的剖面带且高度对得上」。上海夹具 0 / test_circuit 0；退出码非 0 表示有重叠 |
+| `--drive-test: 闭环收尾段`（已实现） | 最后样品与 `samples[0]` 的中点打射线必须命中：作者源不重复写首点，闭合靠 `closed`，这一段要是没建碰撞体，赛车会在起终点掉进 4 m 的沟里，而按 10 m 步长扫中线的门禁照样全绿 |
 | `--drive-test: 进度精度`（已实现） | 沿主中线每 1 m 取点回投，`ProjectDistance` 的误差 ≤ 0.25 m（实测 0.1 m 量级）；量化回 4 m 采样间距会立刻失败 |
 | `--drive-test: 断面连续性`（已实现） | 沿主走廊每 10 m、横向取中线与两侧 0.3×半宽，物理射线高度与 `ProfileAt` 期望差 ≤ 3 cm；实测平坦赛道 0.7 mm、8° 倾斜螺旋段 2.0 cm（差值来自"斜盒是平面矩形"这一近似，不是两套几何） |
 | `--drive-test: 材质语义`（已实现） | 同一批采样点的物理表面类必须与材质表的 `surface` 一致（砂石/缓冲分界） |

@@ -180,6 +180,10 @@ def build():
         else (x, z, y, profile)
         for x, z, y, profile in t.knots
     ]
+    # 闭合由 closed=1 表达，末点不重复写首点：两套写法引擎都吃，但只该有一种，
+    # 否则"首尾相距一格"会被看成没接上（预览图里就是一道假缝）。
+    if math.hypot(t.knots[-1][0] - t.knots[0][0], t.knots[-1][1] - t.knots[0][1]) < 1e-3:
+        t.knots.pop()
     err = math.hypot(t.x, t.z)
     assert err < 2.0, f"closure error {err:.2f} m at ({t.x:.1f}, {t.z:.1f})"
     drift = math.degrees(t.theta) % 360.0
@@ -188,6 +192,8 @@ def build():
     total = 0.0
     for a, b in zip(t.knots, t.knots[1:]):
         total += math.hypot(b[0] - a[0], b[1] - a[1])
+    # 末点不再重复写首点，所以收尾那一段要自己加回来，否则自报圈长比引擎少一段。
+    total += math.hypot(t.knots[0][0] - t.knots[-1][0], t.knots[0][1] - t.knots[-1][1])
     pit = [
         (PIT_X, PIT_FROM, 0.0, "pit"),
         (PIT_X, 0.5 * (PIT_FROM + PIT_TO), 0.0, "pit"),
