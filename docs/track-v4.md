@@ -1,7 +1,10 @@
 # 赛道与地图模型 v4（规范）
 
-状态：**规范（设计定稿，待实现）**。取代 [track-v3.md](track-v3.md)。v3 的**断面表 + 每折点引用 + 一个样品混合**整套机制被删除，不做兼容。
-关联：[architecture.md](architecture.md) · [track-v3.md](track-v3.md)（历史） · 门禁：[§7](#7-门禁)
+状态：**现行**。V4-P0 已交付并全门禁通过；V4-P1 / P2 / P3 / P4 按 [§9](#9-分期) 推进。
+关联：[architecture.md](architecture.md) · [track-v3.md](track-v3.md)（历史） · 门禁：[§7](#7-门禁) · 交付记录：[§11](#11-v4-p0-交付记录)
+
+v3 的**断面表 + 每折点引用 + 一个样品混合**整套机制被删除，不做运行时兼容，只留一次性
+`mapconv --upgrade`（[§5](#5-与-v3-数据的关系)）。
 
 ---
 
@@ -22,149 +25,210 @@
 
 三个症状是这条机制的两处破口。继续打补丁（加密断面、错开切换点、给墙特殊处理）都只是把破口挪到别处，而且每挪一次就要人记一条新规则——这正是"旧系统作为累赘"的样子。**所以换机制，不换参数。**
 
-## 2. 留下的（v3 里判断正确的部分）
-
-这些被证明是对的，v4 原样继承或加强：
+## 2. 留下并加强的（v3 里判断正确的部分）
 
 | 保留 | 为什么 |
 |---|---|
 | **材质表是表面语义唯一真源**（摩擦、颜色、交替周期、物理类） | 物理/渲染/判罚读同一处，v3 之后没再出现"看着是沥青、开着是泥土" |
 | **走廊（corridor）+ 弧长参数化** | pit lane、多层桥、进度归属全靠它；L3 只依赖投影/剖面查询面 |
-| **自适应采样（弦高有界的思路）** | 方向对，v4 把它从"沿 u 一维"扩展到"u × v 二维"，并成为网格与碰撞的共同误差契约 |
-| **地形必须跟着路面走** | 独立网格 + 混合半径是错的；v4 进一步：地形是**同一表面函数的外延** |
-| **确定性工具链**（`mapconv` 往返、`--verify`、`--preview`）+ 门禁文化 | 这些是命中率最高的投入 |
+| **自适应采样（弦高有界）** | 方向对，v4 把它从"沿 u 一维"扩展到 u × v 二维（v 侧的细分在 P1） |
+| **地形必须跟着路面走** | 独立网格 + 混合半径是错的；v4 进一步：地形是**同一表面函数的外延**（P2） |
+| **确定性工具链**（`mapconv` 往返、`--verify`、`--preview`）+ 门禁文化 | 命中率最高的投入 |
 | **真机代理门禁**（绕序、内外翻、地形穿透、折线平滑度、进度精度、闭环收尾段） | 上屏才看得见的问题，现在都能无头证伪 |
 
 ## 3. 替换掉的（v3 从 v2 继承的包袱）
 
-| 删除 | 换成 | 为什么 |
-|---|---|---|
-| `sections.csv` 具名折线 + `track.csv` 逐折点引用剖面 | **参数场**：宽度/倾角/路拱/路缘/缓冲是弧长的连续函数（`profile.csv` 打关键帧，之间用 smoothstep 插值） | 渐变由构造保证，不再需要"每档一个具名断面"；也不会出现拓扑不同的两条折线被混合 |
-| 剖面之间的"归一化横向插值" | **横向带表是固定契约**（`bands.csv`：缓冲|路缘|线|沥青|… 顺序恒定），参数只移动带边界 | 拓扑不可能错位 → "墙横穿路面"在结构上不存在 |
-| 墙/护栏是剖面里的一段（占用路面横向空间） | **沿弧长的独立要素**（`walls.csv`：`u0,u1,side,offset,height,thickness`） | 墙不是路面的一部分，不能被拖进路面；"护栏不全"变成一张可数的表 |
-| 网格构建器与碰撞构建器**各自**把双线性面细分（靠"两边规则必须完全一致"的人肉约束） | **一次细分、双消费**：tessellator 每个四边形同时吐（2 个三角形）与（1 个斜盒），碰撞块直接复用网格顶点 | 取消"两套几何必须一致"这条最容易被破坏的规则；误差上界只有一个常量 |
-| 每个剖面段一个静态体（≈12 个 / 4 m） | 相邻共面四边形**沿 u 合并**成长条盒（低曲率段自动合并） | 5.5 km 的静态体从万级降到千级；RPC 建体与内存同步受益 |
-| 地形 = 独立高度柱 + 混合半径启发式 | **地形 = SurfaceAt 在 \|v\|>1 的外延**，高度柱只做远景雕塑 | "地形压穿路面"在数学上不可能（同一个函数），也不再有混合半径这个魔法参数 |
-| 剖面名/拓扑靠约定与人记（§4.3 的"混合只跨一个样品"） | 契约里固定 band 角色与参数单位/范围，越界即 `ValidateMap` 报错 | 规则从"人要记"变成"结构保证" |
+| 删除 | 换成 | 为什么 | 状态 |
+|---|---|---|---|
+| `sections.csv` 具名折线 + `track.csv` 逐折点引用剖面 | **参数场**：`profile.csv` 打关键帧，参数是弧长的连续函数 | 渐变由构造保证，不再有"每档一个具名断面" | P0 ✅ |
+| 剖面之间的"归一化横向插值" | **横向带表是固定契约**（`bands.csv`，9 条带顺序恒定），参数只移动带边界 | 拓扑不可能错位 → "墙横穿路面"在结构上不存在 | P0 ✅ |
+| 墙/护栏是剖面里的一段 | **沿弧长的独立要素**（`walls.csv`） | 墙不是路面的一部分，不能被拖进路面；"护栏不全"变成一张可数的表 | P0 ✅ |
+| 网格与碰撞**各自**细分（靠"两边规则一致"的人肉约束） | **一次求值双消费**：两边读同一个 `CrossProfile` | 取消"两套几何必须一致"这条最易破的规则 | P0 ✅（合并与误差预算在 P1） |
+| 每个剖面段一个静态体（≈12 个 / 4 m） | 相邻共面四边形沿 u 合并成长条盒 | 5.5 km 的静态体从万级降到千级 | P1 |
+| 地形 = 独立高度柱 + 混合半径启发式 | **地形 = 表面函数在 \|v\|>1 的外延** | "地形压穿路面"在数学上不可能 | P2 |
+| 剖面名/拓扑靠约定与人记 | 契约里固定 band 角色与参数单位/范围，越界即 `ValidateMap` 报错 | 规则从"人要记"变成"结构保证" | P0 ✅ |
 
-## 4. v4 模型
+## 4. v4 模型（现行契约）
 
-### 4.1 三层，各自单一职责
-
-```cpp
-// 1) 控制点：稀疏折点 → Hermite 样条 → 稠密弧长参数化（可求任意 u 的切线/法线）
-struct Station { Vec3 center; Vec3 forward; Vec3 up; float u; };   // u 归一化 0..1
-
-// 2) 参数场：弧长 → 剖面参数（连续，插值是契约的一部分）
-struct ProfileParams {
-    float halfWidth;      // 沥青半宽
-    float camber;         // 路拱高差（中线到路边）
-    float bankDeg;        // 倾角（内侧低，正数 = 向弯心下沉）
-    float kerbWidth;      // 路缘石宽
-    float kerbRise;       // 路缘石抬高
-    float runoffLeft;     // 缓冲带外沿（正数，超出路缘）
-    float runoffRight;
-    float blendSeconds;   // 与远景地形的过渡长度（不是魔法常数）
-};
-ProfileParams ProfileAt(float u) const;    // 关键帧之间 smoothstep
-
-// 3) 表面：唯一几何真源。连续，无网格。
-struct SurfaceHit {
-    Vec3 position;        // 世界点
-    Vec3 du, dv;          // 切向偏导（编筐用）
-    Vec3 normal;
-    int band = -1;        // 横向带索引（-1 = 在地形外延上）
-    int material = 0;     // 材质索引（MaterialTable）
-    float v = 0.f;        // 归一化横向参数：0 = 左外沿，1 = 右外沿
-};
-SurfaceHit SurfaceAt(int corridor, float u, float v) const;
-```
-
-**横向带表是固定拓扑**（`bands.csv`，通常全赛道一份）：`runoff_l | kerb_l | line_l | asphalt | line_r | kerb_r | runoff_r`。带表只声明**角色与顺序**，每条带的实际横向位置由 `ProfileParams` 算出来。作者想让某条带消失（例如 pit 区间不需要外侧缓冲），那是**把该带宽度设成 0**，不是换一张拓扑不同的表——边界连续收缩，不可能把别的带拖过去。
-
-### 4.2 曲面 → 网格 + 碰撞（一次细分）
+### 4.1 三层
 
 ```cpp
-struct SurfaceMesh {                      // 唯一产出物，成对使用
-    std::vector<Vec3> positions, normals;
-    std::vector<uint16_t> indices;        // MeshChunker 已分块
-    std::vector<SlabDesc> slabs;          // 与四边形一一对应，直接复用 positions
+// 1) 控制点：稀疏折点 → Hermite 样条 → 稠密弧长参数化（引擎 Resample）
+struct CorridorPoint { Vec3 position; };
+struct Corridor {
+    std::string name;
+    std::vector<CorridorPoint> points;   // ≥ 3
+    std::vector<ProfileKey> profile;     // 关键帧，u 严格递增，≥ 1
+    std::vector<Zone> zones;
+    bool closed = true, terrainBlend = true;
 };
-SurfaceMesh Tessellate(const Track& track, int corridor, float chordError);
+std::vector<float> KnotFractions(const Corridor&);   // 折点弧长比例（工具与引擎共用）
+
+// 2) 参数场：弧长 → 剖面参数（连续；插值是契约的一部分）
+struct ProfileParams {                 // 字段顺序 = .rushmap blob 顺序
+    float halfWidthL, halfWidthR;      // 沥青半宽（左 / 右）
+    float lineWidth;                   // 边线宽（两侧同宽）
+    float camber;                      // 路拱：中线 → 沥青边的高差
+    float bankDeg;                     // 倾角（正数 = +lateral 侧下沉）
+    float kerbWidth, kerbRise;         // 路缘石宽 / 相对边线外沿的抬高
+    float runoffInnerL, runoffInnerR;  // 内侧缓冲宽（贴路缘）
+    float runoffOuterL, runoffOuterR;  // 外侧缓冲宽（贴地形）
+    float runoffDropInL, runoffDropInR;    // 内侧缓冲落差
+    float runoffDropOutL, runoffDropOutR;  // 外侧缓冲落差
+    float blend;                       // 与远景地形的过渡长度（米）
+};                                     // kProfileParamCount == 16
+struct ProfileKey { float u; ProfileParams params; };
+ProfileParams ParamsAtFraction(const Corridor&, float u);   // closed 走廊循环插值
+
+// 3) 横断面：唯一几何真源（连续，无网格）
+constexpr int kBandCount = 9, kBandBoundaryCount = 11, kBandQuadCount = 10;
+struct CrossProfile {
+    float lateral[kBandBoundaryCount];   // 严格升序
+    float dh[kBandBoundaryCount];        // 相对中线平面
+    int material[kBandCount];
+    bool valid;
+};
+CrossProfile EvaluateProfile(const ProfileParams&, const std::vector<BandDef>&);
+ProfileValue SampleCrossProfile(const CrossProfile&, float lateral);
 ```
 
-细分规则（**只有一个误差常量** `chordError`，默认 1 cm）：
-- 沿 u：由曲率与 `chordError` 定步长（沿用 v3 的 `2*sqrt(2*R*e)`，下限与上限仍是显式常量）。
-- 沿 v：由带的横向宽度与**参数在 u 上的二阶差分**定步长（倾角变化快的地方横向也加密）。
-- 碰撞块合并：沿 u 相邻四边形若法线夹角 < 0.5° 且同一个 band，合并成一个长条盒，长度上限 `kSlabMaxLen`（保证与地形/桥体相交判定仍然精确）。
+**横向带表是固定拓扑**（`bands.csv`，一张图一份）：从左外到右外恒为
 
-于是："网格看着是坡、碰撞是平的"在结构上不可能；静态体数量由 `chordError` 与曲率决定，不再和采样间距绑定。
+```
+runoff_l_outer | runoff_l_inner | kerb_l | line_l | asphalt | line_r | kerb_r | runoff_r_inner | runoff_r_outer
+```
+
+`BandDef{kind, material}` 只声明**角色顺序与材质**；实际横向位置全部由 `ProfileParams` 算出来。
+作者想让某条带消失（pit 区间不需要外侧缓冲），就把该带宽度写成 0——边界连续收缩，不可能把别的带拖过去。
+风险最高的那条断言在 `ValidateMap`：带数不是 9、角色顺序不对、材质越界，作者源直接失败。
+
+高度公式（实现即契约，`src/core/profile.cpp`）：
+
+```
+slope   = tan(bankDeg)
+dh(±hw) = -camber - slope·(±hw)                 // 沥青两边
+line    接沥青平台坡度   kerb = line 外沿 + kerbRise（不折坡度：真路缘是独立的一块）
+runoff  每层各自线性落到 (上层外沿 - runoffDrop{In,Out})
+```
+
+> **路缘为什么不折平台坡度**：v3 的 spawn 数据里路缘相对边线恒为 +4 cm，倾角变了它也跟着变高。
+> 让它跟着平台坡度延伸，会在 8° 倾角的弯里把路缘拽下去 6 cm（实测拟合残差 0.22 m），
+> 连带把缓冲带整体压低。P0 的升级拟合残差从 0.22 m 降到 0.0001 m 就是这一条。
+
+### 4.2 曲面 → 网格 + 碰撞
+
+P0 已经做到的是**一次求值、两边消费**：`Track::BandsAt(corridor, distance)` 返回该弧长处的
+`CrossProfile`（相邻两样品逐边界线性插值，带表恒定所以逐边界插值是安全的），网格构建器与
+碰撞构建器都只从它取 11 个边界点，谁也不自己算偏移。
+
+```cpp
+CrossProfile Track::BandsAt(int corridor, float distance) const;   // 唯一几何来源
+```
+
+P1 在这之上做两件事（`docs/track-v4.md` §9）：
+- **沿 v 的细分**（现在是带表给定的 11 个边界，倾角变化快的地方横向加密）；
+- **碰撞块沿 u 合并**（相邻共面且同带 → 一个长条盒，长度上限 `kSlabMaxLen`），
+  并给出唯一的误差常量 `chordError`（默认 1 cm）与"静态体 ≤ 1 块 / 10 m"的预算门禁。
 
 ### 4.3 墙/护栏/标线 = 要素表
 
-```csv
-# walls.csv: u0, u1, side, offset, height, thickness, material
-0.000,0.030,left,17.5,1.1,0.6,wall
-0.030,0.055,left,17.5,1.1,0.6,wall_none   # 材质 = wall_none 表示这一段没有墙（pit 入口）
+```cpp
+enum class WallSide : uint8_t { Left = 0, Right = 1, Both = 2 };
+struct WallSegment {
+    int corridor; float u0, u1;      // 归一化弧长区间，u1 > u0
+    WallSide side;
+    float offset;                    // 该侧平台外沿**之外**的额外偏移（≥ 0）
+    float height, thickness;
+    int material;
+};
 ```
-- **side**：`left` / `right` / `both`；`offset` 是该侧外沿的额外偏移（米）。
-- 墙是有**起止**的要素：pit 入口处让墙"结束"，只需要把区间切两段，不存在"墙横穿路面"。
-- 标线（起终点格带、DRS 线、区域线）同一套机制：`u` + 横向范围 + 材质。
-- props（树/看台/建筑原型）沿用 v3 的段，不动。
+
+- 墙是有**起止**的要素：pit 入口让墙结束，只需要把区间切两段，不存在"墙横穿路面"。
+- **不跨收尾段**：闭环走廊上跨起终点的墙要写成 `[0, u1]` 与 `[u0, 1]` 两行，`u0 > u1` 是非法数据。
+- 展开：`Track::ExpandWalls` 把要素按走廊弧长摊成逐样品条带（`WallStrip`），网格出 3 个四边形
+  （内壁 / 外壁 / 墙顶），碰撞出 1 个竖直盒 —— **两边读同一份条带**。
+- 标线仍是 v3 的 `Markings` 表（起跑格 / DRS 线 / 分区线）；并进要素表是 P2。
 
 ### 4.4 地形 = 外延
 
-```cpp
-float TerrainHeightAt(float x, float z) const {
-    // 1) 找最近的走廊投影点，取它在 |v|=1 处的表面高度
-    // 2) 向外 kBlend 米内，用 ProfileParams.blendSeconds 做 smoothstep 过渡到雕塑场
-    // 3) 任何情况下都不高于该处路面表面（外延是同一个函数，保证恒成立）
-}
-```
-- `terrain.csv`（高度柱）降级为**远景雕塑**：只在 |v| > 1 + 过渡区之后参与。
-- 路面与地面的交界由 `SurfaceAt` 的外延给出，没有第二个网格，也没有"混合半径"这类魔法。
+P0 保留 v3 的"剖面薄壳 + 向外过渡"，但两个魔法常数换成了作者参数：
+
+- 薄壳厚度是显式常量 `kTerrainShell = 0.10 m`（`track_model.cpp`，门禁读同一份）；
+- 过渡长度取所在样品的 `ProfileParams.blend`（默认 30 m），不再是硬编码的 30/+4；
+- 高度基准是**剖面**（`SampleCrossProfile(...).dh`），不是中线高度——v3 那次"地形咬进路肩"的教训。
+
+P2 把这一层换成真正的外延（同一个 `SurfaceAt` 在 |v|>1 的解析式），届时 `terrain.csv` 降级为远景雕塑。
 
 ### 4.5 作者源（v4）
 
 ```
 assets/maps/<map>/
-  centerline.csv   # x, z, y[, corridor[, closed[, terrain_blend]]]
-  profile.csv      # u, half_width, camber, bank_deg, kerb_w, kerb_h, runoff_l, runoff_r[, blend]
-  bands.csv        # 可选；默认一张全局带表，声明角色顺序与材质
-  materials.csv    # 不变（v3 格式，id 为键）
-  walls.csv        # 要素表（墙/护栏）
-  markings.csv     # 要素表（标线）
-  props.csv + props/<proto>.obj   # 不变
-  terrain.csv      # 远景雕塑高度柱（可选）
-  environment.csv  # 不变
+  centerline.csv            # x, z, y, corridor, closed, terrain_blend
+  profile.csv               # corridor, u, key=value ...（关键帧，逐参数继承）
+  bands.csv                 # role, material（9 条，顺序即契约；可选，缺省用内置表）
+  walls.csv                 # corridor, u0, u1, side, offset, height, thickness, material
+  materials.csv             # 不变（id 为键，索引按顺序）
+  markings.csv / zones.csv / props.csv / props/<proto>.obj / terrain.csv / environment.csv   # 不变
 ```
-`profile.csv` 的每行是**关键帧**：只写要改的参数，其余继承上一行。相邻关键帧之间对每个参数做 smoothstep——**倾角从 0° 到 8° 只需要两行**，中间自动连续，不再有折痕。
+
+`profile.csv` 的每行是**关键帧**：只写要改的参数，其余继承上一行；未指定走廊写 `main`。
+
+```csv
+main,0.000,half_width_l=7.25,half_width_r=7.25,line_w=0.25,camber=0.0967,kerb_w=0.8,kerb_h=0.04,runoff_in_l=12,runoff_in_r=12,runoff_drop_in_l=0.14,runoff_drop_in_r=0.14
+main,0.3099,bank_deg=2
+main,0.3199,bank_deg=4
+```
+
+- 14 个可写键：`half_width_l half_width_r line_w camber bank_deg kerb_w kerb_h
+  runoff_in_l runoff_in_r runoff_out_l runoff_out_r runoff_drop_in_l runoff_drop_in_r
+  runoff_drop_out_l runoff_drop_out_r blend`（`blend` 通常不用写）。
+- 倾角 0° → 8° 只需要两行，中间自动连续——**不再有折痕**。
+- `bands.csv` 的角色名必须逐个对齐上面那 9 个名字，错一个就报错（这类错只有靠名字才能早发现）。
 
 ## 5. 与 v3 数据的关系
 
-- **运行时不读 v3**。`mapconv v4` 只接受 v4 作者源。旧图（`test_circuit` / `shanghai_p0`）由 `mapconv --upgrade` 一次性转换：断面折线按带表投影成参数场关键帧（每张具名断面 → 一组 `ProfileParams`），转换器负责把"一个样品内的台阶"摊成过渡关键帧。
-- `.rushmap` 的 `format_version` 升到 4；读 v3 直接报错并提示 `--upgrade`。**不留双读路径。**
+- **运行时不读 v3**。`LoadMapFromFile` 只接受 `format_version == 4`；读到 v3 直接报错并在
+  stderr 指出 `mapconv --upgrade`。**不留双读路径。**
+- `mapconv` 只接受 v4 作者源；目录里只有 `track.csv`/`sections.csv` 时明确报错。
+- 一次性升级：`mapconv --upgrade <v3_dir> <v4_dir>`。规则：
+  - 每条具名断面折线**投影**成一组 `ProfileParams`（沥青段定半宽、两条边线定拱度与倾角、
+    路缘段定 `kerb_w/kerb_h`、往外走的路缘外段定缓冲层宽与落差、第一段 `wall` 定墙的厚度）；
+  - 折点弧长比例由 `KnotFractions` 给出（**工具与运行时用同一个函数**，否则关键帧会落在错的位置）；
+  - 连续相同的断面合成一个关键帧；连续相同的断面区间合成一行 `walls.csv`；
+  - `materials/markings/zones/props/terrain/environment` 原样复制。
+- **拟合残差是工具的门禁**：主赛道 ≤ 0.05 m、支路 ≤ 0.25 m，超限即失败并打印 top3 与最差横向位置。
+  实测：test_circuit 主赛道 0.0009 m、shanghai_p0 主赛道 0.0001 m、pit 支路 0.217 m
+  （pit 折线里那条 0.4 m 宽的"线"其实是 0.22 m 的斜坡肩，参数场不表达它；护栏基座按墙要素处理，
+  这块形状变化不影响可驶表面 —— 见 [§11](#11-v4-p0-交付记录) 的欠账）。
 
 ## 6. 工具链
 
-| 工具 | 变化 |
+| 工具 | 现状 |
 |---|---|
-| `mapconv` | v4 作者源 → `.rushmap`（`format_version=4`）；往返逐字段比对；`--verify` 增加拓扑恒等与参数范围检查 |
-| `mapconv --preview` | 保留确定性 SVG，新增**误差着色**：把 `Tessellate` 的弦高误差按色阶画出来（一眼看出哪里细分不够） |
-| `mapimport` | 直接产出 `centerline.csv` + 一份保守的 `profile.csv`（宽度取实测，倾角 0）；DP 与长段切分沿用 |
+| `mapconv` | v4 作者源 → `.rushmap`（`format_version 4`）；往返逐字段比对（带表/关键帧/墙全比） |
+| `mapconv --verify` | `ValidateMap` + prop 内外翻 + **墙不压可驶表面**（逐要素 9 个采样点） |
+| `mapconv --upgrade` | v3 作者源 → v4 作者源 + 拟合残差报告（主赛道 0.05 m / 支路 0.25 m） |
+| `mapconv --preview` | 确定性 SVG：中线、平台外沿、**墙线**、标线、props、走廊重叠标红 |
+| `mapimport` | 仍产 v3 作者源，提示里给的是 `--upgrade` 两步走（直产参数场是 P3） |
 | `--dump-scene` | 不变（视觉回归的离线入口） |
 
 ## 7. 门禁
 
-沿用 v3 全部（绕序、prop 内外翻、地形穿透、折线平滑度、进度精度、闭环收尾段、pit 走廊、多层走廊、mapconv 往返/verify/preview）。新增：
+沿用 v3 全部（绕序、prop 内外翻、地形穿透、折线平滑度、进度精度、闭环收尾段、pit 走廊、
+多层走廊、mapconv 往返/verify/preview），新增（`src/main.cpp` `RunProfileFieldTest`）：
 
-| 门禁 | 内容 |
-|---|---|
-| `profile: 拓扑恒等` | 任意 u 上带数量/角色恒定；参数越界（负宽、倾角 > 30°、band 顺序错）直接 `ValidateMap` 失败 |
-| `profile: 过渡连续` | `width/bank/camber` 沿 u 的一阶差分上界（不允许折痕）；相邻关键帧之间二阶差分有界 |
-| `tessellate: 误差上界` | 网格顶点到 `SurfaceAt` 的最大偏差 ≤ `chordError`；碰撞块与网格共用顶点，偏差为 0 |
-| `slab: 静态体预算` | ≤ 1 块 / 10 m（直道），5.5 km 上限 2000 块；超出即失败 |
-| `terrain: 恒不高于路面` | 外延区由构造保证，门禁只做回归（v3 的采样断言保留） |
+| 门禁 | 内容 | 实测 |
+|---|---|---|
+| `profile: every sample has a valid cross profile` | 每个采样点的 `BandsAt` 都 `valid` | 1054 / 784 点 |
+| `profile: band edges never cross` | 11 个边界沿弧长非降（带被拖到别处即失败） | 0 |
+| `profile: half width is continuous` | 半宽沿弧长 ≤ 0.30 m/m | 0.0159 |
+| `profile: bank angle is continuous` | 倾角 ≤ 1.00 °/m | 0.2517 |
+| `profile: kerb width is continuous` | 路缘宽 ≤ 0.20 m/m | 0 |
+| `walls: every wall element expands into geometry` | 要素数 = 展开条带数 | 378 / 42 |
+| `walls: never inside the drivable surface` | 墙内壁在**该侧**可驶表面之外 | 0 |
+
+P0 之后仍缺的门禁（随分期落地）：`tessellate: 误差上界`、`slab: 静态体预算`（P1），
+`terrain: 恒不高于路面` 的解析版（P2）。
 
 ## 8. 明确不做
 
@@ -174,28 +238,71 @@ assets/maps/<map>/
 - **v3 运行时兼容**：只提供一次性 `--upgrade`，`.rushmap` 不双读。
 - **通用场景图 / ECS**：地图是静态数据，要素表 + 原型够用。
 - **天空盒贴图**：先渐变 + 雾 + 方向光（Environment 那一期）。
+- **逐带独立材质/形状的任意拓扑**：带表恒定是 v4 的立身之本；表达不了就换带表（改 `bands.csv`），
+  不是在剖面里加折点。
 
 ## 9. 分期
 
-| 期 | 内容 | 交付判据 |
-|---|---|---|
-| **V4-P0** | 契约（本文件 §4）+ `MapData` v4 + 作者源 + `--upgrade` + `mapconv` 往返 | 两张旧图升级后 `--verify` 绿；`.rushmap` 往返逐字段相等 |
-| **V4-P1** | `SurfaceAt` + `Tessellate`（网格与碰撞成对）+ 门禁（拓扑恒等/过渡连续/误差上界） | 断面门禁与误差上界全绿；静态体预算达标 |
-| **V4-P2** | 墙/标线要素表 + 地形外延 + 采样与投影查询面 | pit 入口无横穿、T1 无波纹（真机目检）+ 地形穿透门禁绿 |
-| **V4-P3** | 工具链：`--preview` 误差着色、`mapimport` 直产参数场 | 预览能指出细分不足的位置 |
-| **V4-P4** | 真上海导入（5.451 km / 16 弯）+ Environment | 真图可开、光照与天空来自同一份 `Environment` |
-| **收尾** | 删 v3 作者源、v3 读路径、`sections.csv` 相关的所有代码与文档 | 仓库里搜不到 v3 断面引用 |
+| 期 | 内容 | 交付判据 | 状态 |
+|---|---|---|---|
+| **V4-P0** | 契约 + `MapData` v4 + 作者源 + `--upgrade` + `mapconv` 往返 + 横断面双消费 | 两张旧图升级后 `--verify` 绿；往返逐字段相等 | ✅ 已交付 |
+| **V4-P1** | `Tessellate`（沿 v 细分 + 碰撞块沿 u 合并）+ 门禁（误差上界 / 静态体预算） | 误差上界 ≤ 1 cm 全绿；静态体 ≤ 1 块 / 10 m | 待做 |
+| **V4-P2** | 标线要素表 + 地形外延 + 采样与投影查询面收敛到 `SurfaceAt` | pit 入口无横穿、T1 无波纹（真机目检）+ 地形穿透门禁绿 | 待做 |
+| **V4-P3** | 工具链：`--preview` 误差着色、`mapimport`/`make_*.py` 直产参数场 | 预览能指出细分不足的位置；生成脚本不再产 v3 | 待做 |
+| **V4-P4** | 真上海导入（5.451 km / 16 弯）+ Environment | 真图可开、光照与天空来自同一份 `Environment` | 待做 |
+| **收尾** | 删 v3 作者源痕迹、`--upgrade`、`sections.csv` 相关文档 | 仓库里搜不到 v3 断面引用 | 待做 |
 
 ## 10. 为什么这次不会再重演
 
-v3 的规则是**人要记的约定**："混合只跨一个样品"、"网格与碰撞的细分规则必须完全一致"、"地形不能压穿路面"。三条都被破过，因为约定不写在类型里。
+v3 的规则是**人要记的约定**："混合只跨一个样品"、"网格与碰撞的细分规则必须完全一致"、
+"地形不能压穿路面"。三条都被破过，因为约定不写在类型里。
 
-v4 把三条都变成**结构的性质**：
+v4 把它们变成**结构的性质**：
 
-| 曾经被破的约定 | v4 的结构保证 |
-|---|---|
-| 两套几何必须一致 | 只有一套几何，碰撞块复用网格顶点 |
-| 剖面拓扑必须一致（否则墙横穿路面） | 带表固定，参数只移动边界 |
-| 过渡必须跨一个样品 | 参数是弧长的连续函数，过渡距离由作者的关键帧决定 |
-| 地形不能压穿路面 | 地形是同一个表面的外延 |
-| 静态体数量要控制 | 由 `chordError` 与曲率决定，且有预算门禁 |
+| 曾经被破的约定 | v4 的结构保证 | 门禁 |
+|---|---|---|
+| 两套几何必须一致 | 只有一套横断面，网格与碰撞都读 `BandsAt` | `section: collision matches ProfileAt` |
+| 剖面拓扑必须一致（否则墙横穿路面） | 带表固定，参数只移动边界；墙是独立要素 | `band edges never cross` + `walls: never inside…` |
+| 过渡必须跨一个样品 | 参数是弧长的连续函数（`profile.csv` 关键帧） | `half width / bank / kerb is continuous` |
+| 地形不能压穿路面 | 高度基准是剖面薄壳（P2 起是同一个表面函数） | `terrain: never pokes through` |
+| 静态体数量要控制 | 由 `chordError` 与曲率决定，且有预算门禁 | P1 |
+
+## 11. V4-P0 交付记录
+
+**改了什么**
+
+- `rush-engine`：`core.cppm` 删 `ProfilePoint/CrossSection/CorridorSample.section`，换成
+  `BandKind/BandDef/ProfileParams/CrossProfile/ProfileKey/CorridorPoint/WallSegment`；
+  新增 `src/core/profile.cpp`（`DefaultBands/EvaluateProfile/SampleCrossProfile/ParamsAtFraction`）；
+  `map_io` 升到 `format_version 4`（v3 文件直接拒绝）、`map_csv` 改读 v4 作者源、
+  `map_validate` 加带表/参数/墙的校验；`track.cppm`/`track_model.cpp` 换成分参数场采样 +
+  `BandsAt` + `ExpandWalls`；`geometry.cpp`/`collision.cpp` 改为读 `BandsAt` 与 `WallStrip`。
+- `tools/mapconv`：新增 `--upgrade`（v3 → v4，含拟合器与残差门禁）、`--verify` 加墙门禁、
+  往返比对覆盖带表/关键帧/墙；`tools/mapimport` 的提示改成两步走。
+- `assets/maps/*`：作者源换成 v4（189 / 126 个控制点、157 / 22 个关键帧、378 / 42 行墙）。
+- `src/main.cpp`：两个地图夹具（绕序、多层走廊）改用参数场；新增 `RunProfileFieldTest`；
+  "转向是否生效"从卡幅度改成卡方向（幅度是抓地力的事）。
+
+**门禁实测**（本机，RPC 1.4 s / qu3e 21.1 s / nudge 172.9 s，三后端 0 failures）
+
+| 项 | test_circuit | shanghai_p0 |
+|---|---|---|
+| 升级拟合残差（主赛道） | 0.0009 m | 0.0001 m |
+| 断面样品 / 半宽变化率 | 1054 / 0.0159 m·m⁻¹ | 784 / 0.0000 m·m⁻¹ |
+| 倾角变化率 | 0（无倾角） | 0.2517 °·m⁻¹ |
+| 墙要素 → 条带 | 378 → 378 | 42 → 42 |
+| 墙内壁越界 | 0 | 0 |
+| 碰撞 vs 剖面（门禁） | PASS | 0.0035 m |
+| 折线转角 / 进度误差 | 2.60° / 0.0000 m | 2.57° / 0.0001 m |
+| 走廊重叠（preview） | 0 | 0 |
+
+**已知欠账（按分期消化，不是遗忘）**
+
+1. **碰撞块未合并**：静态体数量仍是"每样品 ~10 个"，P1 的合并与预算门禁未做。
+2. **地形仍是薄壳 + blend**，不是解析外延；`terrain.csv` 仍是高度柱（P2）。
+3. **标线仍是 v3 的 `Markings` 表**，没有并进要素表（P2）。
+4. **pit 支路折线的斜肩表达不了**：拟合残差 0.217 m，不压在可驶表面上，但那条 0.22 m 的
+   斜坡肩在 v4 里变成"墙直接立在路缘外沿"。要还原就得在 `profile.csv` 里手工重画 pit 的剖面。
+5. **`make_shanghai_p0.py` / `make_test_track.py` / `mapimport` 仍产 v3 作者源**：
+   现在必须多走一步 `--upgrade`（P3 改成直产参数场）。
+6. **P5 Environment**（天空只是清屏色、无雾/方向光）与 L3 的 pit 限速规则仍未接。

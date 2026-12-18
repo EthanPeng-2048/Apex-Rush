@@ -1,0 +1,23 @@
+# corridor, u, key=value ...   未写的参数继承上一关键帧
+main,0,half_width_l=7.25,half_width_r=7.25,line_w=0.25,camber=0.0966999978,bank_deg=0,kerb_w=0.799999952,kerb_h=0.0399999991,runoff_in_l=12,runoff_in_r=12,runoff_out_l=0,runoff_out_r=0,runoff_drop_in_l=0.140000001,runoff_drop_in_r=0.140000001,runoff_drop_out_l=0,runoff_drop_out_r=0,blend=30
+main,0.0217533,runoff_in_l=0,runoff_drop_in_l=0
+main,0.271914482,runoff_in_l=12,runoff_drop_in_l=0.140000001
+main,0.309957415,bank_deg=2,runoff_in_r=18,runoff_drop_in_l=0.401899993,runoff_drop_in_r=-0.1219
+main,0.319930673,bank_deg=4,runoff_drop_in_l=0.664499998,runoff_drop_in_r=-0.384499997
+main,0.328194052,bank_deg=6.00000048,runoff_drop_in_l=0.928299963,runoff_drop_in_r=-0.648299992
+main,0.33503291,bank_deg=8,runoff_in_l=10,runoff_in_r=20,runoff_drop_in_l=1.19410002,runoff_drop_in_r=-0.914099991
+main,0.340731829,bank_deg=6.00000048,runoff_in_l=12,runoff_in_r=18,runoff_drop_in_l=0.928299963,runoff_drop_in_r=-0.648299992
+main,0.345860839,bank_deg=4,runoff_drop_in_l=0.664499998,runoff_drop_in_r=-0.384499997
+main,0.358866751,bank_deg=0,runoff_in_r=12,runoff_drop_in_l=0.140000001,runoff_drop_in_r=0.140000001
+main,0.45768407,bank_deg=2,runoff_in_r=18,runoff_drop_in_l=0.401899993,runoff_drop_in_r=-0.1219
+main,0.477060407,bank_deg=4,runoff_drop_in_l=0.664499998,runoff_drop_in_r=-0.384499997
+main,0.496437013,bank_deg=2,runoff_drop_in_l=0.401899993,runoff_drop_in_r=-0.1219
+main,0.521798849,bank_deg=0,runoff_in_l=20,runoff_in_r=20,runoff_drop_in_l=0.140000001,runoff_drop_in_r=0.140000001
+main,0.807359517,bank_deg=2,runoff_in_l=12,runoff_in_r=18,runoff_drop_in_l=0.401899993,runoff_drop_in_r=-0.1219
+main,0.823316634,bank_deg=4,runoff_drop_in_l=0.664499998,runoff_drop_in_r=-0.384499997
+main,0.83927393,bank_deg=2,runoff_drop_in_l=0.401899993,runoff_drop_in_r=-0.1219
+main,0.86235559,bank_deg=0,runoff_in_r=12,runoff_drop_in_l=0.140000001,runoff_drop_in_r=0.140000001
+main,0.965520203,bank_deg=2,runoff_in_r=18,runoff_drop_in_l=0.401899993,runoff_drop_in_r=-0.1219
+main,0.978058398,bank_deg=4,runoff_drop_in_l=0.664499998,runoff_drop_in_r=-0.384499997
+main,0.990596533,bank_deg=2,runoff_drop_in_l=0.401899993,runoff_drop_in_r=-0.1219
+pit,0,half_width_l=3.89999986,half_width_r=3.89999986,line_w=0.5,camber=0.099999994,bank_deg=0,kerb_w=0,kerb_h=0,runoff_in_l=0,runoff_in_r=1.79999995,runoff_out_l=0,runoff_out_r=0,runoff_drop_in_l=0,runoff_drop_in_r=-0.0199999996,runoff_drop_out_l=0,runoff_drop_out_r=0,blend=30

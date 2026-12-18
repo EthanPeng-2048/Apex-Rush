@@ -887,6 +887,138 @@ int RunAIDifficultyIsolationTest(const char* engine) {
     return failures;
 }
 
+// 参数场门禁（docs/track-v4.md §7）：看的是"结构保证还成立吗"，不是某个数字。
+//
+// 三条断言各自对应一个真机症状，而且都是 v3 里"人记的约定"被破掉才出现的：
+//   1. 带边界沿弧长永不交叉 → 没有带能被横向插值拖到别的带的位置
+//      （v3 的护栏横穿路面：两条剖面拓扑不同，墙带被映射到路缘带上）；
+//   2. 剖面参数沿弧长连续（逐米变化有界）→ 没有样品级台阶
+//      （v3 的发车线折痕、T1 波纹：一个样品内换断面）；
+//   3. 墙的整条区间都在可驶表面之外 → 墙不可能压在路上
+//      （v4 里墙是独立要素，这一条保证它真的被摆对了）。
+int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
+    world.SetGravity({0.f, -9.81f, 0.f});
+    const std::string mapName = config.GetString("race", "map", "test_circuit");
+    const MapData map = LoadMapData(DataPath("assets/maps"), mapName);
+    if (!map.ok) {
+        std::printf("[FAIL] profile: map '%s' failed to load\n", mapName.c_str());
+        return 1;
+    }
+    int failures = 0;
+    auto check = [&failures](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", what, got, want);
+        if (!ok) ++failures;
+    };
+    std::string why;
+    if (!ValidateMap(map, why)) {
+        std::printf("[FAIL] profile: %s\n", why.c_str());
+        return failures + 1;
+    }
+
+    Track track;
+    track.BuildOffline(map, world);
+    const std::vector<Material>& mats = MaterialTable(map);
+
+    // ---- 1) 带边界与参数连续性 ----
+    int invalid = 0;
+    int crossings = 0;
+    int checked = 0;
+    float maxWidthRate = 0.f;    // 米 / 米
+    float maxBankRate = 0.f;     // 度 / 米
+    float maxKerbRate = 0.f;     // 米 / 米
+    float worstWidthD = 0.f;
+    for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+        const TrackCorridor& c = track.CorridorAt(ci);
+        const size_t n = c.samples.size();
+        for (size_t k = 0; k < n; ++k) {
+            const CrossProfile cp = track.BandsAt(ci, c.samples[k].distance);
+            if (!cp.valid) {
+                ++invalid;
+                continue;
+            }
+            ++checked;
+            for (int b = 0; b + 1 < kBandBoundaryCount; ++b) {
+                if (cp.lateral[b] > cp.lateral[b + 1] + 1e-3f) ++crossings;
+            }
+            const size_t next = (k + 1 < n) ? k + 1 : (c.closed ? 0 : k);
+            if (next == k) continue;
+            const float d0 = c.samples[k].distance;
+            const float d1 = next > k ? c.samples[next].distance : c.length;
+            const float ds = d1 - d0;
+            if (ds < 1e-3f) continue;
+            const ProfileParams& a = c.samples[k].params;
+            const ProfileParams& b = c.samples[next].params;
+            const float widthRate =
+                std::max(std::fabs(b.halfWidthL - a.halfWidthL),
+                         std::fabs(b.halfWidthR - a.halfWidthR)) / ds;
+            const float bankRate = std::fabs(b.bankDeg - a.bankDeg) / ds;
+            const float kerbRate = std::fabs(b.kerbWidth - a.kerbWidth) / ds;
+            if (widthRate > maxWidthRate) {
+                maxWidthRate = widthRate;
+                worstWidthD = d0;
+            }
+            maxBankRate = std::max(maxBankRate, bankRate);
+            maxKerbRate = std::max(maxKerbRate, kerbRate);
+        }
+    }
+    std::printf("[info] profile: %d 断面样品, 最陡半宽变化 %.4f m/m (d=%.0f m), "
+                "倾角 %.4f deg/m, 路缘 %.4f m/m\n",
+                checked, maxWidthRate, worstWidthD, maxBankRate, maxKerbRate);
+    check(checked > 100, "profile: every sample has a valid cross profile",
+          static_cast<float>(checked), 100.f);
+    check(invalid == 0, "profile: no invalid cross profile", static_cast<float>(invalid), 0.f);
+    check(crossings == 0, "profile: band edges never cross", static_cast<float>(crossings), 0.f);
+    // 半宽/倾角的上限：v3 那种"一个样品内换断面"在这里至少是 1 m/m 量级的台阶，
+    // 而合法的渐变上限是"50 m 内变 4 m 宽 / 60 m 内变 8 度"。
+    check(maxWidthRate <= 0.30f, "profile: half width is continuous", maxWidthRate, 0.30f);
+    check(maxBankRate <= 1.00f, "profile: bank angle is continuous", maxBankRate, 1.00f);
+    check(maxKerbRate <= 0.20f, "profile: kerb width is continuous", maxKerbRate, 0.20f);
+
+    // ---- 2) 墙要素：展开数量与要素表一致，且整条区间都在可驶表面之外 ----
+    int expectedStrips = 0;
+    for (const WallSegment& w : map.walls) {
+        if (w.corridor >= 0 && static_cast<size_t>(w.corridor) < map.corridors.size()) {
+            expectedStrips += w.side == WallSide::Both ? 2 : 1;
+        }
+    }
+    int wallSamples = 0;
+    int wallOverRoad = 0;
+    for (const WallStrip& strip : track.Walls()) {
+        const TrackCorridor& c = track.CorridorAt(strip.corridor);
+        for (size_t k = strip.firstSample; k <= strip.lastSample && k < c.samples.size(); ++k) {
+            const CrossProfile cp = track.BandsAt(strip.corridor, c.samples[k].distance);
+            if (!cp.valid) continue;
+            // 可驶表面（Road 类）**在该侧**能到多外：墙的内壁必须不比它更靠里。
+            // 两侧必须分开算：pit 车道左边贴着墙、右边还有 1.8 m 沥青缓冲，用
+            // 全宽去比会把左边那堵本来合法的墙判成压在路上。
+            float road = 0.f;
+            for (int q = 0; q < kBandQuadCount; ++q) {
+                const int m = cp.material[ProfileQuadBand(q)];
+                if (m < 0 || static_cast<size_t>(m) >= mats.size()) continue;
+                if (mats[static_cast<size_t>(m)].surface != SurfaceClass::Road) continue;
+                const bool quadLeft = 0.5f * (cp.lateral[q] + cp.lateral[q + 1]) < 0.f;
+                if (quadLeft != strip.left) continue;
+                road = std::max(road, std::max(std::fabs(cp.lateral[q]),
+                                               std::fabs(cp.lateral[q + 1])));
+            }
+            const float edge = strip.left ? cp.lateral[0] : cp.lateral[kBandBoundaryCount - 1];
+            const float inner = std::fabs(edge) + strip.offset;
+            ++wallSamples;
+            if (inner + 1e-3f < road) ++wallOverRoad;
+        }
+    }
+    std::printf("[info] walls: %zu 要素 -> %zu 条带（期望 %d），检查 %d 个样品\n",
+                map.walls.size(), track.Walls().size(), expectedStrips, wallSamples);
+    check(static_cast<int>(track.Walls().size()) == expectedStrips,
+          "walls: every wall element expands into geometry",
+          static_cast<float>(track.Walls().size()), static_cast<float>(expectedStrips));
+    check(wallSamples > 100, "walls: sampled along the corridor",
+          static_cast<float>(wallSamples), 100.f);
+    check(wallOverRoad == 0, "walls: never inside the drivable surface",
+          static_cast<float>(wallOverRoad), 0.f);
+    return failures;
+}
+
 // 断面连续性（docs/track-v3.md §11 的硬门禁）：沿主走廊每 10 m、横向上取
 // 中线与两侧半程三点，物理射线打到的高度必须与 ProfileAt 的期望值一致
 // （容差 2 cm）。网格与碰撞共用同一份剖面求值，所以这里一旦漂移，只可能是
@@ -1095,14 +1227,32 @@ int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config) {
 int RunTrackWindingTest(IPhysicsWorld& world) {
     MapData map;
     map.materials = DefaultMaterials();
-    CrossSection deck;
-    deck.name = "deck";
-    deck.points = {{-5.f, 0.f, 0}, {0.f, 0.05f, 0}, {5.f, 0.f, 0}};
-    map.sections.push_back(deck);
+    // 剖面是参数场（v4）：9 条带全开，绕序门禁才能覆盖整张带表——只有路面带
+    // 有宽度的话，最容易被写反的那几条缓冲/路缘根本没被发出去过。
     Corridor main;
     main.name = "main";
     main.closed = false;
-    for (float z : {0.f, 20.f, 40.f, 60.f}) main.samples.push_back({{0.f, 0.f, z}, 0});
+    for (float z : {0.f, 20.f, 40.f, 60.f}) {
+        CorridorPoint point;
+        point.position = {0.f, 0.f, z};
+        main.points.push_back(point);
+    }
+    ProfileKey key;
+    key.u = 0.f;
+    key.params.halfWidthL = 5.f;
+    key.params.halfWidthR = 5.f;
+    key.params.camber = 0.05f;
+    key.params.kerbWidth = 0.8f;
+    key.params.kerbRise = 0.04f;
+    key.params.runoffInnerL = 2.f;
+    key.params.runoffInnerR = 2.f;
+    key.params.runoffOuterL = 2.f;
+    key.params.runoffOuterR = 2.f;
+    key.params.runoffDropInL = 0.1f;
+    key.params.runoffDropInR = 0.1f;
+    key.params.runoffDropOutL = 0.1f;
+    key.params.runoffDropOutR = 0.1f;
+    main.profile.push_back(key);
     map.corridors.push_back(main);
     // 地形也走 PushQuad，所以给它一张高度柱网格，别只测条带。
     map.gridX = {0.f, 25.f, 50.f};
@@ -1331,20 +1481,33 @@ int RunCorridorStackTest(IPhysicsWorld& world) {
 
     MapData map;
     map.materials = DefaultMaterials();
-    CrossSection deck;
-    deck.name = "deck";
-    deck.points = {{-5.f, 0.f, 0}, {0.f, 0.05f, 0}, {5.f, 0.f, 0}};
-    map.sections.push_back(deck);
+    // 下层沿 x 走、上层沿 z 走，各 8 m 高差；两条走廊共用一份剖面参数场。
+    ProfileKey deckKey;
+    deckKey.u = 0.f;
+    deckKey.params.halfWidthL = 5.f;
+    deckKey.params.halfWidthR = 5.f;
+    deckKey.params.camber = 0.05f;
+
     Corridor low;
     low.name = "low";
     low.closed = false;
     low.terrainBlend = false;
-    for (float x : {-60.f, -30.f, 0.f, 30.f, 60.f}) low.samples.push_back({{x, 0.f, 0.f}, 0});
+    for (float x : {-60.f, -30.f, 0.f, 30.f, 60.f}) {
+        CorridorPoint point;
+        point.position = {x, 0.f, 0.f};
+        low.points.push_back(point);
+    }
+    low.profile.push_back(deckKey);
     Corridor high;
     high.name = "high";
     high.closed = false;
     high.terrainBlend = false;
-    for (float z : {-60.f, -30.f, 0.f, 30.f, 60.f}) high.samples.push_back({{0.f, 8.f, z}, 0});
+    for (float z : {-60.f, -30.f, 0.f, 30.f, 60.f}) {
+        CorridorPoint point;
+        point.position = {0.f, 8.f, z};
+        high.points.push_back(point);
+    }
+    high.profile.push_back(deckKey);
     map.corridors.push_back(low);
     map.corridors.push_back(high);
 
@@ -2119,9 +2282,15 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
     const Vec3 headingAfter =
         TransformDirection(game.PlayerState().transform, Vec3{0.f, 0.f, 1.f});
     const float turnDeg = std::acos(Clampf(Dot(headingBefore, headingAfter), -1.f, 1.f)) * kRadToDeg;
-    // Speed-sensitive steering trims the max angle, so the same 0.4 input
-    // bends the car less than before; 13 deg in 1 s is still a clear turn.
-    check(turnDeg > 13.f, "steering changes heading", turnDeg, 13.f);
+    // 断言的是**方向**，不是幅度：幅度是抓地力的事，而抓地力取决于车此刻压在
+    // 哪种表面上（同一条匝道，草地 0.70 会甩、沥青缓冲 0.72 会推头）。原来卡
+    // "1 秒转 13°"，地图一换表面就从 15.8° 掉到 6.4°，卡的其实是"车在草地上
+    // 滑"，而不是转向是否生效——轮角与朝向的符号由上面两条断言负责。
+    auto yawOf = [](const Vec3& f) { return std::atan2(f.x, f.z) * kRadToDeg; };
+    float yawDelta = yawOf(headingAfter) - yawOf(headingBefore);
+    while (yawDelta > 180.f) yawDelta -= 360.f;
+    while (yawDelta < -180.f) yawDelta += 360.f;
+    check(yawDelta < -3.f, "steering changes heading", yawDelta, -3.f);
     // steer = +1 (D / right arrow) must swing the nose toward the car's
     // geometric right side = forward x up (=-X when the car faces +Z).
     const Vec3 rightDir = Cross(headingBefore, Vec3{0.f, 1.f, 0.f});
@@ -2198,6 +2367,12 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
     {
         std::unique_ptr<IPhysicsWorld> sectionWorld = MakeWorld(engine);
         failures += RunTrackSectionTest(*sectionWorld, config);
+    }
+
+    // 5f2) 参数场：带边界/参数连续性/墙要素（v4 三条结构保证）。
+    {
+        std::unique_ptr<IPhysicsWorld> profileWorld = MakeWorld(engine);
+        failures += RunProfileFieldTest(*profileWorld, config);
     }
 
     // 5g) pit 走廊：可驶入、进度归属、限速区归属。

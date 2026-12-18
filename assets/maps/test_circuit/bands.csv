@@ -1,0 +1,10 @@
+# role, material   (顺序即契约；宽度为 0 的带等于不存在)
+runoff_l_outer,gravel
+runoff_l_inner,grass
+kerb_l,kerb
+line_l,line
+asphalt,asphalt
+line_r,line
+kerb_r,kerb
+runoff_r_inner,grass
+runoff_r_outer,gravel

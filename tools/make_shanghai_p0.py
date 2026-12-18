@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Authoring tool for the Shanghai P0 fixture (docs/track-v3.md §13 P0).
+"""Authoring tool for the Shanghai P0 fixture (v3 author source).
+
+注意：本脚本产的是 **v3 作者源**（track.csv + sections.csv）。引擎从 V4-P0 起只读
+v4 参数场，所以产物要先过 `mapconv --upgrade <out> <out_v4>` 才能进 `mapconv`；
+`assets/maps/shanghai_p0/` 里现在是升级后的 v4 源（P3 会把本脚本改成直产参数场）。
 
 Produces a v3 author-source directory: one closed main corridor whose first
 corner is a *tightening spiral* (radius 95 -> 65 -> 45 m over the same 90°), so

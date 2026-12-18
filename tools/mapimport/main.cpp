@@ -402,7 +402,8 @@ int main(int argc, char** argv) {
         "mapimport: %zu rings, using ring #%zu (%zu points) -> %zu knots "
         "(tolerance %.2f m), length %.0f m -> %.0f m, %s\n"
         "mapimport: wrote %s, %s, %s\n"
-        "mapimport: next: mapconv --verify %s && mapconv %s assets/maps/<name>.rushmap\n",
+        "mapimport: 这里是 v3 作者源（折线）——v4 引擎不读它，下一步要走一次升级：\n"
+        "mapimport:   mapconv --upgrade %s <v4_dir> && mapconv <v4_dir> assets/maps/<name>.rushmap\n",
         rings.size(), best, centerline.size(), knots.size(), tolerance, rawLength,
         knotLength, closed ? "closed" : "open", trackPath.c_str(),
         sectionsPath.c_str(), materialsPath.c_str(), outDir.c_str(), outDir.c_str());

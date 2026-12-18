@@ -19,7 +19,7 @@ cmake --build --preset release
 cmake --preset release-static
 cmake --build --preset release-static
 
-# 开发工具（mapconv：CSV → .rushmap；mapimport：GeoJSON/KML → 作者源）
+# 开发工具（mapconv：v4 CSV → .rushmap，含 v3 → v4 作者源升级；mapimport：GeoJSON/KML → 作者源）
 cmake --preset debug-tools
 cmake --build --preset debug-tools
 
@@ -102,7 +102,7 @@ Apex Rush Online/
 ├── CMakeLists.txt / CMakePresets.json
 ├── config.rushconf          # 本机配置（gitignore）
 ├── assets/
-│   ├── maps/                # 作者源 CSV + *.rushmap（mapconv 产物）
+│   ├── maps/                # v4 作者源 CSV（centerline/profile/bands/walls…）+ *.rushmap
 │   └── models/              # 低模车辆等资源
 ├── src/                     # L3 游戏层
 │   ├── main.cpp             # CLI 入口（--bench / --drive-test / 正常菜单）
@@ -149,7 +149,7 @@ Apex Rush Online/
 
 | 文档 | 状态 | 内容 |
 |------|------|------|
-| [docs/track-v4.md](docs/track-v4.md) | 现行（设计定稿） | 赛道与地图模型 v4：参数场 + 单一表面函数 + 一次细分双消费 |
+| [docs/track-v4.md](docs/track-v4.md) | 现行 | 赛道与地图模型 v4：参数场 + 固定带表 + 单一横断面几何（P0 已交付） |
 | [docs/architecture.md](docs/architecture.md) | 现行 | 系统分层、模块、异步运行时、三物理后端 |
 | [docs/input.md](docs/input.md) | 已实施 | 统一输入：input 线程、注册表、纯事件总线（无回调） |
 | [docs/rpc-refactor.md](docs/rpc-refactor.md) | P0+P1 已实施；P2 设计稿 | Rush Physics Core 重构与性能 |

@@ -103,14 +103,19 @@ RPC 重构进度与基准见 [rpc-refactor.md](rpc-refactor.md)。
 
 | 数据 | 格式 | 路径 |
 |------|------|------|
-| 地图 | KVRec v3 → `*.rushmap` | `assets/maps/*.rushmap` |
-| 地图作者源 | CSV 目录（**现行实现 v3**，见 [track-v3.md](track-v3.md) §9.1；目标设计 [track-v4.md](track-v4.md) §4.5，待 V4-P0 起替换） | `assets/maps/<name>/{track,sections,materials,markings,props,zones,environment,terrain}.csv` + `props/*.obj` |
+| 地图 | KVRec `format_version 4` → `*.rushmap`（v3 文件直接拒绝并提示升级） | `assets/maps/*.rushmap` |
+| 地图作者源 | CSV 目录（**现行 v4**，见 [track-v4.md](track-v4.md) §4.5） | `assets/maps/<name>/{centerline,profile,bands,walls,materials,markings,props,zones,environment,terrain}.csv` + `props/*.obj` |
 | 用户配置 | KVRec v2 → `config.rushconf` | EXE 同级（gitignore） |
-| CSV→地图 | `mapconv <csv_dir> <out.rushmap>` / `--verify` | 仅 `debug-tools` 预设 |
+| CSV→地图 | `mapconv <csv_dir> <out.rushmap>` / `--verify` / `--preview` | 仅 `debug-tools` 预设 |
+| v3 作者源升级 | `mapconv --upgrade <v3_dir> <v4_dir>`（一次性转换，运行时不再认识断面折线） | 仅 `debug-tools` 预设 |
 
-赛道几何在 L2 `rush.engine.track`（采样 / 剖面求值 / 网格与静态碰撞构建），L3 只
-`import rush.engine.track` 并调查询面；地图数据模型与作者源导入在 L2 `rush.engine.core`。
-规范：**现行实现**是 [track-v3.md](track-v3.md)；**目标设计**是 [track-v4.md](track-v4.md)（v3 的「具名断面 + 逐折点引用 + 一个样品混合」已判定为三个真机症状的共同根因，不做 v3 运行时兼容，只留一次性 `--upgrade`）。
+赛道几何在 L2 `rush.engine.track`（采样 / 横断面求值 / 网格与静态碰撞构建），L3 只
+`import rush.engine.track` 并调查询面；地图数据模型、带表、参数场与作者源导入在 L2
+`rush.engine.core`。
+规范：**现行实现**是 [track-v4.md](track-v4.md)（V4-P0 已交付：参数场 + 固定带表 + 墙要素表
++ 单一横断面几何；P1 的网格/碰撞成对合并、P2 的地形外延仍按该文分期推进）。
+[track-v3.md](track-v3.md) 是历史：v3 的「具名断面 + 逐折点引用 + 一个样品混合」是三个真机
+症状的共同根因，已整条删除，只保留一次性 `--upgrade` 转换器。
 
 迁移已完成；过程记录在 [history/kvrec-migration.md](history/kvrec-migration.md)。
 

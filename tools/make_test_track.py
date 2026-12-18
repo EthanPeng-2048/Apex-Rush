@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Authoring tool for the test circuit map data (docs/track-v3.md §9.1).
+"""Authoring tool for the test circuit map data (v3 author source).
+
+注意：本脚本产的是 **v3 作者源**（track.csv + sections.csv）。引擎从 V4-P0 起只读
+v4 参数场，所以产物要先过 `mapconv --upgrade <out> <out_v4>` 才能进 `mapconv`；
+`assets/maps/test_circuit/` 里现在是升级后的 v4 源（P3 会把本脚本改成直产参数场）。
 
 track.csv stores authored waypoints; each waypoint references a named
 cross-section from sections.csv. A section only changes at a knot, and the
