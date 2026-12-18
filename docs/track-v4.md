@@ -1,7 +1,8 @@
 # 赛道与地图模型 v4（规范）
 
-状态：**现行**。V4-P0（含 P0.1 补丁轮）与 V4-P1 已交付并全门禁通过；V4-P2 / P3 / P4 按 [§9](#9-分期) 推进。
-关联：[architecture.md](architecture.md) · [track-v3.md](track-v3.md)（历史） · 门禁：[§7](#7-门禁) · 交付记录：[§11](#11-交付记录p0--p1)
+状态：**现行**。V4-P0（含 P0.1 补丁轮）、P1、P2、P3 已交付并全门禁通过；P4 的 Environment 已交付，
+真上海导入只差作者的数据文件；收尾按 [§9](#9-分期) 的条件推后。
+关联：[architecture.md](architecture.md) · [track-v3.md](track-v3.md)（历史） · 验收：[track-v4-testplan.md](track-v4-testplan.md) · 门禁：[§7](#7-门禁) · 交付记录：[§11](#11-交付记录p0--p4)
 
 v3 的**断面表 + 每折点引用 + 一个样品混合**整套机制被删除，不做运行时兼容，只留一次性
 `mapconv --upgrade`（[§5](#5-与-v3-数据的关系)）。
@@ -44,8 +45,8 @@ v3 的**断面表 + 每折点引用 + 一个样品混合**整套机制被删除�
 | 剖面之间的"归一化横向插值" | **横向带表是固定契约**（`bands.csv`，9 条带顺序恒定），参数只移动带边界 | 拓扑不可能错位 → "墙横穿路面"在结构上不存在 | P0 ✅ |
 | 墙/护栏是剖面里的一段 | **沿弧长的独立要素**（`walls.csv`） | 墙不是路面的一部分，不能被拖进路面；"护栏不全"变成一张可数的表 | P0 ✅ |
 | 网格与碰撞**各自**细分（靠"两边规则一致"的人肉约束） | **一次求值双消费**：两边读同一个 `CrossProfile` | 取消"两套几何必须一致"这条最易破的规则 | P0 ✅（合并与误差预算在 P1） |
-| 每个剖面段一个静态体（≈12 个 / 4 m） | 相邻共面四边形沿 u 合并成长条盒 | 5.5 km 的静态体从万级降到千级 | P1 |
-| 地形 = 独立高度柱 + 混合半径启发式 | **地形 = 表面函数在 \|v\|>1 的外延** | "地形压穿路面"在数学上不可能 | P2 |
+| 每个剖面段一个静态体（≈12 个 / 4 m） | 相邻共面四边形沿 u 合并成长条盒 | 5.5 km 的静态体从万级降到千级 | P1 ✅ |
+| 地形 = 独立高度柱 + 混合半径启发式 | **地形 = 表面函数在 \|v\|>1 的外延** | "地形压穿路面"在数学上不可能 | P2 ✅ |
 | 剖面名/拓扑靠约定与人记 | 契约里固定 band 角色与参数单位/范围，越界即 `ValidateMap` 报错 | 规则从"人要记"变成"结构保证" | P0 ✅ |
 
 ## 4. v4 模型（现行契约）
@@ -177,20 +178,52 @@ struct WallSegment {
 - **不跨收尾段**：闭环走廊上跨起终点的墙要写成 `[0, u1]` 与 `[u0, 1]` 两行，`u0 > u1` 是非法数据。
 - 展开：`Track::ExpandWalls` 把要素按走廊弧长摊成逐样品条带（`WallStrip`），网格出 3 个四边形
   （内壁 / 外壁 / 墙顶），碰撞出 1 个竖直盒 —— **两边读同一份条带**。
-- 标线仍是 v3 的 `Markings` 表（起跑格 / DRS 线 / 分区线）；并进要素表是 P2。
+标线也是要素（V4-P2）：
+
+```cpp
+enum class MarkingKind : uint8_t { Solid = 0, Checker = 1 };
+struct MarkingSegment {
+    int corridor; float u0, u1;            // 归一化弧长区间，u1 > u0，不跨收尾段
+    MarkingKind kind;
+    float lateral0, lateral1;              // 横向范围（米，相对中线）
+    int material, material2;               // Checker 的第二色；-1 = 同色
+};
+```
+
+- 与墙共用同一套**按段归属**的展开（`SegmentRangeFor`）：段中点落在区间里就算这一段。
+  要素两端按弧长精确裁剪——1.2 m 的起跑格不会整整占掉一个样品段（4 m）。
+- 高度读 `BandsAt`：倾角/路拱下标线贴在它所在的那块表面上。v3 的 `DrsLine` 是沿
+  `sample.right` 一横 + `kUp*0.02`，8° 倾角里线两端高差 2 m 以上。
+- 横向范围写入时按"该区间内所有剖面边界的并集"钳一次：作者可以写"整条路宽"，但画不出路面。
+  门禁 `markings: stay on the drivable surface` 查的就是这条（带宽沿 u 收窄时最窄那段最容易越界）。
 
 ### 4.4 地形 = 外延
 
-P0 保留 v3 的"剖面薄壳 + 向外过渡"，但三件事都换成了有理由的常量/参数：
+整张地图只有**一个表面函数**（V4-P2）：
 
-| 项 | 现行 | 为什么 |
+```cpp
+struct SurfacePoint {
+    float height;      // 世界高度
+    int material;      // 剖面外 = 该侧最外带的材质（草地/砂石也是材质）
+    int corridor;      // 覆盖该点的走廊（-1 = 只有作者地形）
+    float lateral, blendT;
+    bool onProfile;    // 是否落在某条走廊的剖面范围内
+};
+SurfacePoint Track::SurfacePointAt(const Vec3& worldPos, int corridorId = -1) const;
+```
+
+| 区域 | 高度 | 说明 |
 |---|---|---|
-| 高度基准 | 该样品横断面的**最低点**（`TerrainRef::lowDh`） | 用"该横向偏移处的高度"时，路缘台阶、缓冲带坡度变化都是折点，10 m 网格的直边会从折点上方切进路面（真机：弯道外侧草地浮在路肩上，实测冒头 0.22 m）。最低点横向是常数、沿 u 连续，直边压不出路面 |
-| 薄壳厚度 | `kTerrainShell = 0.20 m` | 网格直边的弦高预算：弦高 ≈ κ·h²/8，实测最坏 κ≈0.004 /m，10 m 格子只要 0.05 m，留 4 倍余量 |
-| 网格步长 | `kTerrainMeshStep = 10 m`（构建器与门禁共用一个常量） | 25 m 格子实测要 0.32 m 薄壳才够，且地形轮廓跟着平台走得太糙 |
-| 平台外沿外 | 先平铺**一格宽**的平肩，再按 `ProfileParams.blend` smoothstep 到远景 | 跨在平台外沿上的格子，靠外那个顶点若已被抬起来，直边就会切进路面；平肩让跨格两端都还在薄壳高度上 |
+| 剖面范围内 | 剖面本身（`SampleCrossProfile`） | 与网格、碰撞同一份 `CrossProfile` |
+| 外沿之外 | **解析外延**：继续该侧最外那条带的坡度（向上钳平） | 不再有 P0 的"一圈平肩 + smoothstep" |
+| 外沿外 `blend` 米之后 | smoothstep 交给作者地形（`terrain.csv`） | 地形降级为**远景雕塑** |
+| 网格用（`TerrainHeightAt`） | 平台内 = 表面 − `kTerrainShell` 0.20 m；平台外 = 表面 − `kTerrainApronDroop` 0.02 m | 前者防止网格与路面抢 z，后者防直边以毫米级顶到路面 |
 
-P2 把这一层换成真正的外延（同一个 `SurfaceAt` 在 |v|>1 的解析式），届时 `terrain.csv` 降级为远景雕塑。
+为什么不是"最近样品"就够了：一个点在弯道外沿外 0.25 m 处，它与**另一条直道**样品的横向偏移
+可能比与自己的还小。所以 `TerrainRef` 带 `forward` 与 `cover`（≈ 相邻样品间距 × 0.75）：
+只有"贴着这条边"的样品才有资格给这个点当基准或天花板。用"横向偏移"当唯一判据时，几百米
+外的直道样品横向偏移也是 0，会把全图最低的平台当成这里的天花板（实测把 5 m 高架旁的地面
+压到 −0.12 m）。
 
 ### 4.5 作者源（v4）
 
@@ -201,7 +234,16 @@ assets/maps/<map>/
   bands.csv                 # role, material（9 条，顺序即契约；可选，缺省用内置表）
   walls.csv                 # corridor, u0, u1, side, offset, height, thickness, material
   materials.csv             # 不变（id 为键，索引按顺序）
-  markings.csv / zones.csv / props.csv / props/<proto>.obj / terrain.csv / environment.csv   # 不变
+  markings.csv              # corridor, u0, u1, kind, lateral0, lateral1, material[, material2]
+  zones.csv / props.csv / props/<proto>.obj / terrain.csv / environment.csv                # 不变
+```
+
+`markings.csv` 是要素表（与 `walls.csv` 同一套区间语义，V4-P2）：`kind` 只有 `solid`
+（单色横带）与 `checker`（起跑格，横向按约 0.55 m 一格交替 `material` / `material2`）；
+`u1 > u0`、不跨收尾段；`lateral0/1` 是米（相对中线），会被钳到该区间的剖面范围内。
+
+```csv
+main,0.0000,0.0003,checker,-7.5,7.5,marking,marking_dark
 ```
 
 `profile.csv` 的每行是**关键帧**：只写要改的参数，其余继承上一行；未指定走廊写 `main`。
@@ -220,29 +262,32 @@ main,0.3199,bank_deg=4
 
 ## 5. 与 v3 数据的关系
 
-- **运行时不读 v3**。`LoadMapFromFile` 只接受 `format_version == 4`；读到 v3 直接报错并在
-  stderr 指出 `mapconv --upgrade`。**不留双读路径。**
+- **运行时不读 v3**。`LoadMapFromFile` 只接受 `format_version == 5`（v4 模型的 blob 版本；
+  P2 改标线布局时从 4 升上来）；读到别的版本直接报错并在 stderr 指出怎么办。
+  **不留双读路径。**
 - `mapconv` 只接受 v4 作者源；目录里只有 `track.csv`/`sections.csv` 时明确报错。
 - 一次性升级：`mapconv --upgrade <v3_dir> <v4_dir>`。规则：
   - 每条具名断面折线**投影**成一组 `ProfileParams`（沥青段定半宽、两条边线定拱度与倾角、
     路缘段定 `kerb_w/kerb_h`、往外走的路缘外段定缓冲层宽与落差、第一段 `wall` 定墙的厚度）；
   - 折点弧长比例由 `KnotFractions` 给出（**工具与运行时用同一个函数**，否则关键帧会落在错的位置）；
   - 连续相同的断面合成一个关键帧；连续相同的断面区间合成一行 `walls.csv`；
-  - `materials/markings/zones/props/terrain/environment` 原样复制。
+  - v3 的 `start_finish/drs_line/sector_line` 翻成要素行（`u1 = u0 + 长度/圈长`），其余
+    `materials/zones/props/terrain/environment` 原样复制。
 - **拟合残差是工具的门禁**：主赛道 ≤ 0.05 m、支路 ≤ 0.25 m，超限即失败并打印 top3 与最差横向位置。
   实测：test_circuit 主赛道 0.0009 m、shanghai_p0 主赛道 0.0001 m、pit 支路 0.217 m
   （pit 折线里那条 0.4 m 宽的"线"其实是 0.22 m 的斜坡肩，参数场不表达它；护栏基座按墙要素处理，
-  这块形状变化不影响可驶表面 —— 见 [§11](#11-交付记录p0--p1) 的欠账）。
+  这块形状变化不影响可驶表面 —— 见 [§11](#11-交付记录p0--p1--p2--p3--p4) 的欠账）。
 
 ## 6. 工具链
 
 | 工具 | 现状 |
 |---|---|
-| `mapconv` | v4 作者源 → `.rushmap`（`format_version 4`）；往返逐字段比对（带表/关键帧/墙全比） |
+| `mapconv` | v4 作者源 → `.rushmap`（`format_version 5`）；往返逐字段比对（带表/关键帧/墙/标线全比） |
 | `mapconv --verify` | `ValidateMap` + prop 内外翻 + **墙不压可驶表面**（逐要素 9 个采样点） |
 | `mapconv --upgrade` | v3 作者源 → v4 作者源 + 拟合残差报告（主赛道 0.05 m / 支路 0.25 m） |
-| `mapconv --preview` | 确定性 SVG：中线、平台外沿、**墙线**、标线、props、走廊重叠标红 |
-| `mapimport` | 仍产 v3 作者源，提示里给的是 `--upgrade` 两步走（直产参数场是 P3） |
+| `mapconv --preview` | 确定性 SVG：中线、平台外沿、**墙线**、标线、props、走廊重叠标红；**细分误差着色**（V4-P3，读引擎的 `Cells()`，按"这段切几片"从绿到红，并打印"最多 N 片/格"） |
+| `mapimport` | GeoJSON/KML 中心线 → **v4 作者源**（`--profile default|narrow` 选参数预设，V4-P3）；不再产 v3、不再要求 `--upgrade` |
+| `make_*.py` | 直接产 v4 作者源（V4-P3）；生成的剖面参数就是作者意图，不再经拟合器 |
 | `--dump-scene` | 不变（视觉回归的离线入口） |
 
 ## 7. 门禁
@@ -269,8 +314,16 @@ main,0.3199,bank_deg=4
 | `steering changes heading` / `steer +1 turns right` | `steer=+1` 头 **0.15 s** 的偏航符号（原来读 1 s：那时车已 76 km/h 冲进砾石带，读到的是碰撞怎么解出来的） | −1.73° / +0.03 |
 | `terrain: the mesh never rises above the road` | 复刻 10 m 地形网格，逐三角形采样比对路面（顶点压在剖面下不代表三角形也压得住） | 0（曾 14 点 / 0.22 m） |
 | `mapconv --verify: 网格必须闭合` | prop 原型每条无向边两个方向用量相等（缺面/绕序反了都会破） | house 曾缺两块山墙 → 10 条开放边 |
+| `markings: every marking element expands into strips` | 标线要素确实展开成条带 | 25 个采样点 / 图 |
+| `markings: stay on the drivable surface` | 每条标线的每个采样点都落在剖面范围内（带宽沿 u 收窄时最窄那段最容易越界） | 0 |
+| `terrain: apron meets the platform edge (no step)` | 外沿外 1 m 的地面只允许"最外带自身坡度 × 1 m + `kTerrainApronDroop` + 6.5 cm 余量" | 0 / 424·266 个外沿采样 |
+| `surface: outside the platform resolves to terrain` | 平台外必须由表面函数给答案（不再返回 −1） | 2797 / 1784 个探针 |
+| `surface: one function for road, apron and terrain` | `SurfacePointAt` 与 `ProfileAt`/`TerrainHeightAt` 一致 | 0.0000 m |
+| `environment: renderer receives the map's sky` | `BuildMeshes` 把地图那份 `Environment` 交给渲染端（夹具用非缺省天光） | PASS |
+| `environment: missing environment.csv falls back to DefaultEnvironment` | 兜底是同一个 `DefaultEnvironment()`，不是后端另写一份 | PASS |
 
-P1 之后仍缺的门禁（随分期落地）：`terrain: 恒不高于路面` 的解析版（P2）。
+P4 之后仍缺的门禁：天光只有"数据到了渲染端"是可断言的，**颜色与雾的观感只能上屏看**
+（见 [track-v4-testplan.md](track-v4-testplan.md) §2.4）。
 
 ## 8. 明确不做
 
@@ -289,10 +342,15 @@ P1 之后仍缺的门禁（随分期落地）：`terrain: 恒不高于路面` �
 |---|---|---|---|
 | **V4-P0** | 契约 + `MapData` v4 + 作者源 + `--upgrade` + `mapconv` 往返 + 横断面双消费 | 两张旧图升级后 `--verify` 绿；往返逐字段相等 | ✅ 已交付 |
 | **V4-P1** | `Tessellate`（沿 v 细分 + 碰撞块沿 u 合并）+ 门禁（误差上界 / 静态体预算） | 细分误差 ≤ 2.5 mm（`kChordError` 的一半）、静态体比 P0 排布至少省 15% | ✅ 已交付 |
-| **V4-P2** | 标线要素表 + 地形外延 + 采样与投影查询面收敛到 `SurfaceAt` | pit 入口无横穿、T1 无波纹（真机目检）+ 地形穿透门禁绿 | 待做 |
-| **V4-P3** | 工具链：`--preview` 误差着色、`mapimport`/`make_*.py` 直产参数场 | 预览能指出细分不足的位置；生成脚本不再产 v3 | 待做 |
-| **V4-P4** | 真上海导入（5.451 km / 16 弯）+ Environment | 真图可开、光照与天空来自同一份 `Environment` | 待做 |
-| **收尾** | 删 v3 作者源痕迹、`--upgrade`、`sections.csv` 相关文档 | 仓库里搜不到 v3 断面引用 | 待做 |
+| **V4-P2** | 标线要素表 + 地形外延 + 查询面收敛到 `SurfacePointAt` | pit 入口无横穿、T1 无波纹（真机目检）+ 地形穿透门禁绿 | ✅ 已交付 |
+| **V4-P3** | 工具链：`--preview` 误差着色、`mapimport`/`make_*.py` 直产参数场 | 预览能指出细分不足的位置；生成脚本不再产 v3 | ✅ 已交付 |
+| **V4-P4** | 真上海导入（5.451 km / 16 弯）+ Environment | 真图可开、光照与天空来自同一份 `Environment` | Environment ✅；**真图数据待作者提供**（通路已跑通） |
+| **收尾** | 删 v3 作者源痕迹、`--upgrade`、`sections.csv` 相关文档 | 仓库里搜不到 v3 断面引用 | 条件未到（见下） |
+
+**收尾为什么还没做**：`--upgrade` 目前是**唯一**能吃掉 v3 作者源的入口，而真上海最可能就是以
+v3 源或 GPS 轨迹的形式进来（前者走 `--upgrade`，后两者走 `mapimport`）。先删它，等于在拿到真图
+之前把一条退路关掉；而 `docs/track-v3.md` 作为历史文档也不该跟着一起抹掉。所以收尾排在
+"真上海可开"之后，一条命令就能做（删 `tools/mapconv/upgrade.cpp` 与 §5 的升级段）。
 
 ## 10. 为什么这次不会再重演
 
@@ -306,17 +364,19 @@ v4 把它们变成**结构的性质**：
 | 两套几何必须一致 | 只有一套横断面，网格与碰撞都读 `BandsAt` | `section: collision matches ProfileAt` |
 | 剖面拓扑必须一致（否则墙横穿路面） | 带表固定，参数只移动边界；墙是独立要素 | `band edges never cross` + `walls: never inside…` |
 | 过渡必须跨一个样品 | 参数是弧长的连续函数（`profile.csv` 关键帧） | `half width / bank / kerb is continuous` |
-| 地形不能压穿路面 | 高度基准是剖面薄壳（P2 起是同一个表面函数） | `terrain: never pokes through` |
+| 地形不能压穿路面 | 地形就是表面函数在 \|v\|>1 的外延（同一个 `SurfacePointAt`） | `terrain: never pokes through` + `surface: one function…` |
+| 标线画在路面上 | 标线是要素，高度读 `BandsAt` | `markings: stay on the drivable surface` |
+| 天光只有一份 | `Environment` 由地图给、`DefaultEnvironment()` 兜底，渲染端没有第二个真源 | `environment: renderer receives the map's sky` |
 | 静态体数量要控制 | 由 `kChordError` 与曲率/倾角渐变决定，且有预算门禁 | P1 ✅ |
 
-## 11. 交付记录（P0 / P1）
+## 11. 交付记录（P0 / P1 / P2 / P3 / P4）
 
 **改了什么**
 
 - `rush-engine`：`core.cppm` 删 `ProfilePoint/CrossSection/CorridorSample.section`，换成
   `BandKind/BandDef/ProfileParams/CrossProfile/ProfileKey/CorridorPoint/WallSegment`；
   新增 `src/core/profile.cpp`（`DefaultBands/EvaluateProfile/SampleCrossProfile/ParamsAtFraction`）；
-  `map_io` 升到 `format_version 4`（v3 文件直接拒绝）、`map_csv` 改读 v4 作者源、
+  `map_io` 升到 `format_version 4`（v3 文件直接拒绝；P2 改标线布局后是 5）、`map_csv` 改读 v4 作者源、
   `map_validate` 加带表/参数/墙的校验；`track.cppm`/`track_model.cpp` 换成分参数场采样 +
   `BandsAt` + `ExpandWalls`；`geometry.cpp`/`collision.cpp` 改为读 `BandsAt` 与 `WallStrip`。
 - `tools/mapconv`：新增 `--upgrade`（v3 → v4，含拟合器与残差门禁）、`--verify` 加墙门禁、
@@ -356,13 +416,14 @@ v3 就有的（缓冲带外沿 → 墙带宽度），现在连续了才看得出
 **已知欠账（按分期消化，不是遗忘）**
 
 1. ~~碰撞块未合并~~：P1 已做（见下）。
-2. **地形仍是薄壳 + blend**，不是解析外延；`terrain.csv` 仍是高度柱（P2）。
-3. **标线仍是 v3 的 `Markings` 表**，没有并进要素表（P2）。
+2. ~~地形仍是薄壳 + blend~~：P2 已改成表面函数的解析外延；`terrain.csv` 现在只是远景雕塑。
+3. ~~标线仍是 v3 的 `Markings` 表~~：P2 已并进要素表。
 4. **pit 支路折线的斜肩表达不了**：拟合残差 0.217 m，不压在可驶表面上，但那条 0.22 m 的
    斜坡肩在 v4 里变成"墙直接立在路缘外沿"。要还原就得在 `profile.csv` 里手工重画 pit 的剖面。
 5. **`make_shanghai_p0.py` / `make_test_track.py` / `mapimport` 仍产 v3 作者源**：
    现在必须多走一步 `--upgrade`（P3 改成直产参数场）。
-6. **P5 Environment**（天空只是清屏色、无雾/方向光）与 L3 的 pit 限速规则仍未接。
+6. ~~P5 Environment（天空只是清屏色、无雾/方向光）~~：P4 已接（见下面的 P4 交付记录）；
+   L3 的 pit 限速规则仍未接。
 
 ### V4-P1（细分与静态体）
 
@@ -417,3 +478,71 @@ v3 就有的（缓冲带外沿 → 墙带宽度），现在连续了才看得出
    的"不可见"碰撞面（宁可多盖，不能留缝——缝里轮子会掉到 2.5 m 下的安全平面）。
 4. **墙也不吃这个预算**：墙的碰撞面就是车会撞到的面，撑宽等于让护栏往路面里长，所以墙的
    外鼓/漂移预算只是 `kChordError`，弯道上墙块更短（测试赛道 1036 块里大半是墙）。
+
+### V4-P2（标线要素表 + 地形外延 + 唯一表面函数）
+
+**改了什么**
+
+- 标线从"主走廊上的比例点 + 宽/长两个魔法参数"换成**要素表**：`MarkingSegment{corridor,
+  u0, u1, kind, lateral0, lateral1, material, material2}`；与墙共用 `SegmentRangeFor` 的
+  按段归属，两端按弧长精确裁剪；几何高度读 `BandsAt`（倾角下不再悬空）。
+- 地形从"薄壳 + 一圈平肩 + smoothstep"换成**表面函数的解析外延**：`Track::SurfacePointAt`
+  成为整张地图唯一的表面函数（剖面内 → 外延 → 作者地形），`TerrainHeightAt` 是它的网格版，
+  `SurfaceAt`（查不到就返回 −1）被删除。`TerrainRef` 增加 `forward/cover/edgeLat/edgeDh/slope`。
+- `markings.csv` 换成要素格式；`.rushmap` 升到 `format_version 5`；`DefaultMaterials` 增加
+  `marking` / `marking_dark`；`--upgrade` 把 v3 标线翻成要素行。
+- 新增 5 条门禁：标线展开 / 标线不越界 / 外沿无台阶 / 平台外有答案 / 三种情况同一个函数。
+
+**门禁实测**（两张图 × 三后端 0 failures：rpc 3.5 s / qu3e 12.5 s / nudge 82 s）
+
+| 项 | test_circuit | shanghai_p0 |
+|---|---|---|
+| 标线采样点 / 越界点 | 25 / 0 | 25 / 0 |
+| 外沿采样 / 有台阶 | 424 / 0 | 266 / 0 |
+| 地面在路面下至少 | 0.200 m | 0.200 m |
+| 网格顶出路面 | 0 | 0（改之前 43 点 / 2 mm） |
+| 表面函数探针 / 最大不一致 | 4456 / 0.0000 m | 2792 / 0.0000 m |
+
+**顺带揪出的真问题**（都是"只比横向偏移"引起的）：
+
+1. **"最近样品"不是对的基准**：弯道外沿外 0.25 m 的点，它与另一条直道样品的横向偏移可能更小。
+   → `TerrainRef.cover`（≈ 相邻样品间距 × 0.75）+ `forward`。
+2. **天花板取错了对象**：站在平台外侧时，路自己的最低点（再减 20 cm 薄壳）不是天花板——
+   那正是 P0 那圈 20 cm 台阶。→ 天花板只在"这个点确实在某块平台下面"时生效。
+3. **过渡要等跨过一格**：网格的直边跨在外沿上时，若顶点已经在往远景爬，三角形会以毫米级
+   顶到路面（实测 3 点 / 2 mm）。→ 过渡从外沿外一格开始 + `kTerrainApronDroop` 2 cm。
+
+**已知欠账（P2 之后）**
+
+1. **pit 斜肩 0.217 m**：v3 折线里那条 0.4 m 宽的"线"其实是 0.22 m 的斜坡肩，参数场的
+   `line_w` 表达不了。不压在可驶表面上；要还原得手工重画 pit 的 `profile.csv`。
+2. **起跑格整体前移 0.6 m**：要素是区间（`u1 > u0`，不跨收尾段），不能再"以 u=0 为中心"。
+3. **外沿的 ±0.2 m 采样不确定度**：外沿按插值剖面算、地形按离散样品算，弯道上两者差
+   ±0.2 m，因此外沿门禁的探针放在外沿外 1 m（而不是贴着外沿）。
+
+### V4-P3（工具链）
+
+- `--preview` 增加**细分误差着色**：读引擎自己那份 `Cells()`（新增 `Track::BuildTessellation`：
+  只重采样 + 细分，不造物理世界），按"该样品段需要切几片"从绿到红画在中心线上，并打印
+  "最多 N 片/格、M 个样品段 >3 片"。实测 test_circuit 最多 6 片、shanghai_p0 最多 24 片，
+  与 `tessellate` 门禁里的数字一致。
+- `make_test_track.py` / `make_shanghai_p0.py` 直产 v4 作者源（关键帧 u 用引擎同一套
+  `KnotFractions`）；`mapimport` 直产 v4（`--profile default|narrow`），提示里不再要求
+  `--upgrade`；`make_import_fixture.py` 改读 `centerline.csv`。
+- 几何等价实测（同弧长 4001 点 × 11 个带边界 vs `--upgrade` 的基线）：测试赛道横向 ≤ 1.05 mm /
+  高差 ≤ 0.04 mm，上海横向 ≤ 1.54 mm / 高差 ≤ 3.5 mm（camber 0.0967 → 0.10 的差别）。
+- 全链路实测：GeoJSON（2291 m 环形、123 点）→ `mapimport`（59 折点）→ `mapconv` →
+  `--verify` OK。
+
+### V4-P4（天光；真图数据待作者）
+
+- `IRenderer::SetEnvironment`；`NullBackend` 记下来给门禁读；`RaylibBackend` 真正上身：
+  `BeginFrame` 画 `sky_top → sky_bottom` 渐变（原来是一句写死的 `ClearBackground`）、
+  方向光/强度/环环境色从 `Environment` 推给 lit 着色器、两个着色器都加距离雾
+  （顶点色路径用新增的 `kColorShader`，**只加雾不打光**：路面颜色是烘在顶点里的，给竖直的
+  墙打方向光会黑掉一半）。着色器编译失败时明确打一行 stderr。
+- `core` 新增 `DefaultEnvironment()`（= P4 之前写死在渲染后端的那套"午后晴"）；
+  `Track::BuildMeshes` 把地图那份交给渲染端；两条门禁断言"数据确实到了渲染端"。
+- **真上海**：导入通路已跑通并有实测，但**赛道数据不在仓库里**，不虚构一份"看起来像上海"的
+  几何。需要作者提供 GeoJSON / KML / GPS 轨迹（或 v3 作者源），见
+  [track-v4-testplan.md](track-v4-testplan.md) §5。
