@@ -952,10 +952,21 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
         std::printf("[%s] %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", what, got, want);
         if (!ok) ++failures;
     };
-    std::printf("[info] section samples: %d, worst error at d=%.0f m\n", samples, worstDistance);
+    // 进度精度：沿中线每 1 m 取点回投，误差必须远小于采样间距。只按"最近样品"
+    // 返回进度会量化到 4 m（80 m/s 下就是 50 ms 的圈速误差），这条盯着它别再退回去。
+    float maxProjErr = 0.f;
+    for (float d = 1.f; d < track.TotalLength(); d += 1.f) {
+        const float back = track.ProjectDistance(0, track.PositionAt(d), d);
+        float err = std::fabs(back - d);
+        if (err > 0.5f * track.TotalLength()) err = track.TotalLength() - err;
+        maxProjErr = std::max(maxProjErr, err);
+    }
+    std::printf("[info] section samples: %d, worst error at d=%.0f m, projection error %.3f m\n",
+                samples, worstDistance, maxProjErr);
     check(samples > 100, "section: sampled the centerline", static_cast<float>(samples), 100.f);
     check(misses == 0, "section: every sample hits a surface", static_cast<float>(misses), 0.f);
     check(maxError <= 0.03f, "section: collision matches ProfileAt", maxError, 0.03f);
+    check(maxProjErr <= 0.25f, "section: progress projection is sub-metre", maxProjErr, 0.25f);
     check(classMismatches == 0, "section: physics surface class",
           static_cast<float>(classMismatches), 0.f);
     return failures;

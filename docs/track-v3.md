@@ -267,7 +267,7 @@ class MeshChunker {          // rush.engine.track
   - 为什么不做"按走廊分段进度"：那需要在作者源里维护 pit 进出口与主赛道弧长的对应关系，并把圈速、名次、复活点全部改成两段式；而 pit 与主赛道并排时，主走廊投影本来就正确。多一个真源，多一类对不上的 bug。
   - 车在哪条走廊由 `Track::CorridorIdAt(pos)` 给出（多层时按"与该层剖面表面的高度差最小"分层，并排共面时退化为比横向偏移）。L3 判限速用 `CorridorIdAt` + `InZone(PitSpeed, d, corridorId)`。
   - `hint` 必须一帧一帧传下去（上一帧的进度）：不给 hint 是全量扫描，给了 hint 只在 ±20 m 窗口里找。
-- **已知限制**：`ProjectDistance` 返回的是**最近样品**的弧长，不是投影点的插值弧长，所以进度量化到采样间距（4 m）。对限速区/DRS 边界/圈数判定够用，对逐米级遥测不够——P3 不做，记在 §13 的欠账里。
+- **进度精度**：`ProjectDistance` 先找最近样品，再投影到相邻线段上取插值弧长（闭环的收尾段按走廊总长插值）。只返回最近样品的距离会把进度量化到采样间距（4 m）——80 m/s 下就是 50 ms 的圈速误差。门禁 `section: progress projection is sub-metre` 实测 ≤ 0.25 m。
 
 ## 7. 表面语义扩展点（不做模拟，只留接口）
 
@@ -354,6 +354,7 @@ assets/maps/<map>/
 | `mapconv --verify` | 作者源结构校验（已实现，`ValidateMap`） |
 | `mapimport` 往返（已实现） | 把上海夹具的主中线导成 GeoJSON 再导入：124 点 → 63 折点、长度 2314→2312 m、闭合识别正确；产物 `mapconv --verify` 绿、烘焙后 `--drive-test --map import_demo` 0 failures（含断面连续性门禁） |
 | `mapconv --preview`（已实现） | 确定性 SVG（无时间戳/无随机数，连跑两次字节相同）：中线 + 剖面左右外沿（按剖面的真实左右区间，不是对称带宽）+ 标线 + props；重叠检查 = 「某条走廊的中线落进另一条走廊的剖面带且高度对得上」。上海夹具 0 / test_circuit 0；退出码非 0 表示有重叠 |
+| `--drive-test: 进度精度`（已实现） | 沿主中线每 1 m 取点回投，`ProjectDistance` 的误差 ≤ 0.25 m（实测 0.1 m 量级）；量化回 4 m 采样间距会立刻失败 |
 | `--drive-test: 断面连续性`（已实现） | 沿主走廊每 10 m、横向取中线与两侧 0.3×半宽，物理射线高度与 `ProfileAt` 期望差 ≤ 3 cm；实测平坦赛道 0.7 mm、8° 倾斜螺旋段 2.0 cm（差值来自"斜盒是平面矩形"这一近似，不是两套几何） |
 | `--drive-test: 材质语义`（已实现） | 同一批采样点的物理表面类必须与材质表的 `surface` 一致（砂石/缓冲分界） |
 | `--drive-test: pit 走廊`（已实现） | 上海夹具：pit 中线 40 个采样点归 pit 走廊、主中线归主走廊；pit 碰撞面与 `ProfileAt` 差 ≤ 3 cm 且表面类为 road；pit 内主赛道进度单调（实测每 20 m 步进 20.0 m，无跳变）；`PitSpeed` 区只在 pit 走廊上；在 pit 里踩油门 7 s 实跑 108 m、偏离中线 ≤ 2.0 m、从不离开走廊 |
@@ -402,6 +403,6 @@ pit / 多层门禁在只有一条走廊的地图（`test_circuit`）上打 `[SKI
 | P4b（已完成） | `mapimport`：GeoJSON/KML 折线 → 作者源（DP + 长段切分 + 等距圆柱投影） | 往返导出自上海夹具中线：长度差 2 m、导入图 `--drive-test` 0 failures。**真·公开数据没验过**：本机到 Overpass 的 TLS 被拦，夹具是自造 GeoJSON |
 | P5 | Environment（天空/雾/光照统一真源） | 车身光照与本机天空一致 |
 
-欠账（不藏）：`ProjectDistance` 返回最近样品的弧长，进度量化到 4 m 采样间距 —— P3 未做精确投影，限速区与 DRS 边界够用，逐米级遥测不够；`mapconv --upgrade`（v2 作者源 → v3）仍未做。
+欠账（不藏）：`mapconv --upgrade`（v2 作者源 → v3）仍未做；P5 Environment 未做。
 
 每期结束都跑全量门禁（drive-test / net / ui / mapconv 往返 / dump-scene）。为省时间，兼容扫描（`qu3e` / `nudge`）只在默认地图上跑，RPC 每期跑两张图。
