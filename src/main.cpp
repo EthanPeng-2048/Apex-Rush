@@ -967,24 +967,116 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     // 进度精度：沿中线每 1 m 取点回投，误差必须远小于采样间距。只按"最近样品"
     // 返回进度会量化到 4 m（80 m/s 下就是 50 ms 的圈速误差），这条盯着它别再退回去。
     float maxProjErr = 0.f;
+    float worstProjD = 0.f;
+    float worstProjBack = 0.f;
     for (float d = 1.f; d < track.TotalLength(); d += 1.f) {
         const float back = track.ProjectDistance(0, track.PositionAt(d), d);
         float err = std::fabs(back - d);
         if (err > 0.5f * track.TotalLength()) err = track.TotalLength() - err;
-        maxProjErr = std::max(maxProjErr, err);
+        if (err > maxProjErr) { maxProjErr = err; worstProjD = d; worstProjBack = back; }
     }
+    // 折线平滑度：弯道上相邻样品的转角必须够小。固定 4 m 间距在 R=45 m 上每 4 m
+    // 拐 5°，真机上两侧路肩就是可见锯齿；间距现在按弦高 ≤1 cm 自适应。
+    float maxTurnDeg = 0.f;
+    int maxSamples = 0;
+    for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+        const TrackCorridor& c = track.CorridorAt(ci);
+        maxSamples = std::max(maxSamples, static_cast<int>(c.samples.size()));
+        for (size_t k = 0; k + 1 < c.samples.size(); ++k) {
+            const float dot = Clampf(Dot(c.samples[k].forward, c.samples[k + 1].forward), -1.f, 1.f);
+            maxTurnDeg = std::max(maxTurnDeg, std::acos(dot) * 180.f / 3.14159265f);
+        }
+    }
+    std::printf("[info] samples %d, worst projection error %.3f m at d=%.0f m, "
+                "worst turn %.2f deg\n",
+                maxSamples, maxProjErr, worstProjD, maxTurnDeg);
     std::printf("[info] section samples: %d, worst error at d=%.0f m, projection error %.3f m\n",
                 samples, worstDistance, maxProjErr);
     check(samples > 100, "section: sampled the centerline", static_cast<float>(samples), 100.f);
     check(misses == 0, "section: every sample hits a surface", static_cast<float>(misses), 0.f);
     check(maxError <= 0.03f, "section: collision matches ProfileAt", maxError, 0.03f);
     check(maxProjErr <= 0.25f, "section: progress projection is sub-metre", maxProjErr, 0.25f);
+    check(maxTurnDeg <= 4.f, "section: polyline is smooth enough (no kerb sawtooth)", maxTurnDeg,
+          4.f);
     check(classMismatches == 0, "section: physics surface class",
           static_cast<float>(classMismatches), 0.f);
     return failures;
 }
 
 
+
+
+// 地形必须待在路面**底下**。
+//
+// 这条门禁是一次真机上才看得见的返工换来的：地形混合原来拿中线高度当基准
+// （corridorY - 0.12）往外过渡，而剖面在沥青缓冲（-0.20）、护栏基座（-0.26）处
+// 沉到中线以下——于是地形压在路面上，从外面看是一圈咬进路肩的绿色三角齿，
+// headless 里网格、物理、门禁全部正常。
+int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config) {
+    const std::string mapName = config.GetString("race", "map", "test_circuit");
+    const MapData map = LoadMapData(DataPath("assets/maps"), mapName);
+    if (!map.ok) {
+        std::printf("[FAIL] terrain: map '%s' failed to load\n", mapName.c_str());
+        return 1;
+    }
+    if (map.gridX.size() < 2 || map.gridZ.size() < 2) {
+        std::printf("[SKIP] terrain: map '%s' has no height posts\n", mapName.c_str());
+        return 0;
+    }
+
+    Track track;
+    track.BuildOffline(map, world);
+
+    int failures = 0;
+    auto check = [&](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] %s (got %.3f, target %.3f)\n", ok ? "PASS" : "FAIL", what, got, want);
+        if (!ok) ++failures;
+    };
+
+    const Vec3 up{0.f, 1.f, 0.f};
+    int samples = 0;
+    int brokeThrough = 0;
+    int cliff = 0;
+    float worstMargin = 1e9f;   // road - terrain，负数就是地形冒出来了
+    float worstCliff = 0.f;
+    for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+        const TrackCorridor& c = track.CorridorAt(ci);
+        for (size_t i = 0; i < c.samples.size(); i += 4) {
+            const TrackSample& s = c.samples[i];
+            const float reach = track.ProfileReach(ci, s.distance);
+            if (reach < 5.f) continue;
+            const Vec3 right = Normalize(Cross(up, track.ForwardAt(ci, s.distance)));
+            const Vec3 center = track.PositionAt(ci, s.distance);
+            for (float lat = -reach; lat <= reach; lat += 2.f) {
+                const ProfileHit hit = track.ProfileAt(ci, s.distance, lat);
+                if (!hit.inside) continue;
+                ++samples;
+                const Vec3 p = center + right * hit.lateral;
+                const float terrainY = track.TerrainHeightAt(p.x, p.z);
+                const float margin = hit.height - terrainY;
+                if (margin < worstMargin) worstMargin = margin;
+                if (terrainY > hit.height - 0.01f) ++brokeThrough;
+            }
+            // 走廊外沿正外侧：地形应该紧贴外沿下方一点，不能是悬崖。
+            const float outside = reach + 1.f;
+            const ProfileHit edge = track.ProfileAt(ci, s.distance,
+                                                    outside);   // +侧
+            if (edge.inside) {
+                const Vec3 p = center + right * outside;
+                const float drop = edge.height - track.TerrainHeightAt(p.x, p.z);
+                worstCliff = std::max(worstCliff, drop);
+                if (drop > 0.6f) ++cliff;
+            }
+        }
+    }
+
+    check(samples > 500, "terrain: sampled under the road", static_cast<float>(samples), 500.f);
+    check(brokeThrough == 0, "terrain: never pokes through the road surface",
+          static_cast<float>(brokeThrough), 0.f);
+    check(worstMargin > 0.02f, "terrain: keeps a gap under the road", worstMargin, 0.02f);
+    check(cliff == 0, "terrain: no cliff at the corridor edge", static_cast<float>(cliff), 0.f);
+    return failures;
+}
 
 // 三角形绕序：水平面必须"从上方看是正面"。
 //
@@ -2110,6 +2202,12 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
     {
         std::unique_ptr<IPhysicsWorld> stackWorld = MakeWorld(engine);
         failures += RunCorridorStackTest(*stackWorld);
+    }
+
+    // 5j) 地形不得穿透路面（真机上表现为路肩上一圈绿色三角齿）。
+    {
+        std::unique_ptr<IPhysicsWorld> terrainWorld = MakeWorld(engine);
+        failures += RunTerrainCoverTest(*terrainWorld, config);
     }
 
     // 5i) 三角形绕序：水平面必须朝上（真机背面剔除的唯一 headless 代理）。
