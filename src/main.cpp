@@ -1045,6 +1045,163 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
           static_cast<float>(wallSamples), 100.f);
     check(wallOverRoad == 0, "walls: never inside the drivable surface",
           static_cast<float>(wallOverRoad), 0.f);
+
+    // ---- 3) 细分：误差上界（V4-P1，docs/track-v4.md §4.2）----
+    //
+    // 量的是**碰撞块真正会摆出来的那张平面**（四个角的中点面）到真实曲面的距离。
+    // 用 a/b/c 三点定面或者用整条带的法线都不行：前者把剩下那个角的扭转全算给
+    // 自己，后者把横向倾斜算成"不共面"——两种量法都会白报出 1~3 cm 的假偏离。
+    //
+    // 真曲面用**解析剖面**（ParamsAtFraction + EvaluateProfile，完全不走采样）
+    // 在格内取 9 个点。a) 扭转预算盯"有人把切分改回去"，b) 解析面盯"真曲面在
+    // 1 cm 以内"，缺一条都不够：格子切得再细也不代表曲面本身的采样是对的。
+    const std::vector<BandDef>& bands = BandTable(map);
+    int overTwist = 0;
+    float maxTwist = 0.f;
+    int overAnalytic = 0;
+    float maxAnalytic = 0.f;
+    float worstAnalyticD = 0.f;
+    int analyticSamples = 0;
+    int maxSlices = 1;
+    for (const TrackCell& cell : track.Cells()) {
+        if (cell.corridor < 0 ||
+            static_cast<size_t>(cell.corridor) >= map.corridors.size()) {
+            continue;
+        }
+        maxTwist = std::max(maxTwist, cell.twist);
+        maxSlices = std::max(maxSlices, cell.sliceCount);
+        if (cell.twist > kChordError + 1e-4f) ++overTwist;
+        const Corridor& src = map.corridors[static_cast<size_t>(cell.corridor)];
+        const TrackCorridor& corridor = track.CorridorAt(cell.corridor);
+        const float f0 = static_cast<float>(cell.slice) / static_cast<float>(cell.sliceCount);
+        const float f1 = static_cast<float>(cell.slice + 1) / static_cast<float>(cell.sliceCount);
+        // 碰撞块的顶面 = 四角在法向上投影的跨度中点面（见 FitBox）：刚性平面对
+        // 四个角的最小最大残差就是扭转/2，只能在这个偏移上取到。
+        float midOffset = 0.f;
+        {
+            float lo = 1e30f, hi = -1e30f;
+            for (int c = 0; c < 4; ++c) {
+                const float along = Dot(cell.corner[c], cell.normal);
+                lo = std::min(lo, along);
+                hi = std::max(hi, along);
+            }
+            midOffset = 0.5f * (lo + hi);
+        }
+        for (int si = 0; si <= 2; ++si) {
+            for (int ti = 0; ti <= 2; ++ti) {
+                const float d = Lerp(cell.d0, cell.d1, 0.5f * static_cast<float>(si));
+                const float u = corridor.length > 0.f ? d / corridor.length : 0.f;
+                const CrossProfile ap = EvaluateProfile(ParamsAtFraction(src, u), bands);
+                if (!ap.valid) continue;
+                const float f = Lerp(f0, f1, 0.5f * static_cast<float>(ti));
+                const Vec3 center = track.PositionAt(cell.corridor, d);
+                const Vec3 fwd = track.ForwardAt(cell.corridor, d);
+                const Vec3 right = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, fwd));
+                const Vec3 truth =
+                    center +
+                    right * Lerp(ap.lateral[cell.band], ap.lateral[cell.band + 1], f) +
+                    Vec3{0.f, 1.f, 0.f} * Lerp(ap.dh[cell.band], ap.dh[cell.band + 1], f);
+                const float err = std::fabs(Dot(truth, cell.normal) - midOffset);
+                ++analyticSamples;
+                if (err > maxAnalytic) {
+                    maxAnalytic = err;
+                    worstAnalyticD = d;
+                }
+                if (err > kChordError + 1e-3f) ++overAnalytic;
+            }
+        }
+    }
+    std::printf("[info] tessellate: %zu 格（最多切 %d 片），最大扭转 %.4f m，"
+                "解析曲面离碰撞面最大 %.4f m at d=%.0f m（%d 个采样点）\n",
+                track.Cells().size(), maxSlices, maxTwist, maxAnalytic, worstAnalyticD,
+                analyticSamples);
+    check(track.Cells().size() > 1000, "tessellate: every band of every segment is a cell",
+          static_cast<float>(track.Cells().size()), 1000.f);
+    check(overTwist == 0, "tessellate: every cell is within the twist budget",
+          static_cast<float>(overTwist), 0.f);
+    check(overAnalytic == 0, "tessellate: analytic surface within the chord budget",
+          static_cast<float>(overAnalytic), 0.f);
+
+    // ---- 4) 静态体预算（V4-P1）----
+    //
+    // 每一块都必须是被某条上限挡住才收尾的。中间就收工却没有上限解释，说明合并
+    // 退回了"每个样品一块"，块数会一路爬回万级——这条盯的是"合并真的在起作用"，
+    // 而不是某个块数阈值。
+    // P0 的排布现在会建多少块：每个样品 × 每条带一块，扭转大的再按 ceil(扭转/5mm)
+    // 竖切成几条；墙一段一块。这不是"另一个实现"，是把 P0 的门禁公式（dh 扭转
+    // ÷ 0.005）在**同一份横断面数据**上重放一遍——所以两边比的只是合并，不是求值。
+    int p0Bodies = 0;
+    for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+        const TrackCorridor& corridor = track.CorridorAt(ci);
+        const size_t n = corridor.samples.size();
+        const size_t segCount = corridor.closed ? n : (n > 0 ? n - 1 : 0);
+        for (size_t i = 0; i < segCount; ++i) {
+            const size_t j = (i + 1 < n) ? i + 1 : 0;
+            const float d1 = (j == 0) ? corridor.length : corridor.samples[j].distance;
+            const CrossProfile a = track.BandsAt(ci, corridor.samples[i].distance);
+            const CrossProfile b = track.BandsAt(ci, d1);
+            if (!a.valid || !b.valid) continue;
+            for (int q = 0; q < kBandQuadCount; ++q) {
+                if (a.lateral[q + 1] - a.lateral[q] < 0.02f) continue;
+                const float twist =
+                    std::fabs(a.dh[q] + b.dh[q + 1] - a.dh[q + 1] - b.dh[q]);
+                p0Bodies += std::max(1, static_cast<int>(std::ceil(twist / kChordError)));
+            }
+        }
+        for (const WallStrip& strip : track.Walls()) {
+            if (strip.corridor != ci) continue;
+            if (strip.lastSegment >= strip.firstSegment) {
+                p0Bodies += static_cast<int>(strip.lastSegment - strip.firstSegment) + 1;
+            }
+        }
+    }
+    const std::vector<SlabRun>& slabs = track.Slabs();
+    int overSpan = 0;
+    int lazyClose = 0;
+    int roadRuns = 0;
+    int wallRuns = 0;
+    float covered = 0.f;
+    float spanSum = 0.f;
+    int stops[5] = {0, 0, 0, 0, 0};
+    for (size_t i = 0; i < slabs.size(); ++i) {
+        const SlabRun& r = slabs[i];
+        covered += r.covered;
+        spanSum += r.span;
+        ++stops[static_cast<int>(r.stop)];
+        if (r.wall) ++wallRuns; else ++roadRuns;
+        if (r.span > kSlabMaxLen + 1e-3f) ++overSpan;
+        const bool lastOfLane =
+            (i + 1 >= slabs.size()) || slabs[i + 1].corridor != r.corridor ||
+            slabs[i + 1].band != r.band || slabs[i + 1].slice != r.slice ||
+            slabs[i + 1].wall != r.wall;
+        if (r.stop == SlabLimit::None) {
+            if (!lastOfLane) ++lazyClose;
+        } else if (lastOfLane) {
+            ++lazyClose;
+        }
+    }
+    float trackLength = 0.f;
+    for (int ci = 0; ci < track.CorridorCount(); ++ci) trackLength += track.CorridorAt(ci).length;
+    const float meanSpan = slabs.empty() ? 0.f : spanSum / static_cast<float>(slabs.size());
+    std::printf("[info] slab: %zu 块（路面 %d / 墙 %d），P0 排布会是 %d 块"
+                "（省 %.0f%%）；覆盖 %.0f m，平均块长 %.2f m，每 10 m %.2f 块；"
+                "收尾原因 长度%d/扭转%d/外鼓%d/断开%d\n",
+                slabs.size(), roadRuns, wallRuns, p0Bodies,
+                p0Bodies > 0 ? 100.f * (1.f - static_cast<float>(slabs.size()) /
+                                                   static_cast<float>(p0Bodies)) : 0.f,
+                covered, meanSpan,
+                trackLength > 0.f ? 10.f * static_cast<float>(slabs.size()) / trackLength : 0.f,
+                stops[1], stops[2], stops[3], stops[4]);
+    check(overSpan == 0, "slab: no static body exceeds kSlabMaxLen", static_cast<float>(overSpan),
+          0.f);
+    check(lazyClose == 0, "slab: every body is closed by a limit", static_cast<float>(lazyClose),
+          0.f);
+    // 预算门禁按"比 P0 省了多少"来卡，不拍一个绝对块数：绝对块数由 kChordError
+    // 与曲率/倾角渐变决定（§10），换一张图就变，卡绝对数只会变成调参游戏。
+    check(static_cast<float>(slabs.size()) <= 0.85f * static_cast<float>(p0Bodies),
+          "slab: merging removes at least 15% of the static bodies",
+          static_cast<float>(slabs.size()),
+          p0Bodies > 0 ? 0.85f * static_cast<float>(p0Bodies) : 0.f);
     return failures;
 }
 
@@ -1072,18 +1229,37 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     const std::vector<Material>& mats = MaterialTable(map);
     int failures = 0;
     float maxError = 0.f;
+    int overError = 0;
     float worstDistance = 0.f;
     int misses = 0;
     int classMismatches = 0;
     int samples = 0;
 
-    for (float d = 0.f; d < track.TotalLength(); d += 10.f) {
-        const Vec3 center = track.PositionAt(d);
-        const Vec3 right = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(d)));
-        const float halfRoad = 0.5f * track.WidthAt(d);
-        const float offsets[3] = {0.f, -0.3f * halfRoad, 0.3f * halfRoad};
+    float worstLateral = 0.f;
+    // **每条走廊**都扫，横向取每条带的各自中点：只扫主走廊沥青里那三点的话，
+    // 最宽的缓冲带（上海 12 m、扭得最狠的那条）和整条 pit 车道从来没被验证过——
+    // 真机上"车压过缓冲带就飞"这种问题在门禁里是全绿的（这条是本轮补上的）。
+    for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+        const TrackCorridor& corridor = track.CorridorAt(ci);
+        for (float d = 0.f; d < corridor.length; d += 10.f) {
+            const Vec3 center = track.PositionAt(ci, d);
+            const Vec3 right = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(ci, d)));
+            std::vector<float> offsets;
+            if (ci == 0) {
+                const float halfRoad = 0.5f * track.WidthAt(d);
+                offsets = {0.f, -0.3f * halfRoad, 0.3f * halfRoad};
+            }
+            const CrossProfile cp = track.BandsAt(ci, d);
+            if (cp.valid) {
+                for (int q = 0; q < kBandQuadCount; ++q) {
+                    // 宽度退化成 0 的带（作者把这条带的宽写成 0 = 这条带不存在）
+                    // 没有碰撞体，采它的中点等于在两条带的公共边上打射线，必然打空。
+                    if (cp.lateral[q + 1] - cp.lateral[q] < 0.15f) continue;
+                    offsets.push_back(0.5f * (cp.lateral[q] + cp.lateral[q + 1]));
+                }
+            }
         for (float lateral : offsets) {
-            const ProfileHit expected = track.ProfileAt(0, d, lateral);
+            const ProfileHit expected = track.ProfileAt(ci, d, lateral);
             if (!expected.inside) continue;
             ++samples;
             const Vec3 origin = center + right * expected.lateral + Vec3{0.f, 4.f, 0.f};
@@ -1092,10 +1268,38 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
                 ++misses;
                 continue;
             }
+            // 墙是**独立要素**，立在缓冲带上完全合法（pit 隔墙就立在砾石带上）：
+            // 射线打到墙顶不是"碰撞面与剖面对不上"。墙的位置由它自己的门禁
+            // （walls: never inside the drivable surface）负责。
+            if (SurfaceFromTag(hit.userData) == SurfaceType::Wall) continue;
+            // 并排走廊（pit 车道贴着主赛道缓冲带、还高几厘米）在这条门禁里只能比
+            // 主走廊：那块地方物理上压在上面的是另一条走廊的面。
+            bool coveredByOther = false;
+            for (int cj = 0; cj < track.CorridorCount(); ++cj) {
+                if (cj == ci) continue;
+                const float od = track.ProjectDistance(cj, origin);
+                const Vec3 oc = track.PositionAt(cj, od);
+                const Vec3 ofwd = track.ForwardAt(cj, od);
+                const float olat =
+                    Dot(origin - oc, Normalize(Cross(Vec3{0.f, 1.f, 0.f}, ofwd)));
+                const ProfileHit oh = track.ProfileAt(cj, od, olat);
+                if (oh.inside && oh.height > expected.height + 0.01f) coveredByOther = true;
+            }
+            if (coveredByOther) continue;
             const float error = std::fabs(hit.point.y - expected.height);
+            // 超过 2 cm 就把位置打出来（前 6 处）：这条门禁只看最大值时，返工时
+            // 还得先猜是哪条带——本轮就为此多烧了几轮构建。
+            if (error > 0.02f && overError < 6) {
+                std::printf("[info] collision deviates: ci=%d d=%.0f lat=%.2f want=%.3f "
+                            "got=%.3f class=%d\n",
+                            ci, d, expected.lateral, expected.height, hit.point.y,
+                            static_cast<int>(SurfaceFromTag(hit.userData)));
+                ++overError;
+            }
             if (error > maxError) {
                 maxError = error;
                 worstDistance = d;
+                worstLateral = expected.lateral;
             }
             // 物理表面类必须等于命中段的材质 surface —— 砂石/缓冲的分界、
             // 护栏是不是真的挡得住，都压在这一条上。
@@ -1106,6 +1310,7 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
                     mats[static_cast<size_t>(expected.material)].surface);
             }
             if (SurfaceFromTag(hit.userData) != want) ++classMismatches;
+        }
         }
     }
 
@@ -1151,8 +1356,9 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     std::printf("[info] samples %d, worst projection error %.3f m at d=%.0f m, "
                 "worst turn %.2f deg\n",
                 maxSamples, maxProjErr, worstProjD, maxTurnDeg);
-    std::printf("[info] section samples: %d, worst error at d=%.0f m, projection error %.3f m\n",
-                samples, worstDistance, maxProjErr);
+    std::printf("[info] section samples: %d, worst error at d=%.0f m lat=%.2f, "
+                "projection error %.3f m\n",
+                samples, worstDistance, worstLateral, maxProjErr);
     check(samples > 100, "section: sampled the centerline", static_cast<float>(samples), 100.f);
     check(misses == 0, "section: every sample hits a surface", static_cast<float>(misses), 0.f);
     check(maxError <= 0.03f, "section: collision matches ProfileAt", maxError, 0.03f);
@@ -2349,7 +2555,7 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
 
     // Wait out the 3.5 s countdown; the car settles onto its suspension.
     run(4.f, InputState{});
-    if (game.Phase() != RacePhase::Racing) {
+        if (game.Phase() != RacePhase::Racing) {
         std::printf("[FAIL] countdown never finished (phase=%d)\n",
                     static_cast<int>(game.Phase()));
         return 1;
@@ -2392,7 +2598,14 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
     InputState turn;
     turn.throttle = 0.35f;
     turn.steer = 0.4f;
-    run(1.0f, turn);
+    // 只读**头 0.15 s** 的偏航。原来读 1 s：那时车已经以 76 km/h 冲出沥青、在
+    // 砾石带上蹭护栏了（下面这段注释早就写了"plows the car into the barriers,
+    // which garbles the heading"），朝向是碰撞怎么解出来的，不是转向转出来的。
+    // 实测：上海那张图换掉细分之后，进这一秒前的车况完全一致（速度 20.98 vs
+    // 20.99 m/s、横向 −5.312 m、四轮载荷差 0.1%），一秒后的偏航从 −6.4° 翻到
+    // +11.9° —— 差的不是转向，是撞在砾石上的姿态。
+    // 0.15 s 内车速几乎不变、车还在沥青上，偏航率的符号才是"转向是否生效"。
+    run(0.15f, turn);
     // Deterministic mapping check: steer = +1 must point the front wheels to
     // the right of the nose. In the vehicle frame (+Z forward, +Y up, right
     // handed) a right turn is a negative yaw, so the steer angle is negative.
@@ -2411,14 +2624,27 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
     float yawDelta = yawOf(headingAfter) - yawOf(headingBefore);
     while (yawDelta > 180.f) yawDelta -= 360.f;
     while (yawDelta < -180.f) yawDelta += 360.f;
-    check(yawDelta < -3.f, "steering changes heading", yawDelta, -3.f);
+    check(yawDelta < -1.f, "steering changes heading", yawDelta, -1.f);
     // steer = +1 (D / right arrow) must swing the nose toward the car's
     // geometric right side = forward x up (=-X when the car faces +Z).
     const Vec3 rightDir = Cross(headingBefore, Vec3{0.f, 1.f, 0.f});
     const float rightSwing = Dot(headingAfter, rightDir);
-    check(rightSwing > 0.05f, "steer +1 turns right", rightSwing, 0.f);
+    check(rightSwing > 0.02f, "steer +1 turns right", rightSwing, 0.f);
+    // 把这一秒剩下的部分走完：后面的刹车门禁用的是同一个场景。
+    run(0.85f, turn);
 
-    // 3) Braking: full brake for 2 s from whatever speed we reached.
+    // 3) Braking. 从**干净状态**测：转向那 1 s 已经把车带进砾石带、甚至顶在护栏上
+    // （下面 reverse 那一段早就在为此重开新圈了）。在那上面测"刹车减速度"，测到的
+    // 是砾石的摩擦系数和护栏的接触，不是刹车——nudge 后端就是在这里翻的。
+    {
+        InputState reset;
+        reset.restart = true;
+        run(0.05f, reset);
+        run(4.f, InputState{});   // 重开一圈要等完倒计时
+        InputState go;
+        go.throttle = 1.f;
+        run(2.f, go);
+    }
     InputState brake;
     brake.brake = 1.f;
     const float beforeBrake = game.PlayerState().speed;
