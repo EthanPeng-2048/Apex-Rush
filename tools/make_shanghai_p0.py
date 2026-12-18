@@ -8,6 +8,13 @@ construction: four right-hand 90° corners turn the heading 360°, and the two
 return straights are derived from the authored ones plus the measured corner
 displacements — no numeric solve, no fudge factors.
 
+A second, OPEN corridor is the pit lane (`corridors[1]`): it runs parallel to
+the main straight at PIT_X, flush against a trimmed main section (`straight_pit`
+cuts the left run-off/grass away over the pit's arc-length range, and the pit
+section covers that same band), with a garage-side wall and a Zone{PitSpeed}.
+That is the authoring pattern real pit lanes need: pit geometry is a corridor of
+its own, and the main profile gives up the band it occupies.
+
 Usage: python tools/make_shanghai_p0.py   (writes assets/maps/shanghai_p0/)
 """
 import math
@@ -27,6 +34,34 @@ ARC_STEP_DEG = 7.5     # knot spacing on arcs
 MAIN_STRAIGHT = 700.0
 LINK_STRAIGHT = 240.0
 BACK_STRAIGHT = 620.0
+
+# Pit lane (corridors[1]). Left of the running direction on the main straight,
+# which means negative x there. The main profile is trimmed to `straight_pit`
+# over [PIT_FROM, PIT_TO] so the two cross-sections meet edge to edge.
+PIT_X = -14.6
+PIT_FROM = 60.0
+PIT_TO = 600.0
+TRIM_FROM = 50.0
+TRIM_TO = 600.0
+
+
+def pit_profile():
+    """维修道断面（外→内，lateral +right 朝主赛道方向）。
+
+    中线在维修道沥青中心（x = PIT_X）。外墙一层隔离墙，靠主赛道一侧是缓冲带，
+    末端折点与主赛道裁边后的边缘同高（-0.06），两条走廊因此边对边相接。
+    """
+    return [
+        (-15.70, -0.35, "grass"),          # x = -30.3，与主赛道外草边同位同高
+        (-13.00, -0.35, "grass"),
+        (-4.60, -0.35, "wall"),            # 隔离墙：这一段横跨 0.3 m，竖直挤出
+        (-4.30, -0.32, "line"),
+        (-3.90, -0.10, "asphalt"),         # 维修道沥青：±3.9 m
+        (0.00, 0.00, "asphalt"),
+        (3.90, -0.10, "line"),
+        (4.50, -0.08, "asphalt_runoff"),   # 与主赛道之间的沥青缓冲带
+        (6.30, -0.06, "asphalt_runoff"),   # 接 straight_pit 的左边缘
+    ]
 
 # Corner 1 is the spiral; the others are plain right-handers.
 CORNERS = [
@@ -66,9 +101,12 @@ def straight_profile(runoff_l, runoff_r, grass_l=10.0, grass_r=10.0, bank_deg=0.
 
 SECTIONS = {
     "straight": straight_profile(12.0, 12.0),
+    # 维修道区间：左侧路肩外的缓冲带与草地让给 pit 走廊，剖面从左边缘开始。
+    "straight_pit": straight_profile(12.0, 12.0)[2:],
     "wide": straight_profile(20.0, 20.0),
     "bank4": straight_profile(12.0, 18.0, bank_deg=4.0),
     "bank8": straight_profile(10.0, 20.0, bank_deg=8.0),
+    "pit": pit_profile(),
 }
 
 
@@ -135,6 +173,13 @@ def build():
     t.corner(CORNERS[2])
     t.forward(return_x, "straight")
     t.corner(CORNERS[3])
+    # 维修道区间的主赛道剖面换成裁边版（左外侧让给 pit 走廊）。
+    t.knots = [
+        (x, z, y, "straight_pit")
+        if profile == "straight" and abs(x) < 1e-6 and TRIM_FROM <= z <= TRIM_TO
+        else (x, z, y, profile)
+        for x, z, y, profile in t.knots
+    ]
     err = math.hypot(t.x, t.z)
     assert err < 2.0, f"closure error {err:.2f} m at ({t.x:.1f}, {t.z:.1f})"
     drift = math.degrees(t.theta) % 360.0
@@ -143,7 +188,12 @@ def build():
     total = 0.0
     for a, b in zip(t.knots, t.knots[1:]):
         total += math.hypot(b[0] - a[0], b[1] - a[1])
-    return t.knots, total, back, return_x
+    pit = [
+        (PIT_X, PIT_FROM, 0.0, "pit"),
+        (PIT_X, 0.5 * (PIT_FROM + PIT_TO), 0.0, "pit"),
+        (PIT_X, PIT_TO, 0.0, "pit"),
+    ]
+    return t.knots, pit, total, back, return_x
 
 
 def check_no_self_crossing(knots, min_gap=45.0):
@@ -162,27 +212,36 @@ def check_no_self_crossing(knots, min_gap=45.0):
 
 
 def main():
-    knots, total, back, return_x = build()
+    knots, pit, total, back, return_x = build()
     gap = check_no_self_crossing(knots)
+    # pit 与主赛道必须真的并排：任何折点离主赛道太近就是两套几何打架。
+    pit_gap = min(
+        math.hypot(px - mx, pz - mz) for px, pz, _y, _p in pit for mx, mz, _my, _mp in knots
+    )
+    assert pit_gap > 8.0, f"pit lane overlaps the main corridor ({pit_gap:.1f} m)"
     os.makedirs(OUT_DIR, exist_ok=True)
-    write_track(knots)
+    write_track(knots, pit)
     write_sections()
     write_materials()
-    write_zones(total)
+    write_zones(total, pit)
     write_markings()
     write_environment()
     write_props(knots)
-    print(f"wrote {os.path.normpath(OUT_DIR)}: {len(knots)} knots, lap ~{total:.0f} m "
-          f"(back straight {back:.0f} m, return {return_x:.0f} m, clearance {gap:.0f} m)")
+    print(f"wrote {os.path.normpath(OUT_DIR)}: {len(knots)} + {len(pit)} knots, "
+          f"lap ~{total:.0f} m (back straight {back:.0f} m, return {return_x:.0f} m, "
+          f"clearance {gap:.0f} m, pit clearance {pit_gap:.0f} m)")
 
 
-def write_track(knots):
+def write_track(knots, pit):
     path = os.path.join(OUT_DIR, "track.csv")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("# x, z, y, profile[, corridor[, closed]]   (v3 author source)\n")
-        f.write("# closed main corridor; y is a centerline height offset\n")
+        f.write("# corridors[0] is the closed main lap; y is a centerline height offset\n")
         for x, z, y, profile in knots:
             f.write(f"{x:.3f},{z:.3f},{y:.3f},{profile}\n")
+        f.write("# pit lane: open corridor, parallel to the main straight\n")
+        for x, z, y, profile in pit:
+            f.write(f"{x:.3f},{z:.3f},{y:.3f},{profile},pit,0\n")
 
 
 def write_sections():
@@ -217,13 +276,16 @@ def write_materials():
             f.write(",".join(f"{v:g}" if isinstance(v, float) else str(v) for v in row) + "\n")
 
 
-def write_zones(lap):
+def write_zones(lap, pit):
+    del pit
     path = os.path.join(OUT_DIR, "zones.csv")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("# kind, start_frac, end_frac[, corridor]  (fractions of corridor length)\n")
         f.write("# two DRS straights; fractions are approximate by nature (% of the lap)\n")
         f.write("drs,0.0200,0.1300\n")
         f.write("drs,0.6000,0.7100\n")
+        f.write("# pit speed limit applies to the pit corridor, not to the main lap\n")
+        f.write("pit_speed,0.0200,0.9800,pit\n")
         f.write(f"# lap length ~{lap:.0f} m\n")
 
 

@@ -71,7 +71,8 @@ struct Material {                 // 材质 = 表面语义的唯一真源
 };
 
 struct ProfilePoint {             // 断面折线的一个折点
-    float lateral = 0.f;          // 米，+右 −左，中线为 0
+    float lateral = 0.f;          // 米，中线为 0；正方向 = Cross(up, forward)
+                                  // （车头朝 +Z 时指向 +X，即车手的左手侧）
     float dh = 0.f;               // 米，相对中线平面（负 = 下沉；路拱/倾角靠它）
     int material = 0;             // Material 索引，作用于从该点向右那一段
 };
@@ -258,9 +259,15 @@ class MeshChunker {          // rush.engine.track
 
 ## 6. 走廊：pit lane 与多层道路
 
-- **pit lane = 走廊**（`corridors[1]`）：独立样条 + 独立剖面 + `Zone{PitSpeed}` 区。可驶入、可判限速；进出口与主赛道之间用 `Marking`（融合线）+ pit 建筑 props 表达。
-- **多层道路**：`Corridor.terrainBlend=false` 的走廊段不参与地形混合（桥面/隧道）；桥体外观是 prop（桥体原型），物理块仍按走廊剖面生成，上下两层走廊互不干扰。
-- **进度归属**：L3 按"车所在走廊"取进度与圈速；主赛道进度只在主走廊上推进（pit 内不丢进度）。判定用 `Track::SurfaceAt` 返回的走廊 id。
+（P3 已实现，下面是落地后的写法与决定。）
+
+- **pit lane = 走廊**（`corridors[1]`）：独立样条 + 独立剖面 + `Zone{PitSpeed}` 区。可驶入、可判限速；进出口与主赛道之间用 `Marking`（融合线）+ pit 建筑 props 表达。**可驶入不是特判**：主赛道在同一段弧长上换用裁边剖面（上海夹具里是 `straight_pit`，把左外侧的缓冲带与草地让出去），pit 剖面正好覆盖让步出来的那条带，两条走廊**边对边**相接。作者源因此只描述几何，运行时不认识"pit 入口"这个特殊位置。
+- **多层道路**：`Corridor.terrainBlend=false` 的走廊段不参与地形混合（桥面/隧道）；桥体外观是 prop（桥体原型），物理块仍按走廊剖面生成，上下两层走廊互不干扰。作者源用 `track.csv` 第 7 列 `terrain_blend` 表达，二进制段 `blend` 已在 P0a 落盘。
+- **进度归属（P3 决定）**：**比赛进度永远取主走廊的投影，pit 内也一样**。`ProjectDistance(0, pos, hint)` 在 pit 里依然单调前进（pit 与主赛道平行，投影点垂足唯一），所以车在 pit 里不丢进度、名次不乱。
+  - 为什么不做"按走廊分段进度"：那需要在作者源里维护 pit 进出口与主赛道弧长的对应关系，并把圈速、名次、复活点全部改成两段式；而 pit 与主赛道并排时，主走廊投影本来就正确。多一个真源，多一类对不上的 bug。
+  - 车在哪条走廊由 `Track::CorridorIdAt(pos)` 给出（多层时按"与该层剖面表面的高度差最小"分层，并排共面时退化为比横向偏移）。L3 判限速用 `CorridorIdAt` + `InZone(PitSpeed, d, corridorId)`。
+  - `hint` 必须一帧一帧传下去（上一帧的进度）：不给 hint 是全量扫描，给了 hint 只在 ±20 m 窗口里找。
+- **已知限制**：`ProjectDistance` 返回的是**最近样品**的弧长，不是投影点的插值弧长，所以进度量化到采样间距（4 m）。对限速区/DRS 边界/圈数判定够用，对逐米级遥测不够——P3 不做，记在 §13 的欠账里。
 
 ## 7. 表面语义扩展点（不做模拟，只留接口）
 
@@ -281,7 +288,8 @@ class MeshChunker {          // rush.engine.track
 
 ```
 assets/maps/<map>/
-  track.csv        # x, z, y, profile[, corridor[, closed]]   corridor 缺省 = main
+  track.csv        # x, z, y, profile[, corridor[, closed[, terrain_blend]]]
+                   # corridor 缺省 = main，closed 缺省 = 1，terrain_blend 缺省 = 1
   sections.csv     # profile_name, lateral, dh, material(id)
   materials.csv    # id, friction, restitution, r,g,b,a[, alt_period, alt_r..alt_a, surface]
   markings.csv     # kind, start_frac, end_frac, param0, param1
@@ -339,7 +347,8 @@ GeoJSON / KML 折线 → 中线 CSV：Douglas-Peucker 简化（保曲率上界�
 | `mapconv --preview` | 确定性 SVG 输出，纳入目检清单 |
 | `--drive-test: 断面连续性`（已实现） | 沿主走廊每 10 m、横向取中线与两侧 0.3×半宽，物理射线高度与 `ProfileAt` 期望差 ≤ 3 cm；实测平坦赛道 0.7 mm、8° 倾斜螺旋段 2.0 cm（差值来自"斜盒是平面矩形"这一近似，不是两套几何） |
 | `--drive-test: 材质语义`（已实现） | 同一批采样点的物理表面类必须与材质表的 `surface` 一致（砂石/缓冲分界） |
-| `--drive-test: pit 走廊` | 驶入 pit 不丢进度、不触发主赛道墙 |
+| `--drive-test: pit 走廊`（已实现） | 上海夹具：pit 中线 40 个采样点归 pit 走廊、主中线归主走廊；pit 碰撞面与 `ProfileAt` 差 ≤ 3 cm 且表面类为 road；pit 内主赛道进度单调（实测每 20 m 步进 20.0 m，无跳变）；`PitSpeed` 区只在 pit 走廊上；在 pit 里踩油门 7 s 实跑 108 m、偏离中线 ≤ 2.0 m、从不离开走廊 |
+| `--drive-test: 多层走廊`（已实现） | 上下两层（8 m 桥面）：自上而下的射线先打到 8.05 m 的桥面，桥外只有 0.05 m 的下层；`CorridorIdAt` 按高度分层各归各的走廊；车在下层开过桥下 67 m 不被打扰、不下沉 |
 | `--engine <name>`（已实现） | `--drive-test` / `--bench` 只跑一个后端。默认三后端全跑（完整门禁），迭代用 `--engine rpc` |
 | `bench: 5.5 km 规模` | 构建耗时预算 + 静态体数量上限断言。口径只认 RPC，落在 P4 的真上海图上（合成环不是真数据，规模断言跟着真图走） |
 | `--dump-scene` | 不变（视觉回归） |
@@ -352,6 +361,8 @@ GeoJSON / KML 折线 → 中线 CSV：Douglas-Peucker 简化（保曲率上界�
 这条口径也取消了 P1 原本的静态体合并：RPC 建满 8k 静态体的开销已经在预算内，
 为 nudge 的扫描成本去合并共线段是给已判死的后端做优化。
 
+pit / 多层门禁在只有一条走廊的地图（`test_circuit`）上打 `[SKIP]`，不静默通过。
+
 断面门禁顺带修掉一个物理后端的老 bug：`qu3e` 与 `rpc` 的单盒（legacy）建体路径
 从来没把 `BodyDesc.userData` 挂到盒子上，而射线命中上报的是**盒子**负载——于是这两个
 后端上"路面/草地/砂石/护栏"语义全部丢失，车辆一直拿不到表面信息。现在两条路径都设
@@ -363,6 +374,7 @@ GeoJSON / KML 折线 → 中线 CSV：Douglas-Peucker 简化（保曲率上界�
 - **运行时地形雕刻 / 道路动态变形**：赛道是烘焙资产。
 - **真实颠簸与橡胶线测绘导入、脏线模拟**：需要轮胎-路面状态耦合，收益不抵复杂度。
 - **pit 策略玩法**（加油/换胎/维修时长）：只做几何 + 限速/进站语义，规则留在 L3。
+- **L3 的 pit 规则**（限速判罚、进站计圈、把 `CorridorIdAt` 接进比赛逻辑）：引擎这一轮只交出查询面（`CorridorIdAt` / `InZone(PitSpeed,…)`）；规则要连判罚与 HUD，属于 L3 的独立一轮。
 - **天空盒美术资源**：先渐变 + 雾 + 方向光，贴图天空盒是独立设计。
 - **可视化参数编辑 GUI**：`--preview` 只读，不做编辑器。
 - **v2 运行时兼容**：重烘焙。
@@ -376,8 +388,10 @@ GeoJSON / KML 折线 → 中线 CSV：Douglas-Peucker 简化（保曲率上界�
 | P0b（已完成） | L2 `rush.engine.track`：采样/ProfileAt/条带/护栏/标线/地形/props 构建器 + 双消费同源；L3 切 `import`，删 v2 字段、镜像与 v2 作者源 | 上海雏形可开（`--drive-test --map shanghai_p0` 三后端 0 failures）、断面连续性门禁绿 |
 | P1（已完成） | 性能口径切 RPC（`--engine`）+ 断面门禁的表面类断言落地；**静态体合并不做**（见 §11） | `--engine rpc` 全套门禁 1.2 s / 0 failures；三后端兼容扫描仍绿 |
 | P2 | props 统一（建筑管线挂入，已随 P0b 完成）+ `mapconv --upgrade`（v2 作者源 → v3，欠） | 现有 test_circuit 重烘焙后行为不变；旧 v2 CSV 能一键升级 |
-| P3 | 走廊：pit lane + 多层道路 | pit 可驶入、进度正确 |
+| P3（已完成） | 走廊：pit lane + 多层道路 + `terrain_blend` 作者列 + `CorridorIdAt`/`ForwardAt(corridor)`/`RotationAt` | 上海夹具 pit 可驶入（实跑 108 m 不出走廊）、pit 内主进度单调；8 m 桥面上下互不干扰 |
 | P4 | mapimport + preview | 从一份公开 GeoJSON 出可开的中线 |
 | P5 | Environment（天空/雾/光照统一真源） | 车身光照与本机天空一致 |
+
+欠账（不藏）：`ProjectDistance` 返回最近样品的弧长，进度量化到 4 m 采样间距 —— P3 未做精确投影，限速区与 DRS 边界够用，逐米级遥测不够；`mapconv --upgrade`（v2 作者源 → v3）仍未做。
 
 每期结束都跑全量门禁（drive-test / net / ui / mapconv 往返 / dump-scene）。为省时间，兼容扫描（`qu3e` / `nudge`）只在默认地图上跑，RPC 每期跑两张图。

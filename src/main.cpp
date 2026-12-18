@@ -961,6 +961,220 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     return failures;
 }
 
+
+// pit 走廊（docs/track-v3.md §6）：独立走廊 + 独立剖面 + Zone{PitSpeed}。主赛道
+// 在同一段弧长上把左外侧让给维修道（straight_pit），两条剖面边对边相接——
+// "pit 能不能开进去"因此是几何问题，不是某处的特判。
+int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
+    world.SetGravity({0.f, -9.81f, 0.f});
+    const std::string mapName = config.GetString("race", "map", "test_circuit");
+    const MapData map = LoadMapData(DataPath("assets/maps"), mapName);
+    if (!map.ok) {
+        std::printf("[FAIL] pit: map '%s' failed to load\n", mapName.c_str());
+        return 1;
+    }
+    if (map.corridors.size() < 2) {
+        // 单走廊地图没有 pit：这条门禁不适用，但要留痕而不是静默通过。
+        std::printf("[SKIP] pit: map '%s' has no second corridor\n", mapName.c_str());
+        return 0;
+    }
+
+    int failures = 0;
+    auto check = [&](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] %s (got %.3f, target %.3f)\n", ok ? "PASS" : "FAIL", what, got, want);
+        if (!ok) ++failures;
+    };
+
+    Track track;
+    track.BuildOffline(map, world);
+    const int pitId = 1;   // corridors[0] 是主赛道（作者源门禁保证）
+    const TrackCorridor& pit = track.CorridorAt(pitId);
+
+    check(track.CorridorCount() >= 2, "pit: map has two corridors",
+          static_cast<float>(track.CorridorCount()), 2.f);
+    check(pit.name == "pit", "pit: second corridor is the pit lane",
+          pit.name == "pit" ? 1.f : 0.f, 1.f);
+    check(pit.length > 300.f, "pit: lane length", pit.length, 300.f);
+    check(!pit.closed, "pit: lane is an open corridor", pit.closed ? 1.f : 0.f, 0.f);
+
+    // ---- 查询面：pit 上的点归 pit，主赛道上的点归主赛道 ----
+    int pitHits = 0, mainHits = 0, misses = 0, surfaceErrors = 0;
+    float maxRayError = 0.f;
+    const float step = std::max(10.f, pit.length / 40.f);
+    for (float d = 5.f; d < pit.length; d += step) {
+        const Vec3 center = track.PositionAt(pitId, d);
+        if (track.CorridorIdAt(center + Vec3{0.f, 0.4f, 0.f}) == pitId) ++pitHits;
+        const ProfileHit want = track.ProfileAt(pitId, d, 0.f);
+        const RayHit hit = world.Raycast(center + Vec3{0.f, 3.f, 0.f}, {0.f, -1.f, 0.f}, 8.f,
+                                        kInvalidBody);
+        if (!hit.hit) {
+            ++misses;
+            continue;
+        }
+        maxRayError = std::max(maxRayError, std::fabs(hit.point.y - want.height));
+        if (SurfaceFromTag(hit.userData) != SurfaceType::Road) ++surfaceErrors;
+    }
+    for (float d = 0.f; d < track.TotalLength(); d += 50.f) {
+        if (track.CorridorIdAt(track.PositionAt(d) + Vec3{0.f, 0.4f, 0.f}) == 0) ++mainHits;
+    }
+    check(pitHits >= 35, "pit: pit centreline resolves to the pit corridor",
+          static_cast<float>(pitHits), 35.f);
+    check(mainHits >= 40, "pit: main centreline still resolves to the main corridor",
+          static_cast<float>(mainHits), 40.f);
+    check(misses == 0, "pit: every pit sample hits a surface", static_cast<float>(misses), 0.f);
+    check(maxRayError <= 0.03f, "pit: pit collision matches ProfileAt", maxRayError, 0.03f);
+    check(surfaceErrors == 0, "pit: pit surface is road", static_cast<float>(surfaceErrors), 0.f);
+
+    // ---- 进度归属（§6）：车在 pit 上，主赛道进度仍然连续前进 ----
+    float hint = 0.f;
+    float prevMain = -1.f;
+    float minStep = 1e9f;
+    float maxStep = -1e9f;
+    for (float d = 5.f; d < pit.length; d += 20.f) {
+        const Vec3 pos = track.PositionAt(pitId, d);
+        const float mainD = track.ProjectDistance(0, pos, hint);
+        hint = mainD;
+        if (prevMain >= 0.f) {
+            minStep = std::min(minStep, mainD - prevMain);
+            maxStep = std::max(maxStep, mainD - prevMain);
+        }
+        prevMain = mainD;
+    }
+    check(minStep > 0.f, "pit: main progress never goes backwards", minStep, 0.f);
+    check(maxStep < 60.f, "pit: main progress has no jump while pitting", maxStep, 60.f);
+
+    // ---- pit 限速区挂在 pit 走廊上，不污染主赛道 ----
+    check(track.InZone(ZoneKind::PitSpeed, 0.5f * pit.length, pitId),
+          "pit: pit-speed zone covers the lane", 1.f, 1.f);
+    check(!track.InZone(ZoneKind::PitSpeed, 0.5f * pit.length, 0),
+          "pit: pit-speed zone does not cover the main lap", 0.f, 0.f);
+
+    // ---- 可驶入：在 pit 里踩油门，车要跑得起来且不跑出走廊 ----
+    Vehicle car;
+    Transform pose;
+    const float d0 = 20.f;
+    pose.position = track.PositionAt(pitId, d0) + Vec3{0.f, 0.55f, 0.f};
+    pose.rotation = track.RotationAt(pitId, d0);
+    car.Spawn(world, pose, VehicleParams{});
+
+    const float dt = 1.f / 240.f;
+    float drift = 0.f, hint2 = d0;
+    int offCorridor = 0;
+    for (int i = 0; i < static_cast<int>(7.f / dt); ++i) {
+        const Vec3 pos = car.State().transform.position;
+        const float dNow = track.ProjectDistance(pitId, pos, hint2);
+        hint2 = dNow;
+        const Vec3 center = track.PositionAt(pitId, dNow);
+        drift = std::max(drift, Length(Vec3{pos.x - center.x, 0.f, pos.z - center.z}));
+        if (track.CorridorIdAt(pos + Vec3{0.f, 0.2f, 0.f}) != pitId) ++offCorridor;
+        const Vec3 fwd = TransformDirection(car.State().transform, Vec3{0.f, 0.f, 1.f});
+        const Vec3 target = track.PositionAt(pitId, std::min(dNow + 25.f, pit.length - 1.f));
+        CarInput in;
+        in.throttle = 0.5f;
+        // steer +1 = 车辆几何右（= forward x up）；目标在右时 Cross(fwd, to).y < 0。
+        in.steer = Clampf(-Cross(fwd, Normalize(target - pos)).y * 3.5f, -1.f, 1.f);
+        car.Update(in, dt);
+        world.Step(dt);
+    }
+    const float endD = track.ProjectDistance(pitId, car.State().transform.position, hint2);
+    check(endD - d0 > 60.f, "pit: car drives down the pit lane", endD - d0, 60.f);
+    check(drift < 4.5f, "pit: car stays inside the lane", drift, 4.5f);
+    check(offCorridor == 0, "pit: car never leaves the pit corridor",
+          static_cast<float>(offCorridor), 0.f);
+    check(car.State().speed > 8.f, "pit: car keeps rolling", car.State().speed, 8.f);
+    car.Despawn();
+    return failures;
+}
+
+// 多层走廊（§6）：上下两层各出各的静态体，互不干扰；CorridorIdAt 用"与该层剖面
+// 表面的高度差"判断车在哪一层。桥体外观是 prop，这里只盯几何与查询。
+// 顺带把 corridor 的 terrainBlend 送进落盘往返：桥/隧道靠它不参与地形混合。
+int RunCorridorStackTest(IPhysicsWorld& world) {
+    world.SetGravity({0.f, -9.81f, 0.f});
+
+    MapData map;
+    map.materials = DefaultMaterials();
+    CrossSection deck;
+    deck.name = "deck";
+    deck.points = {{-5.f, 0.f, 0}, {0.f, 0.05f, 0}, {5.f, 0.f, 0}};
+    map.sections.push_back(deck);
+    Corridor low;
+    low.name = "low";
+    low.closed = false;
+    low.terrainBlend = false;
+    for (float x : {-60.f, -30.f, 0.f, 30.f, 60.f}) low.samples.push_back({{x, 0.f, 0.f}, 0});
+    Corridor high;
+    high.name = "high";
+    high.closed = false;
+    high.terrainBlend = false;
+    for (float z : {-60.f, -30.f, 0.f, 30.f, 60.f}) high.samples.push_back({{0.f, 8.f, z}, 0});
+    map.corridors.push_back(low);
+    map.corridors.push_back(high);
+
+    int failures = 0;
+    auto check = [&](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] %s (got %.3f, target %.3f)\n", ok ? "PASS" : "FAIL", what, got, want);
+        if (!ok) ++failures;
+    };
+
+    std::string why;
+    if (!ValidateMap(map, why)) {
+        std::printf("[FAIL] stack: %s\n", why.c_str());
+        return failures + 1;
+    }
+
+    // 落盘往返必须保住 terrainBlend=false（否则桥面在真地图上会被地形混合吃掉）。
+    const char* dir = std::getenv("TEMP") ? std::getenv("TEMP") : ".";
+    const std::string path = std::string(dir) + "/apex_corridor_stack.rushmap";
+    bool saved = SaveMapToFile(path, map);
+    const MapData reloaded = saved ? LoadMapFromFile(path) : MapData{};
+    if (saved) std::remove(path.c_str());
+    check(saved && reloaded.ok, "stack: map saved and reloaded",
+          (saved && reloaded.ok) ? 1.f : 0.f, 1.f);
+    check(reloaded.corridors.size() == 2 && !reloaded.corridors[1].terrainBlend,
+          "stack: terrainBlend survives the file round-trip",
+          reloaded.corridors.size() == 2 && !reloaded.corridors[1].terrainBlend ? 1.f : 0.f, 1.f);
+
+    Track track;
+    track.BuildOffline(reloaded.ok ? reloaded : map, world);
+
+    // 交叉点从上往下打：先打到 8 m 的桥面，不是下面的路。
+    const RayHit onDeck = world.Raycast({0.f, 30.f, 0.f}, {0.f, -1.f, 0.f}, 40.f, kInvalidBody);
+    check(onDeck.hit, "stack: ray from above hits the upper deck", onDeck.hit ? 1.f : 0.f, 1.f);
+    check(onDeck.hit && std::fabs(onDeck.point.y - 8.05f) < 0.1f,
+          "stack: upper deck is the first surface", onDeck.hit ? onDeck.point.y : -99.f, 8.05f);
+    // 桥面之外：只有下层。
+    const RayHit offDeck = world.Raycast({40.f, 30.f, 0.f}, {0.f, -1.f, 0.f}, 40.f, kInvalidBody);
+    check(offDeck.hit && std::fabs(offDeck.point.y - 0.05f) < 0.1f,
+          "stack: lower deck is 8 m below", offDeck.hit ? offDeck.point.y : -99.f, 0.05f);
+
+    check(track.CorridorIdAt({40.f, 0.4f, 0.f}) == 0, "stack: lower point resolves to corridor 0",
+          static_cast<float>(track.CorridorIdAt({40.f, 0.4f, 0.f})), 0.f);
+    check(track.CorridorIdAt({0.f, 8.4f, 40.f}) == 1, "stack: deck point resolves to corridor 1",
+          static_cast<float>(track.CorridorIdAt({0.f, 8.4f, 40.f})), 1.f);
+
+    // 下层开过桥下：不能被打扰（上下两层体互不影响）。
+    Vehicle car;
+    Transform pose;
+    pose.position = {-30.f, 0.55f, 0.f};
+    pose.rotation = QuatFromBasis({0.f, 0.f, -1.f}, {0.f, 1.f, 0.f}, {1.f, 0.f, 0.f});
+    car.Spawn(world, pose, VehicleParams{});
+    const float dt = 1.f / 240.f;
+    float minY = 1e9f;
+    for (int i = 0; i < static_cast<int>(5.f / dt); ++i) {
+        CarInput in;
+        in.throttle = 0.6f;
+        car.Update(in, dt);
+        world.Step(dt);
+        minY = std::min(minY, car.State().transform.position.y);
+    }
+    const float x = car.State().transform.position.x;
+    check(x > 5.f, "stack: car drives under the deck", x, 5.f);
+    check(minY > 0.3f, "stack: car never drops through the lower deck", minY, 0.3f);
+    car.Despawn();
+    return failures;
+}
+
 // Contact friction / raycast surface mu: every backend must report the
 // create-time Coulomb mu on GetFriction, fill RayHit.friction, and mix a
 // pair via GetContactFriction (native or MixFriction fallback).
@@ -1747,6 +1961,18 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
     {
         std::unique_ptr<IPhysicsWorld> sectionWorld = MakeWorld(engine);
         failures += RunTrackSectionTest(*sectionWorld, config);
+    }
+
+    // 5g) pit 走廊：可驶入、进度归属、限速区归属。
+    {
+        std::unique_ptr<IPhysicsWorld> pitWorld = MakeWorld(engine);
+        failures += RunPitCorridorTest(*pitWorld, config);
+    }
+
+    // 5h) 多层走廊：桥下/桥上互不干扰。
+    {
+        std::unique_ptr<IPhysicsWorld> stackWorld = MakeWorld(engine);
+        failures += RunCorridorStackTest(*stackWorld);
     }
 
     // 6) Menu / settings flow (headless, backend-agnostic).
