@@ -3,11 +3,14 @@
 //
 //   mapconv <in_csv_dir> <out.rushmap>     author source -> v3 map + gates
 //   mapconv --verify <in_csv_dir>          structural check only, no output
+//   mapconv --preview <in_csv_dir> <out.svg>  deterministic top-down SVG
 //
 // Layering: tools -> rush::engine only (no direct kvrec include).
 
 import rush.engine.core;
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -222,6 +225,216 @@ int Verify(const apex::MapData& map) {
     return 0;
 }
 
+// ---- 俯视图预览（docs/track-v3.md §9.2）----------------------------------
+// 确定性输出：没有时间戳、没有随机数，同一份作者源跑两次字节完全相同，所以它
+// 能进目检清单也能进 diff。画的东西：走廊中线、剖面外沿、标线、props，以及
+// "某条走廊的中线落进另一条走廊的剖面带里"——这是走廊重叠里唯一真会打架的一种。
+struct PreviewReport {
+    int samples = 0;
+    int overlaps = 0;
+    int props = 0;
+    int markings = 0;
+    float x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
+};
+
+apex::Vec3 PreviewRight(const apex::CorridorSample& a, const apex::CorridorSample& b) {
+    const apex::Vec3 fwd = apex::Normalize(b.position - a.position);
+    const apex::Vec3 right = apex::Normalize(apex::Cross(apex::Vec3{0.f, 1.f, 0.f}, fwd));
+    return apex::LengthSq(right) > 1e-8f ? right : apex::Vec3{1.f, 0.f, 0.f};
+}
+
+// 剖面带的横向区间 [lo, hi]（升序折点的首末 lateral）。左右不对称是常态：
+// 上海夹具的 straight_pit 只在负侧裁到 -8.3，正侧仍然铺到 +30.3。
+struct PreviewBand {
+    float lo = 0.f;
+    float hi = 0.f;
+};
+
+PreviewBand PreviewBandOf(const apex::MapData& map, int section) {
+    PreviewBand band;
+    if (section < 0 || static_cast<size_t>(section) >= map.sections.size()) return band;
+    const std::vector<apex::ProfilePoint>& pts = map.sections[static_cast<size_t>(section)].points;
+    if (pts.empty()) return band;
+    band.lo = pts.front().lateral;
+    band.hi = pts.back().lateral;
+    return band;
+}
+
+// 中线落进别的走廊剖面带（并且高度也对得上）→ 两条走廊在这块地方重叠。
+int CountButterOverlaps(const apex::MapData& map, PreviewReport& report) {
+    int overlaps = 0;
+    for (size_t ci = 0; ci < map.corridors.size(); ++ci) {
+        const apex::Corridor& a = map.corridors[ci];
+        if (a.samples.empty()) continue;
+        for (size_t k = 0; k < a.samples.size(); k += 4) {
+            const apex::Vec3 p = a.samples[k].position;
+            for (size_t cj = 0; cj < map.corridors.size(); ++cj) {
+                if (cj == ci) continue;
+                const apex::Corridor& b = map.corridors[cj];
+                if (b.samples.size() < 2) continue;
+                size_t best = 0;
+                float bestErr = 1e30f;
+                for (size_t m = 0; m < b.samples.size(); ++m) {
+                    const float err = apex::LengthSq(b.samples[m].position - p);
+                    if (err < bestErr) {
+                        bestErr = err;
+                        best = m;
+                    }
+                }
+                const size_t next = best + 1 < b.samples.size() ? best + 1 : best;
+                const apex::Vec3 right = PreviewRight(b.samples[best], b.samples[next]);
+                const float lateral = apex::Dot(p - b.samples[best].position, right);
+                const PreviewBand band = PreviewBandOf(map, b.samples[best].section);
+                if (lateral >= band.lo && lateral <= band.hi &&
+                    std::fabs(p.y - b.samples[best].position.y) < 0.5f) {
+                    ++overlaps;
+                    report.overlaps = overlaps;
+                }
+            }
+        }
+    }
+    return overlaps;
+}
+
+bool WritePreviewSvg(const apex::MapData& map, const std::string& outPath,
+                     PreviewReport& report) {
+    CountButterOverlaps(map, report);
+    for (const apex::Corridor& c : map.corridors) {
+        report.samples += static_cast<int>(c.samples.size());
+        for (const apex::CorridorSample& s : c.samples) {
+            report.x0 = std::min(report.x0, s.position.x);
+            report.x1 = std::max(report.x1, s.position.x);
+            report.z0 = std::min(report.z0, s.position.z);
+            report.z1 = std::max(report.z1, s.position.z);
+        }
+    }
+    report.props = static_cast<int>(map.props.size());
+    report.markings = static_cast<int>(map.markings.size());
+    if (report.samples == 0) return false;
+    // props 也要算进视野：树/看台常常在走廊外沿之外。
+    for (const apex::PropInstance& p : map.props) {
+        report.x0 = std::min(report.x0, p.position.x);
+        report.x1 = std::max(report.x1, p.position.x);
+        report.z0 = std::min(report.z0, p.position.z);
+        report.z1 = std::max(report.z1, p.position.z);
+    }
+
+    constexpr float kSize = 1400.f;
+    constexpr float kMargin = 30.f;
+    const float spanX = std::max(report.x1 - report.x0, 1.f);
+    const float spanZ = std::max(report.z1 - report.z0, 1.f);
+    const float scale = (kSize - 2.f * kMargin) / std::max(spanX, spanZ);
+    const float width = spanX * scale + 2.f * kMargin;
+    const float height = spanZ * scale + 2.f * kMargin;
+    auto px = [&](float x) { return kMargin + (x - report.x0) * scale; };
+    // SVG 的 y 轴朝下，世界 z 朝上：翻转一下，俯视图才和作者的心智模型一致。
+    auto py = [&](float z) { return height - kMargin - (z - report.z0) * scale; };
+
+    FILE* f = std::fopen(outPath.c_str(), "wb");
+    if (!f) return false;
+    std::fprintf(f,
+                 "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%.0f\" height=\"%.0f\" "
+                 "viewBox=\"0 0 %.0f %.0f\">\n",
+                 width, height, width, height);
+    std::fprintf(f, "<rect width=\"100%%\" height=\"100%%\" fill=\"#0d1117\"/>\n");
+    const char* kColors[] = {"#58a6ff", "#f0883e", "#3fb950", "#db61a2"};
+    for (size_t ci = 0; ci < map.corridors.size(); ++ci) {
+        const apex::Corridor& c = map.corridors[ci];
+        if (c.samples.empty()) continue;
+        const char* color = kColors[ci % 4];
+        std::string center, edgeA, edgeB;
+        char buf[160];
+        for (size_t k = 0; k + 1 < c.samples.size(); ++k) {
+            const apex::Vec3 p = c.samples[k].position;
+            const apex::Vec3 right = PreviewRight(c.samples[k], c.samples[k + 1]);
+            const PreviewBand band = PreviewBandOf(map, c.samples[k].section);
+            std::snprintf(buf, sizeof(buf), "%.1f,%.1f ", px(p.x), py(p.z));
+            center += buf;
+            std::snprintf(buf, sizeof(buf), "%.1f,%.1f ", px(p.x + right.x * band.hi),
+                          py(p.z + right.z * band.hi));
+            edgeA += buf;
+            std::snprintf(buf, sizeof(buf), "%.1f,%.1f ", px(p.x + right.x * band.lo),
+                          py(p.z + right.z * band.lo));
+            edgeB += buf;
+        }
+        const bool closed = c.closed;
+        std::fprintf(f,
+                     "<polyline points=\"%s\" fill=\"none\" stroke=\"%s\" stroke-opacity=\"0.35\" "
+                     "stroke-width=\"1\" stroke-dasharray=\"6 6\" %s/>\n",
+                     edgeA.c_str(), color, closed ? "" : "");
+        std::fprintf(f,
+                     "<polyline points=\"%s\" fill=\"none\" stroke=\"%s\" stroke-opacity=\"0.35\" "
+                     "stroke-width=\"1\" stroke-dasharray=\"6 6\"/>\n",
+                     edgeB.c_str(), color);
+        std::fprintf(f,
+                     "<polyline points=\"%s\" fill=\"none\" stroke=\"%s\" stroke-width=\"2.5\"%s/>\n",
+                     center.c_str(), color, closed ? "" : " stroke-dasharray=\"18 8\"");
+    }
+
+    // 标线：按走廊 0 的弧长比例放，长度取 param1（米）转像素。
+    if (!map.corridors.empty() && map.corridors.front().samples.size() > 1) {
+        const apex::Corridor& c = map.corridors.front();
+        for (const apex::Marking& m : map.markings) {
+            const size_t idx = static_cast<size_t>(
+                std::min(static_cast<float>(c.samples.size() - 2),
+                         std::max(0.f, m.startFrac * static_cast<float>(c.samples.size() - 1))));
+            const apex::Vec3 p = c.samples[idx].position;
+            const apex::Vec3 right = PreviewRight(c.samples[idx], c.samples[idx + 1]);
+            const float half = 0.5f * std::max(m.param0, 1.f) * scale;
+            const float len = std::max(m.param1, 0.5f) * scale;
+            std::fprintf(f,
+                         "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"#e6edf3\" "
+                         "stroke-width=\"%.1f\"/>\n",
+                         px(p.x - right.x * 0.5f * std::max(m.param0, 1.f)),
+                         py(p.z - right.z * 0.5f * std::max(m.param0, 1.f)),
+                         px(p.x + right.x * 0.5f * std::max(m.param0, 1.f)),
+                         py(p.z + right.z * 0.5f * std::max(m.param0, 1.f)), len);
+            (void)half;
+        }
+    }
+
+    for (const apex::PropInstance& p : map.props) {
+        std::fprintf(f,
+                     "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"2\" fill=\"#7ee787\" fill-opacity=\"0.8\"/>\n",
+                     px(p.position.x), py(p.position.z));
+    }
+
+    // 重叠点直接标红：预览的价值就在这一眼。
+    for (size_t ci = 0; ci < map.corridors.size(); ++ci) {
+        const apex::Corridor& a = map.corridors[ci];
+        for (size_t k = 0; k < a.samples.size(); k += 4) {
+            const apex::Vec3 p = a.samples[k].position;
+            for (size_t cj = 0; cj < map.corridors.size(); ++cj) {
+                if (cj == ci) continue;
+                const apex::Corridor& b = map.corridors[cj];
+                if (b.samples.size() < 2) continue;
+                size_t best = 0;
+                float bestErr = 1e30f;
+                for (size_t m = 0; m < b.samples.size(); ++m) {
+                    const float err = apex::LengthSq(b.samples[m].position - p);
+                    if (err < bestErr) {
+                        bestErr = err;
+                        best = m;
+                    }
+                }
+                const size_t next = best + 1 < b.samples.size() ? best + 1 : best;
+                const apex::Vec3 right = PreviewRight(b.samples[best], b.samples[next]);
+                const float lateral = apex::Dot(p - b.samples[best].position, right);
+                const PreviewBand band = PreviewBandOf(map, b.samples[best].section);
+                if (lateral >= band.lo && lateral <= band.hi &&
+                    std::fabs(p.y - b.samples[best].position.y) < 0.5f) {
+                    std::fprintf(f,
+                                 "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"3\" fill=\"none\" "
+                                 "stroke=\"#f85149\" stroke-width=\"1.5\"/>\n",
+                                 px(p.x), py(p.z));
+                }
+            }
+        }
+    }
+    std::fclose(f);
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -236,10 +449,30 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (argc == 4 && std::strcmp(argv[1], "--preview") == 0) {
+        const apex::MapData map = apex::LoadMapFromCsvDir(argv[2]);
+        if (!map.ok) {
+            std::fprintf(stderr, "mapconv: failed to load CSV map from '%s'\n", argv[2]);
+            return 1;
+        }
+        if (Verify(map) != 0) return 1;
+        PreviewReport report;
+        if (!WritePreviewSvg(map, argv[3], report)) {
+            std::fprintf(stderr, "mapconv: failed to write '%s'\n", argv[3]);
+            return 1;
+        }
+        std::printf(
+            "mapconv: preview '%s' -> '%s' (%d samples, %d props, %d markings, "
+            "corridor overlaps: %d)\n",
+            argv[2], argv[3], report.samples, report.props, report.markings, report.overlaps);
+        return report.overlaps == 0 ? 0 : 1;
+    }
+
     if (argc != 3) {
         std::fprintf(stderr,
                      "usage: mapconv <in_csv_dir> <out.rushmap>\n"
-                     "       mapconv --verify <in_csv_dir>\n");
+                     "       mapconv --verify <in_csv_dir>\n"
+                     "       mapconv --preview <in_csv_dir> <out.svg>\n");
         return 2;
     }
 

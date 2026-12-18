@@ -316,7 +316,7 @@ assets/maps/<map>/
 | `mapconv <dir> <out>` | 作者源 → v3。转换前跑结构校验，写完再读回**逐段逐字段**比对（材质/剖面/走廊/标线/props/环境/地形/v2 镜像） |
 | `mapconv --verify <dir>` | 只校验作者源，不产出文件（改图后先跑它） |
 | `mapconv --upgrade <dir>` | v2 作者源 → v3：`width/grass/gravel` 合成三段剖面；`decor` → tree props；`buildings` → 内嵌网格 props。**P2 实现**（要它先有 v3 运行时） |
-| `mapconv --preview <dir> <out.svg>` | 俯视图：中线、剖面外沿、标线、实例位置、走廊重叠检查（无窗口目检）。**P4 实现** |
+| `mapconv --preview <dir> <out.svg>` | 俯视图：中线、剖面外沿、标线、实例位置、走廊重叠检查（无窗口目检）。**已实现**（P4 前半） |
 
 校验（错误级，`ValidateMap`）：材质 id 为空/重复、剖面折点未按 lateral 严格升序、
 `profile` 引用不存在、标线/语义区比例越界或倒置、内嵌网格索引越界、地形柱数量不符。
@@ -344,7 +344,7 @@ GeoJSON / KML 折线 → 中线 CSV：Douglas-Peucker 简化（保曲率上界�
 |---|---|
 | `mapconv` 往返 | 全部段写入→读回逐项比对（已实现：材质/剖面/走廊/标线/props/环境/地形/v2 镜像） |
 | `mapconv --verify` | 作者源结构校验（已实现，`ValidateMap`） |
-| `mapconv --preview` | 确定性 SVG 输出，纳入目检清单 |
+| `mapconv --preview`（已实现） | 确定性 SVG（无时间戳/无随机数，连跑两次字节相同）：中线 + 剖面左右外沿（按剖面的真实左右区间，不是对称带宽）+ 标线 + props；重叠检查 = 「某条走廊的中线落进另一条走廊的剖面带且高度对得上」。上海夹具 0 / test_circuit 0；退出码非 0 表示有重叠 |
 | `--drive-test: 断面连续性`（已实现） | 沿主走廊每 10 m、横向取中线与两侧 0.3×半宽，物理射线高度与 `ProfileAt` 期望差 ≤ 3 cm；实测平坦赛道 0.7 mm、8° 倾斜螺旋段 2.0 cm（差值来自"斜盒是平面矩形"这一近似，不是两套几何） |
 | `--drive-test: 材质语义`（已实现） | 同一批采样点的物理表面类必须与材质表的 `surface` 一致（砂石/缓冲分界） |
 | `--drive-test: pit 走廊`（已实现） | 上海夹具：pit 中线 40 个采样点归 pit 走廊、主中线归主走廊；pit 碰撞面与 `ProfileAt` 差 ≤ 3 cm 且表面类为 road；pit 内主赛道进度单调（实测每 20 m 步进 20.0 m，无跳变）；`PitSpeed` 区只在 pit 走廊上；在 pit 里踩油门 7 s 实跑 108 m、偏离中线 ≤ 2.0 m、从不离开走廊 |
@@ -389,7 +389,8 @@ pit / 多层门禁在只有一条走廊的地图（`test_circuit`）上打 `[SKI
 | P1（已完成） | 性能口径切 RPC（`--engine`）+ 断面门禁的表面类断言落地；**静态体合并不做**（见 §11） | `--engine rpc` 全套门禁 1.2 s / 0 failures；三后端兼容扫描仍绿 |
 | P2 | props 统一（建筑管线挂入，已随 P0b 完成）+ `mapconv --upgrade`（v2 作者源 → v3，欠） | 现有 test_circuit 重烘焙后行为不变；旧 v2 CSV 能一键升级 |
 | P3（已完成） | 走廊：pit lane + 多层道路 + `terrain_blend` 作者列 + `CorridorIdAt`/`ForwardAt(corridor)`/`RotationAt` | 上海夹具 pit 可驶入（实跑 108 m 不出走廊）、pit 内主进度单调；8 m 桥面上下互不干扰 |
-| P4 | mapimport + preview | 从一份公开 GeoJSON 出可开的中线 |
+| P4a（已完成） | `mapconv --preview`：确定性俯视 SVG + 走廊重叠检查 | 两张夹具 0 重叠；连跑两次字节相同 |
+| P4b（欠） | `mapimport`：GeoJSON/KML 折线 → 作者源（DP 简化，保曲率上界） | 从一份公开 GeoJSON 出可开的中线 |
 | P5 | Environment（天空/雾/光照统一真源） | 车身光照与本机天空一致 |
 
 欠账（不藏）：`ProjectDistance` 返回最近样品的弧长，进度量化到 4 m 采样间距 —— P3 未做精确投影，限速区与 DRS 边界够用，逐米级遥测不够；`mapconv --upgrade`（v2 作者源 → v3）仍未做。
