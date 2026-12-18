@@ -1759,6 +1759,14 @@ int RunTrackWindingTest(IPhysicsWorld& world) {
     line.material2 = 1;
     map.markings.push_back(line);
 
+    // 天光（V4-P4）：给夹具一份**不同于缺省**的环境，门禁才能证明它确实传到了
+    // 渲染端，而不是恰好等于渲染后端的兜底常量。
+    map.hasEnvironment = true;
+    map.environment = DefaultEnvironment();
+    map.environment.fogDensity = 0.004f;
+    map.environment.skyBottom[2] = 0.42f;
+    map.environment.sunIntensity = 0.5f;
+
     int failures = 0;
     auto check = [&](bool ok, const char* what, float got, float want) {
         std::printf("[%s] %s (got %.3f, target %.3f)\n", ok ? "PASS" : "FAIL", what, got, want);
@@ -1825,6 +1833,40 @@ int RunTrackWindingTest(IPhysicsWorld& world) {
           "winding: tree trunk faces point away from the trunk axis",
           static_cast<float>(trunkInward), 0.f);
     if (flipped > 0) std::printf("[info] worst horizontal normal y = %.3f\n", worstY);
+
+    // ---- V4-P4 天光：渲染端拿到的是地图那份 Environment ----
+    // 这条门禁没法在 headless 里看颜色，能断言的是"这份数据确实到了渲染端"：
+    // 以前 environment.csv 被解析、被往返比对，但渲染后端的清屏色/方向光全是
+    // 写死的常量，所以作者改天光在真机上永远不会发生。
+    const Environment& applied = backend.AppliedEnvironment();
+    auto same = [](float a, float b) { return std::fabs(a - b) <= 1e-6f; };
+    const bool gotCustom = backend.EnvironmentSet() &&
+                           same(applied.fogDensity, map.environment.fogDensity) &&
+                           same(applied.skyBottom[2], map.environment.skyBottom[2]) &&
+                           same(applied.sunIntensity, map.environment.sunIntensity);
+    check(gotCustom, "environment: renderer receives the map's sky",
+          gotCustom ? 1.f : 0.f, 1.f);
+
+    // 没有 environment.csv 的地图：兜底必须是同一个 DefaultEnvironment()，
+    // 不是渲染后端里另写一份常量。
+    {
+        MapData bare = map;
+        bare.hasEnvironment = false;
+        NullBackend fallback;
+        fallback.Init(64, 64, "winding");
+        Track plain;
+        plain.BuildMeshes(bare, fallback);
+        const Environment want = DefaultEnvironment();
+        const Environment& got = fallback.AppliedEnvironment();
+        const bool ok = fallback.EnvironmentSet() && same(got.fogDensity, want.fogDensity) &&
+                        same(got.skyTop[1], want.skyTop[1]) &&
+                        same(got.sunDir[1], want.sunDir[1]);
+        check(ok, "environment: missing environment.csv falls back to DefaultEnvironment",
+              ok ? 1.f : 0.f, 1.f);
+        plain.Dispose(fallback);
+        fallback.Shutdown();
+    }
+
     track.Dispose(backend);
     backend.Shutdown();
     return failures;
