@@ -340,10 +340,17 @@ GeoJSON / KML 折线 → 中线 CSV：Douglas-Peucker 简化（保曲率上界�
 | `--drive-test: 断面连续性`（已实现） | 沿主走廊每 10 m、横向取中线与两侧 0.3×半宽，物理射线高度与 `ProfileAt` 期望差 ≤ 3 cm；实测平坦赛道 0.7 mm、8° 倾斜螺旋段 2.0 cm（差值来自"斜盒是平面矩形"这一近似，不是两套几何） |
 | `--drive-test: 材质语义`（已实现） | 同一批采样点的物理表面类必须与材质表的 `surface` 一致（砂石/缓冲分界） |
 | `--drive-test: pit 走廊` | 驶入 pit 不丢进度、不触发主赛道墙 |
-| `bench: 5.5 km 规模` | 构建耗时预算 + 静态体数量上限断言（当前估算 ≈8k 静态体） |
+| `--engine <name>`（已实现） | `--drive-test` / `--bench` 只跑一个后端。默认三后端全跑（完整门禁），迭代用 `--engine rpc` |
+| `bench: 5.5 km 规模` | 构建耗时预算 + 静态体数量上限断言。口径只认 RPC，落在 P4 的真上海图上（合成环不是真数据，规模断言跟着真图走） |
 | `--dump-scene` | 不变（视觉回归） |
 | `--ui-selftest` / `--net-selftest` | 不受影响（L3 只换 import） |
 | `--map <name>` | 门禁/截图换地图跑同一套用例（`--drive-test --map shanghai_p0`） |
+
+**性能与规模口径只认 RPC。** `qu3e` 是参考实现，`nudge` 是引擎内窄相 + 每步全静态体
+扫描；两者比的是窄相实现，不是赛道管线，所以不作性能指标，RPC 成熟后一并下线。
+同一套 `--drive-test` 的实测：`rpc` 1.2 s、`qu3e` 20.4 s、`nudge` 213.5 s。
+这条口径也取消了 P1 原本的静态体合并：RPC 建满 8k 静态体的开销已经在预算内，
+为 nudge 的扫描成本去合并共线段是给已判死的后端做优化。
 
 断面门禁顺带修掉一个物理后端的老 bug：`qu3e` 与 `rpc` 的单盒（legacy）建体路径
 从来没把 `BodyDesc.userData` 挂到盒子上，而射线命中上报的是**盒子**负载——于是这两个
@@ -367,10 +374,10 @@ GeoJSON / KML 折线 → 中线 CSV：Douglas-Peucker 简化（保曲率上界�
 |---|---|---|
 | P0a | MapData v3 数据层：材质/剖面/走廊/props/环境 + 落盘 + 作者源 + 校验 | `mapconv` 往返与 `--verify` 绿；上海雏形作者源（`assets/maps/shanghai_p0`，含 8° 倾角螺旋段）可烘焙 |
 | P0b（已完成） | L2 `rush.engine.track`：采样/ProfileAt/条带/护栏/标线/地形/props 构建器 + 双消费同源；L3 切 `import`，删 v2 字段、镜像与 v2 作者源 | 上海雏形可开（`--drive-test --map shanghai_p0` 三后端 0 failures）、断面连续性门禁绿 |
-| P1 | 静态体合并（共线/低曲率段放长盒子）+ 5.5 km 规模 bench | 树 >10k 棵不截断；静态体数量与构建耗时过预算（当前每样品 ~12 个体，nudge 后端 drive-test 从 71 s 涨到 185 s 是这笔账） |
-| P2 | props 统一（建筑管线挂入）+ v2 upgrade | 现有 test_circuit 重烘焙后行为不变 |
+| P1（已完成） | 性能口径切 RPC（`--engine`）+ 断面门禁的表面类断言落地；**静态体合并不做**（见 §11） | `--engine rpc` 全套门禁 1.2 s / 0 failures；三后端兼容扫描仍绿 |
+| P2 | props 统一（建筑管线挂入，已随 P0b 完成）+ `mapconv --upgrade`（v2 作者源 → v3，欠） | 现有 test_circuit 重烘焙后行为不变；旧 v2 CSV 能一键升级 |
 | P3 | 走廊：pit lane + 多层道路 | pit 可驶入、进度正确 |
 | P4 | mapimport + preview | 从一份公开 GeoJSON 出可开的中线 |
 | P5 | Environment（天空/雾/光照统一真源） | 车身光照与本机天空一致 |
 
-每期结束都跑全量门禁（drive-test / net / ui / mapconv 往返 / dump-scene）。
+每期结束都跑全量门禁（drive-test / net / ui / mapconv 往返 / dump-scene）。为省时间，兼容扫描（`qu3e` / `nudge`）只在默认地图上跑，RPC 每期跑两张图。

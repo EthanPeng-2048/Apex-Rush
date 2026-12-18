@@ -136,10 +136,12 @@ Apex Rush Online/
 |------|------|
 | （无） | 正常启动菜单 |
 | `--drive-test` | 无头回归：三后端 flat 稳定性 + 赛道，失败则非 0 退出 |
+| `--engine <qu3e\|nudge\|rpc>` | 只跑一个物理后端（配 `--drive-test` / `--bench`）；RPC 是性能参考后端，迭代用它把 4 min 压到 1.2 s |
 | `--bench [cars]` | 分段计时（默认 100 车），对照异步引擎性能 |
+| `--map <name>` | 门禁/截图换地图（`assets/maps/<name>.rushmap`） |
 | `--jitter-probe` | 已摘除（历史调试）；当前走快照速度外推渲染 |
 
-物理后端由配置 `[physics] engine = qu3e \| nudge \| rpc` 切换（默认 qu3e）。
+物理后端由配置 `[physics] engine = qu3e \| nudge \| rpc` 切换（默认 qu3e）。`rpc` 是性能与规模门禁的唯一参考后端；`qu3e`（参考实现）与 `nudge`（引擎内窄相）只做兼容扫描，待 RPC 成熟后下线。
 
 ---
 

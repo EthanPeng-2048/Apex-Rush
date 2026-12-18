@@ -936,8 +936,15 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
                 maxError = error;
                 worstDistance = d;
             }
-            const SurfaceType got = SurfaceFromTag(hit.userData);
-
+            // 物理表面类必须等于命中段的材质 surface —— 砂石/缓冲的分界、
+            // 护栏是不是真的挡得住，都压在这一条上。
+            SurfaceType want = SurfaceType::None;
+            if (expected.material >= 0 &&
+                static_cast<size_t>(expected.material) < mats.size()) {
+                want = static_cast<SurfaceType>(
+                    mats[static_cast<size_t>(expected.material)].surface);
+            }
+            if (SurfaceFromTag(hit.userData) != want) ++classMismatches;
         }
     }
 
@@ -2548,7 +2555,7 @@ int RunRollbackTestForEngine(const char* engine) {
     return failures;
 }
 
-int RunDriveTest(Config& config) {
+int RunDriveTest(Config& config, const char* onlyEngine) {
     int failures = 0;
     std::printf("=== input recognizers ===\n");
     failures += RunInputTest();
@@ -2560,7 +2567,11 @@ int RunDriveTest(Config& config) {
     failures += RunTireAlignTest();
     std::printf("=== aero stability ===\n");
     failures += RunAeroTest();
+    // 三后端全跑 = 完整门禁（默认）；--engine <name> 只跑一个 = 迭代回路。
+    // 性能与规模口径只认 RPC：nudge 引擎内窄相 + 全静态体扫描，qu3e 是
+    // 参考实现，两者都不作为性能指标。
     for (const char* engine : {"qu3e", "nudge", "rpc"}) {
+        if (onlyEngine && std::strcmp(onlyEngine, engine) != 0) continue;
         std::printf("=== physics backend: %s ===\n", engine);
         const auto start = std::chrono::steady_clock::now();
         failures += RunDriveTestForEngine(config, engine);
@@ -2963,6 +2974,10 @@ int main(int argc, char** argv) {
     int benchCars = 16;
     int benchHz = 0;  // 0 = use the configured rate
     const char* benchEngine = nullptr;  // null = all backends
+    // --engine <qu3e|nudge|rpc>: 只跑这一个物理后端。null = 全部。
+    // RPC 是性能口径与规模门禁的唯一参考后端（qu3e/nudge 待 RPC 成熟后移除），
+    // 迭代时用 --engine rpc 换掉三后端全跑。
+    const char* cliEngine = nullptr;
     bool stress = false;
     int stressCars = 120;
     int stressHz = 480;
@@ -3015,6 +3030,8 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') netJoinPort = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--map") == 0 && i + 1 < argc) {
             mapOverride = argv[++i];
+        } else if (std::strcmp(argv[i], "--engine") == 0 && i + 1 < argc) {
+            cliEngine = argv[++i];
         } else if (std::strcmp(argv[i], "--drive-test") == 0) {
             driveTest = true;
         } else if (std::strcmp(argv[i], "--stress") == 0) {
@@ -3053,6 +3070,14 @@ int main(int argc, char** argv) {
             }
         }
     }
+
+    if (cliEngine && std::strcmp(cliEngine, "qu3e") != 0 &&
+        std::strcmp(cliEngine, "nudge") != 0 &&
+        std::strcmp(cliEngine, "rpc") != 0) {
+        std::printf("unknown --engine '%s' (want qu3e|nudge|rpc)\n", cliEngine);
+        return 1;
+    }
+    if (cliEngine && !benchEngine) benchEngine = cliEngine;
 
     // Test/automation mode: never read or write config.rushconf. Tests pin
     // their environment in memory; the user's settings must survive untouched
@@ -3096,7 +3121,7 @@ int main(int argc, char** argv) {
     }
     if (driveTest) {
         rush::JobSystem::Get().Configure(0);
-        return RunDriveTest(config);
+        return RunDriveTest(config, cliEngine);
     }
 #if defined(__EMSCRIPTEN__)
     rush::JobSystem::Get().Configure(0);
