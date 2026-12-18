@@ -147,17 +147,17 @@ bool Equivalent(const apex::MapData& a, const apex::MapData& b, std::string& why
         }
     }
 
-    // ---- markings ----
+    // ---- markings（要素表，V4-P2）----
     if (a.markings.size() != b.markings.size()) {
         why = "markings count";
         return false;
     }
     for (size_t i = 0; i < a.markings.size(); ++i) {
-        if (a.markings[i].kind != b.markings[i].kind ||
-            !SameFloat(a.markings[i].startFrac, b.markings[i].startFrac) ||
-            !SameFloat(a.markings[i].endFrac, b.markings[i].endFrac) ||
-            !SameFloat(a.markings[i].param0, b.markings[i].param0) ||
-            !SameFloat(a.markings[i].param1, b.markings[i].param1)) {
+        const apex::MarkingSegment& x = a.markings[i];
+        const apex::MarkingSegment& y = b.markings[i];
+        if (x.corridor != y.corridor || x.kind != y.kind || x.material != y.material ||
+            x.material2 != y.material2 || !SameFloat(x.u0, y.u0) || !SameFloat(x.u1, y.u1) ||
+            !SameFloat(x.lateral0, y.lateral0) || !SameFloat(x.lateral1, y.lateral1)) {
             why = "marking " + std::to_string(i);
             return false;
         }
@@ -559,6 +559,81 @@ bool WritePreviewSvg(const apex::MapData& map, const std::string& outPath,
                      center.c_str(), color, c.closed ? "" : " stroke-dasharray=\"18 8\"");
     }
 
+    // ---- 细分误差着色（V4-P3）----
+    // 读的是引擎自己那份细分结果（Track::BuildTessellation → Cells()），所以
+    // "预览说够"和"真机说够"是同一个答案，不是另写一套估算。
+    // 着色量取**该段需要切几片**（sliceCount）：1 片 = 这一段的四角本来就共面；
+    // 片数越大，这一段的路面/倾角/带宽变化越急，也就是真机上最容易看出折痕的位置。
+    {
+        apex::Track tess;
+        tess.BuildTessellation(map);
+        const size_t nc = map.corridors.size();
+        std::vector<std::vector<int>> segSlices(nc);
+        std::vector<std::vector<float>> segTwist(nc);
+        for (size_t ci = 0; ci < nc; ++ci) {
+            const size_t n = tess.CorridorAt(static_cast<int>(ci)).samples.size();
+            segSlices[ci].assign(n, 0);
+            segTwist[ci].assign(n, 0.f);
+        }
+        int maxSlices = 0;
+        int hotSegments = 0;
+        for (const apex::TrackCell& cell : tess.Cells()) {
+            if (cell.corridor < 0 || static_cast<size_t>(cell.corridor) >= nc) continue;
+            const size_t n = segSlices[static_cast<size_t>(cell.corridor)].size();
+            if (cell.segment >= n) continue;
+            auto& slices = segSlices[static_cast<size_t>(cell.corridor)][cell.segment];
+            auto& twist = segTwist[static_cast<size_t>(cell.corridor)][cell.segment];
+            slices = std::max(slices, cell.sliceCount);
+            twist = std::max(twist, cell.twist);
+            maxSlices = std::max(maxSlices, cell.sliceCount);
+        }
+        auto heatColor = [](int slices) -> const char* {
+            if (slices <= 1) return "#3fb950";   // 共面，一片就够
+            if (slices <= 3) return "#d29922";
+            if (slices <= 8) return "#f0883e";
+            return "#f85149";                    // 急变段：这里最容易出折痕
+        };
+        for (size_t ci = 0; ci < nc; ++ci) {
+            const apex::TrackCorridor& c = tess.CorridorAt(static_cast<int>(ci));
+            const size_t n = c.samples.size();
+            if (n < 2) continue;
+            std::string run;
+            int runSlices = -1;
+            auto flush = [&]() {
+                if (run.empty()) return;
+                std::fprintf(f,
+                             "<polyline points=\"%s\" fill=\"none\" stroke=\"%s\" "
+                             "stroke-width=\"3\" stroke-opacity=\"0.9\"/>\n",
+                             run.c_str(), heatColor(runSlices));
+                run.clear();
+            };
+            const size_t segCount = c.closed ? n : n - 1;
+            for (size_t k = 0; k < segCount; ++k) {
+                const size_t j = (k + 1 < n) ? k + 1 : 0;
+                const int slices = segSlices[ci][k];
+                if (slices > 3) ++hotSegments;
+                const apex::Vec3& a = c.samples[k].position;
+                const apex::Vec3& b = c.samples[j].position;
+                const int bucket = slices <= 1 ? 1 : (slices <= 3 ? 3 : (slices <= 8 ? 8 : 99));
+                if (bucket != runSlices) {
+                    flush();
+                    runSlices = bucket;
+                    char seg[96];
+                    std::snprintf(seg, sizeof(seg), "%.1f,%.1f ", px(a.x), py(a.z));
+                    run += seg;
+                }
+                char seg[96];
+                std::snprintf(seg, sizeof(seg), "%.1f,%.1f ", px(b.x), py(b.z));
+                run += seg;
+            }
+            flush();
+        }
+        std::fprintf(stderr,
+                     "mapconv: 细分着色：最多 %d 片/格，%d 个样品段需要 >3 片"
+                     "（绿=1 片，黄≤3，橙≤8，红>8）\n",
+                     maxSlices, hotSegments);
+    }
+
     // 墙：要素区间按弧长比例落点，画成一小段横向粗线。
     for (const apex::WallSegment& w : map.walls) {
         const apex::Corridor& c = map.corridors[static_cast<size_t>(w.corridor)];
@@ -592,26 +667,30 @@ bool WritePreviewSvg(const apex::MapData& map, const std::string& outPath,
         }
     }
 
-    // 标线：按走廊 0 的弧长比例放。
-    if (!map.corridors.empty() && map.corridors.front().points.size() > 1) {
-        const apex::Corridor& c = map.corridors.front();
-        const std::vector<float> frac = SampleFractions(c);
-        for (const apex::Marking& m : map.markings) {
-            size_t idx = 0;
-            for (size_t k = 0; k < frac.size(); ++k) {
-                if (frac[k] <= apex::Clampf(m.startFrac, 0.f, 1.f)) idx = k;
-            }
-            const size_t next = (idx + 1) % c.points.size();
-            const apex::Vec3 p = c.points[idx].position;
-            const apex::Vec3 right = PreviewRight(p, c.points[next].position);
-            const float half = 0.5f * std::max(m.param0, 1.f);
-            const float len = std::max(m.param1, 0.5f) * scale;
-            std::fprintf(f,
-                         "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"#e6edf3\" "
-                         "stroke-width=\"%.1f\"/>\n",
-                         px(p.x - right.x * half), py(p.z - right.z * half),
-                         px(p.x + right.x * half), py(p.z + right.z * half), len);
+    // 标线：要素表（V4-P2）——画在走廊的 u0 处，长度按横向范围换算成线宽。
+    for (const apex::MarkingSegment& m : map.markings) {
+        if (m.corridor < 0 ||
+            static_cast<size_t>(m.corridor) >= map.corridors.size()) {
+            continue;
         }
+        const apex::Corridor& c = map.corridors[static_cast<size_t>(m.corridor)];
+        if (c.points.size() < 2) continue;
+        const std::vector<float> frac = SampleFractions(c);
+        size_t idx = 0;
+        for (size_t k = 0; k < frac.size(); ++k) {
+            if (frac[k] <= apex::Clampf(m.u0, 0.f, 1.f)) idx = k;
+        }
+        const size_t next = (idx + 1) % c.points.size();
+        const apex::Vec3 p = c.points[idx].position;
+        const apex::Vec3 right = PreviewRight(p, c.points[next].position);
+        const float mid = 0.5f * (m.lateral0 + m.lateral1);
+        const float half = 0.5f * std::fabs(m.lateral1 - m.lateral0);
+        std::fprintf(f,
+                     "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" "
+                     "stroke=\"#e6edf3\" stroke-opacity=\"0.85\" stroke-width=\"%.1f\"/>\n",
+                     px(p.x + right.x * (mid - half)), py(p.z + right.z * (mid - half)),
+                     px(p.x + right.x * (mid + half)), py(p.z + right.z * (mid + half)),
+                     std::max(2.0f * half * scale, 2.f));
     }
 
     for (const apex::PropInstance& p : map.props) {

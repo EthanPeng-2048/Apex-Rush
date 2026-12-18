@@ -15,7 +15,8 @@
 //      leaves a 700 m straight as two knots, but the ENGINE carries one profile
 //      per knot segment, so a coarse knot spacing leaves the author nowhere to
 //      hang a banking/width change. Collinear subdivision costs nothing;
-//   6. write track.csv / sections.csv / materials.csv, ready for `mapconv`.
+//   6. write the v4 author source directly (centerline / profile / bands / materials
+//      / markings), ready for `mapconv`（V4-P3：不再产 v3 的 track.csv + sections.csv）。
 //
 // Layering: tools -> rush::engine only.
 
@@ -245,20 +246,55 @@ double RingLength(const std::vector<Point>& pts) {
     return total;
 }
 
-// ---- 作者源写出 -------------------------------------------------------------
-const char* kSections = R"(# profile_name, lateral, dh, material
-# 默认断面：7.5 m 半宽的沥青 + 路缘 + 沥青缓冲 + 草地。导入只给中线，断面要作者调。
-main,-30.300,-0.3500,grass
-main,-20.300,-0.2000,asphalt_runoff
-main,-8.300,-0.0600,kerb
-main,-7.500,-0.1000,line
-main,-7.250,-0.0967,asphalt
-main,0.000,0.0000,asphalt
-main,7.250,-0.0967,line
-main,7.500,-0.1000,kerb
-main,8.300,-0.0600,asphalt_runoff
-main,20.300,-0.2000,grass
-main,30.300,-0.3500,grass
+// ---- 作者源写出（v4 参数场）-------------------------------------------------
+//
+// 导入只给中线，剖面的形状是作者的事——但在 v4 里那是**一组参数**，不是一条
+// 折线：`--profile` 选一个预设（default / narrow），其余由作者在 profile.csv
+// 里改。v3 的 sections.csv 已经不存在了（docs/track-v4.md §4.5）。
+struct ProfilePreset {
+    const char* name;
+    apex::ProfileParams params;
+};
+
+std::vector<ProfilePreset> ProfilePresets() {
+    apex::ProfileParams wide;      // 默认：7.25 m 半宽 + 路缘 + 12 m 沥青缓冲
+    wide.halfWidthL = 7.25f;
+    wide.halfWidthR = 7.25f;
+    wide.lineWidth = 0.25f;
+    wide.camber = 0.0967f;
+    wide.kerbWidth = 0.8f;
+    wide.kerbRise = 0.04f;
+    wide.runoffInnerL = 12.f;
+    wide.runoffInnerR = 12.f;
+    wide.runoffOuterL = 10.f;
+    wide.runoffOuterR = 10.f;
+    wide.runoffDropInL = 0.14f;
+    wide.runoffDropInR = 0.14f;
+    wide.runoffDropOutL = 0.15f;
+    wide.runoffDropOutR = 0.15f;
+    wide.blend = 30.f;
+
+    apex::ProfileParams narrow = wide;   // 卡丁/街道赛：6 m 半宽 + 草缓冲
+    narrow.halfWidthL = 6.f;
+    narrow.halfWidthR = 6.f;
+    narrow.runoffInnerL = 6.f;
+    narrow.runoffInnerR = 6.f;
+    narrow.runoffOuterL = 8.f;
+    narrow.runoffOuterR = 8.f;
+
+    return {{"default", wide}, {"narrow", narrow}};
+}
+
+const char* kBands = R"(# role, material   (顺序即契约；宽度为 0 的带等于不存在)
+runoff_l_outer,grass
+runoff_l_inner,asphalt_runoff
+kerb_l,kerb
+line_l,line
+asphalt,asphalt
+line_r,line
+kerb_r,kerb
+runoff_r_inner,asphalt_runoff
+runoff_r_outer,grass
 )";
 
 const char* kMaterials = R"(# id, friction, restitution, r, g, b, a, alt_period, alt_r, alt_g, alt_b, alt_a, surface
@@ -319,7 +355,7 @@ int main(int argc, char** argv) {
 
     double tolerance = 1.5;
     double step = 50.0;
-    std::string profile = "main";
+    std::string profile = "default";
     for (int i = 3; i < argc; ++i) {
         if (std::strcmp(argv[i], "--tolerance") == 0 && i + 1 < argc) {
             tolerance = std::atof(argv[++i]);
@@ -379,19 +415,74 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::string track;
-    track += "# x, z, y, profile[, corridor[, closed]]   (imported by mapimport)\n";
-    char line[200];
-    for (const Point& p : knots) {
-        std::snprintf(line, sizeof(line), "%.3f,%.3f,%.3f,%s\n", p.x, p.y, p.z, profile.c_str());
-        track += line;
+    const std::vector<ProfilePreset> presets = ProfilePresets();
+    const ProfilePreset* preset = nullptr;
+    for (const ProfilePreset& p : presets) {
+        if (profile == p.name) preset = &p;
+    }
+    if (!preset) {
+        std::fprintf(stderr, "mapimport: 未知 --profile '%s'（可用：", profile.c_str());
+        for (const ProfilePreset& p : presets) std::fprintf(stderr, " %s", p.name);
+        std::fprintf(stderr, "）\n");
+        return 2;
     }
 
-    const std::string trackPath = outDir + "/track.csv";
-    const std::string sectionsPath = outDir + "/sections.csv";
+    std::string centerlineCsv =
+        "# x, z, y, corridor, closed, terrain_blend   (v4 author source)\n";
+    char line[220];
+    for (const Point& p : knots) {
+        std::snprintf(line, sizeof(line), "%.3f,%.3f,%.3f,main,%d,1\n", p.x, p.y, p.z,
+                      closed ? 1 : 0);
+        centerlineCsv += line;
+    }
+
+    // profile.csv：一帧就够（导入不知道哪里该收窄/倾斜），作者再往上加关键帧。
+    std::string profileCsv = "# corridor, u, key=value ...   未写的参数继承上一关键帧\n";
+    profileCsv += "main,0";
+    const struct {
+        const char* key;
+        float value;
+    } kFields[] = {
+        {"half_width_l", preset->params.halfWidthL},
+        {"half_width_r", preset->params.halfWidthR},
+        {"line_w", preset->params.lineWidth},
+        {"camber", preset->params.camber},
+        {"bank_deg", preset->params.bankDeg},
+        {"kerb_w", preset->params.kerbWidth},
+        {"kerb_h", preset->params.kerbRise},
+        {"runoff_in_l", preset->params.runoffInnerL},
+        {"runoff_in_r", preset->params.runoffInnerR},
+        {"runoff_out_l", preset->params.runoffOuterL},
+        {"runoff_out_r", preset->params.runoffOuterR},
+        {"runoff_drop_in_l", preset->params.runoffDropInL},
+        {"runoff_drop_in_r", preset->params.runoffDropInR},
+        {"runoff_drop_out_l", preset->params.runoffDropOutL},
+        {"runoff_drop_out_r", preset->params.runoffDropOutR},
+        {"blend", preset->params.blend},
+    };
+    for (const auto& field : kFields) {
+        std::snprintf(line, sizeof(line), ",%s=%g", field.key, field.value);
+        profileCsv += line;
+    }
+    profileCsv += "\n";
+
+    // 起跑线（1.2 m 深的格子）：弧长区间要按圈长换算。
+    std::string markingsCsv =
+        "# corridor, u0, u1, kind, lateral0, lateral1, material[, material2]\n";
+    const double lap = std::max(knotLength, 1.0);
+    std::snprintf(line, sizeof(line), "main,0,%.6f,checker,%.2f,%.2f,marking,marking_dark\n",
+                  1.2 / lap, -static_cast<double>(preset->params.halfWidthL),
+                  static_cast<double>(preset->params.halfWidthR));
+    markingsCsv += line;
+
+    const std::string centerlinePath = outDir + "/centerline.csv";
+    const std::string profilePath = outDir + "/profile.csv";
+    const std::string bandsPath = outDir + "/bands.csv";
     const std::string materialsPath = outDir + "/materials.csv";
-    if (!WriteText(trackPath, track) || !WriteText(sectionsPath, kSections) ||
-        !WriteText(materialsPath, kMaterials)) {
+    const std::string markingsPath = outDir + "/markings.csv";
+    if (!WriteText(centerlinePath, centerlineCsv) || !WriteText(profilePath, profileCsv) ||
+        !WriteText(bandsPath, kBands) || !WriteText(materialsPath, kMaterials) ||
+        !WriteText(markingsPath, markingsCsv)) {
         std::fprintf(stderr,
                      "mapimport: cannot write into '%s' (create the directory first)\n",
                      outDir.c_str());
@@ -400,12 +491,11 @@ int main(int argc, char** argv) {
 
     std::printf(
         "mapimport: %zu rings, using ring #%zu (%zu points) -> %zu knots "
-        "(tolerance %.2f m), length %.0f m -> %.0f m, %s\n"
-        "mapimport: wrote %s, %s, %s\n"
-        "mapimport: 这里是 v3 作者源（折线）——v4 引擎不读它，下一步要走一次升级：\n"
-        "mapimport:   mapconv --upgrade %s <v4_dir> && mapconv <v4_dir> assets/maps/<name>.rushmap\n",
-        rings.size(), best, centerline.size(), knots.size(), tolerance, rawLength,
-        knotLength, closed ? "closed" : "open", trackPath.c_str(),
-        sectionsPath.c_str(), materialsPath.c_str(), outDir.c_str(), outDir.c_str());
+        "(tolerance %.2f m), length %.0f m -> %.0f m, %s, profile '%s'\n"
+        "mapimport: wrote centerline.csv / profile.csv / bands.csv / materials.csv / "
+        "markings.csv (v4 作者源，直接可烘)\n"
+        "mapimport:   mapconv %s assets/maps/<name>.rushmap\n",
+        rings.size(), best, centerline.size(), knots.size(), tolerance, rawLength, knotLength,
+        closed ? "closed" : "open", preset->name, outDir.c_str());
     return 0;
 }

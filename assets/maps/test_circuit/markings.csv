@@ -1,2 +1,3 @@
-# kind, start_frac, end_frac, param0, param1
-start_finish,0.0000,0.0000,15.00,1.20
+# corridor, u0, u1, kind, lateral0, lateral1, material[, material2]   (v4 P2 要素表)
+# checker = 起跑格：横向按约 0.55 m 一格交替两个材质；1.2 m 深 / 15 m 宽
+main,0.0000,0.0003,checker,-7.5,7.5,marking,marking_dark

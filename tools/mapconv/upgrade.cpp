@@ -13,6 +13,7 @@ import rush.engine.track;
 #include <fstream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -492,9 +493,11 @@ int UpgradeV3ToV4(const std::string& inDir, const std::string& outDir) {
 
     // ---- 输出 ----
     fs::create_directories(out, ec);
-    // 其余文件格式没变，原样带过去（materials/markings/zones/props/terrain/environment）。
-    for (const char* name : {"materials.csv", "markings.csv", "zones.csv", "props.csv",
-                             "terrain.csv", "environment.csv"}) {
+    // 其余文件格式没变，原样带过去（materials/zones/props/terrain/environment）。
+    // markings.csv 不在其中：v3 的标线是"比例点 + 宽/长两个魔法参数"，v4 P2 起是
+    // 要素表（走廊 + 弧长区间 + 横向范围 + 材质），下面单独翻译。
+    for (const char* name : {"materials.csv", "zones.csv", "props.csv", "terrain.csv",
+                             "environment.csv"}) {
         if (fs::exists(in / name, ec)) {
             fs::copy_file(in / name, out / name, fs::copy_options::overwrite_existing, ec);
             if (ec) {
@@ -525,6 +528,74 @@ int UpgradeV3ToV4(const std::string& inDir, const std::string& outDir) {
 
     int keyframes = 0;
     int wallRows = 0;
+    int markingRows = 0;
+    {
+        // 主赛道弧长：v3 标线的比例要换成**区间**（[u0,u1]），得有长度。
+        // 用折点弦长和近似（闭环补上末点→首点）：标线只有一两米长，1% 的长度
+        // 误差对应 1 cm 的线宽误差。
+        float mainLength = 0.f;
+        if (!v3.corridors.empty()) {
+            const V3Corridor& m = v3.corridors.front();
+            for (size_t k = 0; k + 1 < m.knots.size(); ++k) {
+                const float dx = m.knots[k + 1].x - m.knots[k].x;
+                const float dz = m.knots[k + 1].z - m.knots[k].z;
+                mainLength += std::sqrt(dx * dx + dz * dz);
+            }
+            if (m.closed && m.knots.size() >= 2) {
+                const float dx = m.knots.front().x - m.knots.back().x;
+                const float dz = m.knots.front().z - m.knots.back().z;
+                mainLength += std::sqrt(dx * dx + dz * dz);
+            }
+        }
+        // v3 标线 → 要素表。start_finish 是唯一在两份数据里真用过的种类：
+        // param0 = 宽（米）、param1 = 长（米）→ checker 的横向范围 + 弧长区间。
+        // drs_line / sector_line 在 v3 里画的是"整条路宽、沿 u 长 param1"，照原样
+        // 翻成 solid；"横向中心偏移"（param0）在 v3 的绘制里根本没被用上。
+        float asphHalfL = 8.f, asphHalfR = 8.f;
+        if (!v3.corridors.empty() && !v3.corridors.front().knots.empty()) {
+            const auto it = fitted.find(v3.corridors.front().knots.front().section);
+            if (it != fitted.end()) {
+                asphHalfL = it->second.params.halfWidthL;
+                asphHalfR = it->second.params.halfWidthR;
+            }
+        }
+        std::ifstream markingIn(in / "markings.csv");
+        std::ofstream markingOut(out / "markings.csv", std::ios::binary | std::ios::trunc);
+        markingOut << "# corridor, u0, u1, kind, lateral0, lateral1, material[, material2]\n";
+        markingOut.precision(9);
+        std::string line;
+        while (std::getline(markingIn, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::vector<std::string> f;
+            {
+                std::stringstream ss(line);
+                std::string fld;
+                while (std::getline(ss, fld, ',')) f.push_back(fld);
+            }
+            if (f.size() < 3 || mainLength <= 1.f) continue;
+            const std::string kind = f[0];
+            const float startFrac = std::stof(f[1]);
+            const float p0 = f.size() >= 4 ? std::stof(f[3]) : 0.f;
+            const float p1 = f.size() >= 5 ? std::stof(f[4]) : 0.f;
+            float u0 = apex::Clampf(startFrac, 0.f, 1.f);
+            float u1 = apex::Clampf(startFrac + p1 / mainLength, 0.f, 1.f);
+            if (!(u1 > u0)) u1 = std::min(1.f, u0 + std::max(p1, 0.5f) / mainLength);
+            if (!(u1 > u0)) continue;
+            if (kind == "start_finish") {
+                const float half = apex::Clampf(p0, 1.f, 2.f * std::min(asphHalfL, asphHalfR)) * 0.5f;
+                markingOut << "main," << u0 << ',' << u1 << ",checker," << -half << ',' << half
+                           << ",marking,marking_dark\n";
+            } else if (kind == "drs_line" || kind == "sector_line") {
+                markingOut << "main," << u0 << ',' << u1 << ",solid," << -asphHalfL << ','
+                           << asphHalfR << ",marking\n";
+            } else {
+                std::fprintf(stderr, "upgrade: markings.csv 未知 kind '%s'，跳过\n",
+                             kind.c_str());
+                continue;
+            }
+            ++markingRows;
+        }
+    }
     {
         std::ofstream centerline(out / "centerline.csv", std::ios::binary | std::ios::trunc);
         std::ofstream profile(out / "profile.csv", std::ios::binary | std::ios::trunc);
@@ -653,12 +724,12 @@ int UpgradeV3ToV4(const std::string& inDir, const std::string& outDir) {
     }
 
     std::printf(
-        "upgrade: %s -> %s (%zu sections, %d profile keyframes, %d wall rows)\n"
+        "upgrade: %s -> %s (%zu sections, %d profile keyframes, %d wall rows, %d markings)\n"
         "upgrade: 主赛道拟合残差 max |dh| = %.4f m（断面 '%s'，阈值 %.2f m）\n"
         "upgrade: 支路拟合残差   max |dh| = %.4f m（断面 '%s'，阈值 %.2f m）\n",
-        inDir.c_str(), outDir.c_str(), v3.sections.size(), keyframes, wallRows, worstMain,
-        worstMainSection.c_str(), kMainResidualLimit, worstOther, worstOtherSection.c_str(),
-        kOtherResidualLimit);
+        inDir.c_str(), outDir.c_str(), v3.sections.size(), keyframes, wallRows, markingRows,
+        worstMain, worstMainSection.c_str(), kMainResidualLimit, worstOther,
+        worstOtherSection.c_str(), kOtherResidualLimit);
     if (worstMain > kMainResidualLimit || worstOther > kOtherResidualLimit) {
         std::fprintf(stderr,
                      "upgrade: 拟合残差超限：参数场表达不了这条折线（多半是多层缓冲/堤坡）。"

@@ -1488,6 +1488,9 @@ int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config) {
                 const float lat = Dot(p - center, right);
                 const ProfileHit hit = track.ProfileAt(ci, d, lat);
                 if (!hit.inside) continue;
+                // 开放走廊（pit）的两端：投影脚被钳在端点，along 不小，那个"面"
+                // 其实不存在（pit 平台只从 z=60 开始），别拿它当路面。
+                if (std::fabs(Dot(p - center, fwd)) > 1.0f) continue;
                 const float dist = LengthSq(p - center);
                 if (!found || dist < bestDist) {
                     found = true;
@@ -1542,6 +1545,153 @@ int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config) {
           static_cast<float>(brokeThrough), 0.f);
     check(worstMargin > 0.02f, "terrain: keeps a gap under the road", worstMargin, 0.02f);
     check(cliff == 0, "terrain: no cliff at the corridor edge", static_cast<float>(cliff), 0.f);
+
+    // ---- V4-P2 标线：每条标线都必须落在可驶表面上 ----
+    // 标线是要素（走廊 × u 区间 × 横向范围），横向范围以米给出。带宽沿 u 收窄
+    // 时，要素按"区间内并集"钳位，最窄的那一段就会越出路面——v3 的 DrsLine 是
+    // 拿 sample.right 直接横过去的，越没越界根本没人知道。这条查的就是这个。
+    int markingProbes = 0;
+    int markingOffRoad = 0;
+    float worstMarkingLat = 0.f;
+    for (const MarkingStrip& strip : track.Markings()) {
+        const TrackCorridor& c = track.CorridorAt(strip.corridor);
+        if (c.samples.empty()) continue;
+        const float d0 = strip.u0 * c.length;
+        const float d1 = strip.u1 * c.length;
+        for (int s = 0; s <= 4; ++s) {
+            const float d = d0 + (d1 - d0) * (static_cast<float>(s) / 4.f);
+            for (int q = 0; q <= 4; ++q) {
+                const float lat = strip.lateral0 + (strip.lateral1 - strip.lateral0) *
+                                                       (static_cast<float>(q) / 4.f);
+                const ProfileHit hit = track.ProfileAt(strip.corridor, d, lat);
+                ++markingProbes;
+                if (!hit.inside) {
+                    ++markingOffRoad;
+                    worstMarkingLat = std::max(worstMarkingLat, std::fabs(lat - hit.lateral));
+                }
+            }
+        }
+    }
+    std::printf("[info] markings: %d 个采样点，%d 个落在剖面之外（最大越界 %.2f m）\n",
+                markingProbes, markingOffRoad, worstMarkingLat);
+    check(markingProbes > 0, "markings: every marking element expands into strips",
+          static_cast<float>(markingProbes), 1.f);
+    check(markingOffRoad == 0, "markings: stay on the drivable surface",
+          static_cast<float>(markingOffRoad), 0.f);
+
+    // ---- V4-P2 地形外延：平台外沿不再有台阶 ----
+    // P0 是"平台底下 20 cm 薄壳 + 一圈平肩"，草地因此永远比路肩外沿低 20 cm；
+    // P2 换成解析外延（继续最外带的坡度），外沿两侧必须接上。
+    int apronProbes = 0;
+    int apronSteps = 0;
+    float worstApronStep = 0.f;
+    int worstApronCi = -1;
+    int worstApronSide = -1;
+    float worstApronD = 0.f;
+    float worstApronEdge = 0.f;
+    float worstApronTerrain = 0.f;
+    float worstApronX = 0.f;
+    float worstApronZ = 0.f;
+    float worstApronAllow = 0.f;
+    for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+        const TrackCorridor& c = track.CorridorAt(ci);
+        for (size_t i = 0; i < c.samples.size(); i += 5) {
+            const float d = c.samples[i].distance;
+            const Vec3 center = track.PositionAt(ci, d);
+            const Vec3 right = Normalize(Cross(up, track.ForwardAt(ci, d)));
+            for (int side = 0; side < 2; ++side) {
+                const float edgeLat = track.EdgeLateralAt(ci, d, side == 0);
+                const ProfileHit edge = track.ProfileAt(ci, d, edgeLat);
+                if (!edge.inside) continue;
+                // 探针放在外沿外 1.0 m：外沿本身是按插值剖面算的，而地形按离散
+                // 样品算，弯道上两者差 ±0.2 m 属于采样不确定度（那里确实有路面
+                // 盖着）。1 m 之外就不在不确定度里了，落差必须只剩带自身的坡。
+                const Vec3 p = center + right * (edgeLat + (side == 0 ? -1.0f : 1.0f));
+                // 落在**别的样品**的平台底下（宽度沿 u 变化时，插值出来的外沿可能
+                // 已经在相邻样品的地盘里）就跳过：那里确实有路面盖着，地面本来就
+                // 该在路面下 20 cm，不是台阶。
+                if (track.CorridorIdAt(p, 1.5f) >= 0) continue;
+                const float terrainY = track.TerrainHeightAt(p.x, p.z);
+                const float stepDrop = edge.height - terrainY;
+                // 允许的落差 = "最外带自己的坡度走 0.25 m" + 6 cm。外延的定义就是
+                // 顺着这条带的坡继续，所以带本身就是竖直落差的地方（gravel=0 的
+                // 零宽带）本来就该有落差；这条门禁罚的是**多出来的**台阶。
+                const ProfileHit inward =
+                    track.ProfileAt(ci, d, edgeLat + (side == 0 ? 0.5f : -0.5f));
+                float bandSlope = 0.f;
+                if (inward.inside) {
+                    const float dl = std::fabs(inward.lateral - edge.lateral);
+                    if (dl > 1e-3f) bandSlope = std::fabs((inward.height - edge.height) / dl);
+                }
+                // +5 mm 是数值余量：外沿横向位置本身按插值剖面算，这里的点
+                // 落在采样不确定度边上，落差正好等于允许值时不该判失败。
+                const float allow =
+                    0.065f + std::min(bandSlope, 1.f) * 1.0f + kTerrainApronDroop;
+                ++apronProbes;
+                if (stepDrop > allow) {
+                    ++apronSteps;
+                    if (stepDrop > worstApronStep) {
+                        worstApronStep = stepDrop;
+                        worstApronCi = ci;
+                        worstApronSide = side;
+                        worstApronD = d;
+                        worstApronEdge = edge.height;
+                        worstApronTerrain = terrainY;
+                        worstApronX = p.x;
+                        worstApronZ = p.z;
+                        worstApronAllow = allow;
+                    }
+                }
+            }
+        }
+    }
+    std::printf("[info] apron: %d 个外沿采样，%d 个有台阶（最大 %.3f m，允许 %.3f；ci=%d "
+                "side=%d d=%.1f edge=%.2f terrain=%.2f at (%.1f,%.1f)）\n",
+                apronProbes, apronSteps, worstApronStep, worstApronAllow, worstApronCi,
+                worstApronSide, worstApronD, worstApronEdge, worstApronTerrain, worstApronX,
+                worstApronZ);
+    check(apronProbes > 100, "terrain: apron sampled at the platform edge",
+          static_cast<float>(apronProbes), 100.f);
+    check(apronSteps == 0, "terrain: apron meets the platform edge (no step)", worstApronStep,
+          0.06f);
+
+    // ---- V4-P2 唯一表面函数：剖面内 / 外延 / 远景三种情况都由它给答案 ----
+    int surfaceProbes = 0;
+    int surfaceInside = 0;
+    int surfaceOutside = 0;
+    float worstSurface = 0.f;
+    for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+        const TrackCorridor& c = track.CorridorAt(ci);
+        for (size_t i = 0; i < c.samples.size(); i += 9) {
+            const float d = c.samples[i].distance;
+            const Vec3 center = track.PositionAt(ci, d);
+            const Vec3 right = Normalize(Cross(up, track.ForwardAt(ci, d)));
+            const float reach = track.ProfileReach(ci, d);
+            for (float lat = -reach - 40.f; lat <= reach + 40.f; lat += 4.f) {
+                const Vec3 p = center + right * lat;
+                const SurfacePoint sp = track.SurfacePointAt(p);
+                float expect = 0.f;
+                if (sp.onProfile) {
+                    expect = track
+                                 .ProfileAt(sp.corridor, track.ProjectDistance(sp.corridor, p),
+                                            sp.lateral)
+                                 .height;
+                    ++surfaceInside;
+                } else {
+                    expect = track.TerrainHeightAt(p.x, p.z);
+                    ++surfaceOutside;
+                }
+                ++surfaceProbes;
+                worstSurface = std::max(worstSurface, std::fabs(sp.height - expect));
+            }
+        }
+    }
+    std::printf("[info] surface: %d 个探针（剖面内 %d / 外延 %d），最大不一致 %.4f m\n",
+                surfaceProbes, surfaceInside, surfaceOutside, worstSurface);
+    check(surfaceOutside > 50, "surface: outside the platform resolves to terrain",
+          static_cast<float>(surfaceOutside), 50.f);
+    check(worstSurface <= 0.02f, "surface: one function for road, apron and terrain",
+          worstSurface, 0.02f);
     return failures;
 }
 
@@ -1597,12 +1747,16 @@ int RunTrackWindingTest(IPhysicsWorld& world) {
     tree.scale = 1.f;
     map.props.push_back(tree);
 
-    Marking line;
-    line.kind = MarkingKind::StartFinish;
-    line.startFrac = 0.f;
-    line.endFrac = 0.f;
-    line.param0 = 6.f;
-    line.param1 = 1.f;
+    // 标线要素（V4-P2：走廊 + u 区间 + 横向范围 + 材质），起跑格跨整个沥青宽。
+    MarkingSegment line;
+    line.corridor = 0;
+    line.kind = MarkingKind::Checker;
+    line.u0 = 0.f;
+    line.u1 = 0.01f;
+    line.lateral0 = -4.f;
+    line.lateral1 = 4.f;
+    line.material = 0;    // asphalt，只是"能过校验"，颜色不参与绕序门禁
+    line.material2 = 1;
     map.markings.push_back(line);
 
     int failures = 0;

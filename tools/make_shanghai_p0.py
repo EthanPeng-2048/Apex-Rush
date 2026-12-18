@@ -1,38 +1,46 @@
 #!/usr/bin/env python3
-"""Authoring tool for the Shanghai P0 fixture (v3 author source).
+"""Authoring tool for the Shanghai P0 fixture (v4 author source).
 
-注意：本脚本产的是 **v3 作者源**（track.csv + sections.csv）。引擎从 V4-P0 起只读
-v4 参数场，所以产物要先过 `mapconv --upgrade <out> <out_v4>` 才能进 `mapconv`；
-`assets/maps/shanghai_p0/` 里现在是升级后的 v4 源（P3 会把本脚本改成直产参数场）。
+产物是 **v4 作者源**，直接进 `mapconv`（不再有 track.csv/sections.csv，也不需要
+`--upgrade`）：docs/track-v4.md §4.5。
 
-Produces a v3 author-source directory: one closed main corridor whose first
-corner is a *tightening spiral* (radius 95 -> 65 -> 45 m over the same 90°), so
-the banked cross-section has something real to do. The lap closes exactly by
-construction: four right-hand 90° corners turn the heading 360°, and the two
-return straights are derived from the authored ones plus the measured corner
-displacements — no numeric solve, no fudge factors.
+    centerline.csv / profile.csv / bands.csv / walls.csv / markings.csv
+    materials.csv / zones.csv / environment.csv / props.csv / terrain.csv
 
-A second, OPEN corridor is the pit lane (`corridors[1]`): it runs parallel to
-the main straight at PIT_X, flush against a trimmed main section (`straight_pit`
-cuts the left run-off/grass away over the pit's arc-length range, and the pit
-section covers that same band), with a garage-side wall and a Zone{PitSpeed}.
-That is the authoring pattern real pit lanes need: pit geometry is a corridor of
-its own, and the main profile gives up the band it occupies.
+一条闭合主走廊 + 一条开放的维修道（pit）。第一个弯是**收紧螺旋**（半径 95→80→65→
+55→45→45 m，同一 90° 内），倾角沿弯一路升到 8° 再降回 4°，出弯回到 0° —— 这件事
+现在由 profile.csv 的关键帧表达，弯里不再有"每档一个具名断面"的台阶：bank_deg 是
+u 的连续函数（相邻关键帧之间逐参数 smoothstep），所以倾角是真的斜面，而不是每换
+一次断面就折一道。
+
+倾角变化时**缓冲带顶面保持水平**（v3 就是这么写的：草地/沥青缓冲一律在 -0.20，
+倾角让路缘抬起来），所以 runoff_drop_in_* 随倾角变化：drop = 0.14 + tan(bank)*7.5
+（左）与 0.14 - tan(bank)*7.5（右），这也是右内侧缓冲带在倾角大时出现负落差的原因。
+
+The lap closes exactly by construction: four right-hand 90° corners turn the
+heading 360°, and the two return straights are derived from the authored ones
+plus the measured corner displacements — no numeric solve, no fudge factors.
+
+维修道是与主赛道**并排的第二条走廊**（corridors[1]）：主赛道剖面在 pit 的弧长区间
+里把左外侧缓冲让出去（宽度写 0 = 那条带不存在），两条走廊因此边对边相接；pit 的
+隔离墙是 walls.csv 的一行要素，不再横在剖面里。
 
 Usage: python tools/make_shanghai_p0.py   (writes assets/maps/shanghai_p0/)
 """
 import math
 import os
-
-OUT_DIR = os.path.join(os.path.dirname(__file__), "..", "assets", "maps", "shanghai_p0")
+import shutil
 
 # Road + band geometry, shared by every section (meters).
 HALF_ROAD = 7.5      # asphalt half width
 KERB = 0.8           # kerb strip at the asphalt edge
 LINE = 0.25          # white edge line, inboard of the kerb
 CROWN = 0.10         # center-to-edge road crown (dh at the edge)
+KERB_RISE = 0.04     # kerb top relative to the line's outer edge
+RUNOFF_SINK = 0.10   # runoff surface below the asphalt edge
 
 WALL = 0.6             # 护栏厚度（米）
+WALL_HEIGHT = 1.2
 
 STRAIGHT_STEP = 25.0   # knot spacing on straights
 ARC_STEP_DEG = 7.5     # knot spacing on arcs
@@ -42,98 +50,164 @@ LINK_STRAIGHT = 240.0
 BACK_STRAIGHT = 620.0
 
 # Pit lane (corridors[1]). Left of the running direction on the main straight,
-# which means negative x there. The main profile is trimmed to `straight_pit`
-# over [PIT_FROM, PIT_TO] so the two cross-sections meet edge to edge.
+# which means negative x there. The main profile gives up its left run-off
+# over [TRIM_FROM, TRIM_TO] so the two cross-sections meet edge to edge.
 PIT_X = -14.6
+PIT_HALF = 3.9         # pit lane asphalt half width
+PIT_LINE = 0.5         # pit lane edge line
+PIT_RUNOFF_R = 1.8     # asphalt run-off between pit lane and main track
 PIT_FROM = 60.0
 PIT_TO = 600.0
 TRIM_FROM = 50.0
 TRIM_TO = 600.0
+PIT_WALL_THICKNESS = 0.3
 
+KNOT_MERGE_TOL = 5e-4   # 相邻折点参数差小于 1 mm 就是同一个断面（合成一个关键帧）
 
-def pit_profile():
-    """维修道断面（外→内，lateral +right 朝主赛道方向）。
+OUT_DIR = os.path.join(os.path.dirname(__file__), "..", "assets", "maps", "shanghai_p0")
+BACKUP_DIR = os.path.join(os.environ.get("TEMP", "."), "apex_verify", "baseline-shanghai_p0")
+MAP_AUTHOR_FILES = ("centerline.csv", "profile.csv", "bands.csv", "walls.csv", "markings.csv",
+                    "zones.csv", "props.csv", "terrain.csv", "materials.csv",
+                    "environment.csv")
 
-    中线在维修道沥青中心（x = PIT_X）。外墙一层隔离墙，靠主赛道一侧是缓冲带，
-    末端折点与主赛道裁边后的边缘同高（-0.06），两条走廊因此边对边相接。
-    """
-    return [
-        (-15.70, -0.35, "grass"),          # x = -30.3，与主赛道外草边同位同高
-        (-13.00, -0.35, "grass"),
-        (-4.60, -0.35, "wall"),            # 隔离墙：这一段横跨 0.3 m，竖直挤出
-        (-4.30, -0.32, "line"),
-        (-3.90, -0.10, "asphalt"),         # 维修道沥青：±3.9 m
-        (0.00, 0.00, "asphalt"),
-        (3.90, -0.10, "line"),
-        (4.50, -0.08, "asphalt_runoff"),   # 与主赛道之间的沥青缓冲带
-        (6.30, -0.06, "asphalt_runoff"),   # 接 straight_pit 的左边缘
-    ]
+PROFILE_FIELDS = [
+    "half_width_l", "half_width_r", "line_w", "camber", "bank_deg", "kerb_w", "kerb_h",
+    "runoff_in_l", "runoff_in_r", "runoff_out_l", "runoff_out_r", "runoff_drop_in_l",
+    "runoff_drop_in_r", "runoff_drop_out_l", "runoff_drop_out_r", "blend",
+]
 
 # Corner 1 is the spiral (radius tightens, bank ramps 2 -> 8 -> back down); the
-# others are plain right-handers that peak at 4 deg. Every profile change is one
-# 2-degree notch, because a section switch only interpolates across ONE sample.
+# others are plain right-handers that peak at 4 deg. Each entry is one arc with
+# a constant bank; the profile field is now just a keyframe on the ramp.
 CORNERS = [
-    [("bank2", 15.0, 95.0), ("bank4", 15.0, 80.0), ("bank6", 15.0, 65.0),
-     ("bank8", 15.0, 55.0), ("bank6", 15.0, 45.0), ("bank4", 15.0, 45.0)],
-    [("bank2", 30.0, 85.0), ("bank4", 30.0, 85.0), ("bank2", 30.0, 85.0)],
-    [("bank2", 30.0, 70.0), ("bank4", 30.0, 70.0), ("bank2", 30.0, 70.0)],
-    [("bank2", 30.0, 55.0), ("bank4", 30.0, 55.0), ("bank2", 30.0, 55.0)],
+    [(2.0, 12.0, 18.0, 15.0, 95.0), (4.0, 12.0, 18.0, 15.0, 80.0),
+     (6.0, 12.0, 18.0, 15.0, 65.0), (8.0, 10.0, 20.0, 15.0, 55.0),
+     (6.0, 12.0, 18.0, 15.0, 45.0), (4.0, 12.0, 18.0, 15.0, 45.0)],
+    [(2.0, 12.0, 18.0, 30.0, 85.0), (4.0, 12.0, 18.0, 30.0, 85.0),
+     (2.0, 12.0, 18.0, 30.0, 85.0)],
+    [(2.0, 12.0, 18.0, 30.0, 70.0), (4.0, 12.0, 18.0, 30.0, 70.0),
+     (2.0, 12.0, 18.0, 30.0, 70.0)],
+    [(2.0, 12.0, 18.0, 30.0, 55.0), (4.0, 12.0, 18.0, 30.0, 55.0),
+     (2.0, 12.0, 18.0, 30.0, 55.0)],
 ]
 
 
-def straight_profile(runoff_l, runoff_r, grass_l=10.0, grass_r=10.0, bank_deg=0.0):
-    """断面折线：左外 -> 右外。每折点的 material 是从该点向右那一段的材质。"""
-    bank = math.tan(math.radians(bank_deg))
-    pts = []
+def straight_params(runoff_l=12.0, runoff_r=12.0, bank_deg=0.0, trim_left=False):
+    """一条直道断面的意图参数。
 
-    def road_side(lateral):
-        # Camber: crown toward the middle, plus the bank tilt (inside edge lower).
-        # `+ 0.0` turns -0.0 into 0.0 so the authored column has no "-0.0000".
-        return -CROWN * (abs(lateral) / HALF_ROAD) - bank * lateral + 0.0
+    缓冲带的顶面是水平的（不跟倾角走），落差才跟着倾角变：路缘外沿在
+    `+tan(bank)*HALF_ROAD`（左）/ 它的相反数（右）处，缓冲带顶面固定在
+    `-(CROWN + RUNOFF_SINK)`，于是
 
-    def add(lateral, dh, mat):
-        pts.append((lateral, dh, mat))
+        drop_in_l = KERB_RISE + RUNOFF_SINK + tan(bank)*HALF_ROAD
+        drop_in_r = KERB_RISE + RUNOFF_SINK - tan(bank)*HALF_ROAD
 
-    # 外侧草地 -> 护栏 -> 沥青缓冲 -> 路缘：护栏是"surface=wall"的剖面段，
-    # 构建器竖直挤出 1.2 m，两侧都要有（只给一侧会出现"围栏不全"）。
-    add(-(HALF_ROAD + KERB + runoff_l + WALL + grass_l), -CROWN - 0.35, "grass")
-    add(-(HALF_ROAD + KERB + runoff_l + WALL), -CROWN - 0.30, "wall")
-    add(-(HALF_ROAD + KERB + runoff_l), -CROWN - 0.10, "asphalt_runoff")
-    add(-(HALF_ROAD + KERB), road_side(-HALF_ROAD) + 0.04, "kerb")
-    add(-HALF_ROAD, road_side(-HALF_ROAD), "line")
-    add(-(HALF_ROAD - LINE), road_side(-HALF_ROAD + LINE), "asphalt")
-    add(0.0, road_side(0.0), "asphalt")
-    add(HALF_ROAD - LINE, road_side(HALF_ROAD - LINE), "line")
-    add(HALF_ROAD, road_side(HALF_ROAD), "kerb")
-    add(HALF_ROAD + KERB, road_side(HALF_ROAD) + 0.04, "asphalt_runoff")
-    add(HALF_ROAD + KERB + runoff_r, -CROWN - 0.10, "wall")
-    add(HALF_ROAD + KERB + runoff_r + WALL, -CROWN - 0.30, "grass")
-    add(HALF_ROAD + KERB + runoff_r + WALL + grass_r, -CROWN - 0.35, "grass")
-    return pts
+    trim_left：把左外侧缓冲让给 pit 走廊（宽度 0 = 那条带不存在）。
+    """
+    slope = math.tan(math.radians(bank_deg))
+    base = KERB_RISE + RUNOFF_SINK
+    return {
+        "half_width_l": HALF_ROAD - LINE,
+        "half_width_r": HALF_ROAD - LINE,
+        "line_w": LINE,
+        "camber": CROWN,
+        "bank_deg": bank_deg,
+        "kerb_w": KERB,
+        "kerb_h": KERB_RISE,
+        "runoff_in_l": 0.0 if trim_left else runoff_l,
+        "runoff_in_r": runoff_r,
+        "runoff_out_l": 0.0,
+        "runoff_out_r": 0.0,
+        "runoff_drop_in_l": 0.0 if trim_left else base + slope * HALF_ROAD,
+        "runoff_drop_in_r": base - slope * HALF_ROAD,
+        "runoff_drop_out_l": 0.0,
+        "runoff_drop_out_r": 0.0,
+        "blend": 30.0,
+    }
 
 
-_straight = straight_profile(12.0, 12.0)
-SECTIONS = {
-    "straight": _straight,
-    # 维修道区间：左侧路肩外的护栏/缓冲带/草地让给 pit 走廊，剖面从左边缘开始
-    # （索引 3 = 第一个非路肩折点，见 straight_profile 的书写顺序）。
-    "straight_pit": _straight[3:],
-    "wide": straight_profile(20.0, 20.0),
-    # 倾角按 2 度一档：剖面切换的过渡只有一个样品（4 m），一档 8 度就是一道
-    # 真实斜坡（7.5 m 处高度差 1.0 m / 4 m = 26% 横坡变化），真机上像台阶。
-    "bank2": straight_profile(12.0, 18.0, bank_deg=2.0),
-    "bank4": straight_profile(12.0, 18.0, bank_deg=4.0),
-    "bank6": straight_profile(12.0, 18.0, bank_deg=6.0),
-    "bank8": straight_profile(10.0, 20.0, bank_deg=8.0),
-    "pit": pit_profile(),
-}
+def pit_params():
+    """维修道断面：一条走廊自己的参数场。
+
+    v3 的 pit 折线里那条 0.4 m 宽的"线"其实是斜坡肩、两侧边线宽还不一样
+    （左 0.4 / 右 0.6），v4 的 line_w 只有一条，取 0.5（已知欠账，见
+    docs/track-v4.md §11）。右侧 1.8 m 的沥青缓冲带比路面高 2 cm。
+    """
+    return {
+        "half_width_l": PIT_HALF,
+        "half_width_r": PIT_HALF,
+        "line_w": PIT_LINE,
+        "camber": CROWN,
+        "bank_deg": 0.0,
+        "kerb_w": 0.0,
+        "kerb_h": 0.0,
+        "runoff_in_l": 0.0,
+        "runoff_in_r": PIT_RUNOFF_R,
+        "runoff_out_l": 0.0,
+        "runoff_out_r": 0.0,
+        "runoff_drop_in_l": 0.0,
+        "runoff_drop_in_r": -0.02,
+        "runoff_drop_out_l": 0.0,
+        "runoff_drop_out_r": 0.0,
+        "blend": 30.0,
+    }
+
+
+def hermite(p0, p1, p2, p3, u):
+    """Chord-length-bounded Hermite — must match Track::Resample in the engine."""
+    def sub(a, b):
+        return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+    def ln(a):
+        return math.sqrt(a[0] ** 2 + a[1] ** 2 + a[2] ** 2)
+
+    def nrm(a):
+        l = ln(a)
+        return (a[0] / l, a[1] / l, a[2] / l) if l > 1e-6 else (0.0, 0.0, 0.0)
+
+    chord = max(ln(sub(p2, p1)), 1e-4)
+    d0, d1 = sub(p2, p0), sub(p3, p1)
+    m1 = [c * chord for c in nrm(d0)] if ln(d0) ** 2 > 1e-8 else [0.0, 0.0, 0.0]
+    m2 = [c * chord for c in nrm(d1)] if ln(d1) ** 2 > 1e-8 else [0.0, 0.0, 0.0]
+    u2, u3 = u * u, u * u * u
+    return tuple(
+        p1[i] * (2 * u3 - 3 * u2 + 1) + m1[i] * (u3 - 2 * u2 + u)
+        + p2[i] * (-2 * u3 + 3 * u2) + m2[i] * (u3 - u2)
+        for i in range(3))
+
+
+def knot_fractions(points, closed=True):
+    """折点弧长比例（与引擎 KnotFractions 同一个算法：每段 24 份弦长累加）。"""
+    n = len(points)
+    segments = n if closed else n - 1
+    per_knot = [0.0] * n
+
+    def knot(k):
+        if closed:
+            return points[k % n]
+        return points[min(max(k, 0), n - 1)]
+
+    k_sample = 24
+    acc = 0.0
+    for s in range(segments):
+        prev = knot(s)
+        for k in range(1, k_sample + 1):
+            t = k / k_sample
+            cur = hermite(knot(s - 1), knot(s), knot(s + 1), knot(s + 2), t)
+            acc += math.dist(cur, prev)
+            prev = cur
+        if s + 1 < n:
+            per_knot[s + 1] = acc
+    if acc < 1e-3:
+        return [0.0] * n, 0.0
+    return [p / acc for p in per_knot], acc
 
 
 def corner_displacement(start_theta, arcs):
     """Where a corner leaves the path, given only its starting heading."""
     x = z = 0.0
     theta = start_theta
-    for _profile, degrees, radius in arcs:
+    for _bank, _rl, _rr, degrees, radius in arcs:
         n = max(1, int(round(degrees / ARC_STEP_DEG)))
         d_theta = math.radians(degrees) / n
         for _ in range(n):
@@ -150,17 +224,18 @@ class Turtle:
         self.x = 0.0
         self.z = 0.0
         self.theta = 0.0
-        self.knots = []
+        self.knots = []   # (x, z, y, params)
 
-    def forward(self, length, profile, step=STRAIGHT_STEP):
+    def forward(self, length, params, step=STRAIGHT_STEP):
         n = max(1, int(round(length / step)))
         for _ in range(n):
             self.x += math.sin(self.theta) * (length / n)
             self.z += math.cos(self.theta) * (length / n)
-            self.knots.append((self.x, self.z, 0.0, profile))
+            self.knots.append((self.x, self.z, 0.0, params))
 
     def corner(self, arcs):
-        for profile, degrees, radius in arcs:
+        for bank, runoff_l, runoff_r, degrees, radius in arcs:
+            params = straight_params(runoff_l, runoff_r, bank)
             n = max(1, int(round(degrees / ARC_STEP_DEG)))
             d_theta = math.radians(degrees) / n
             for _ in range(n):
@@ -169,7 +244,7 @@ class Turtle:
                 self.x += math.sin(mid) * dist
                 self.z += math.cos(mid) * dist
                 self.theta += d_theta
-                self.knots.append((self.x, self.z, 0.0, profile))
+                self.knots.append((self.x, self.z, 0.0, params))
 
 
 def build():
@@ -182,22 +257,25 @@ def build():
     return_x = LINK_STRAIGHT + sum(d[0] for d in disp)
     assert back > 50.0 and return_x > 50.0, f"degenerate loop: {back=:.0f} {return_x=:.0f}"
 
+    straight = straight_params()
+    wide = straight_params(20.0, 20.0)
     t = Turtle()
-    t.knots.append((0.0, 0.0, 0.0, "straight"))   # start/finish line
-    t.forward(MAIN_STRAIGHT, "straight")
+    t.knots.append((0.0, 0.0, 0.0, straight))   # start/finish line
+    t.forward(MAIN_STRAIGHT, straight)
     t.corner(CORNERS[0])
-    t.forward(LINK_STRAIGHT, "straight")
+    t.forward(LINK_STRAIGHT, straight)
     t.corner(CORNERS[1])
-    t.forward(back, "wide")
+    t.forward(back, wide)
     t.corner(CORNERS[2])
-    t.forward(return_x, "straight")
+    t.forward(return_x, straight)
     t.corner(CORNERS[3])
-    # 维修道区间的主赛道剖面换成裁边版（左外侧让给 pit 走廊）。
+    # 维修道区间的主赛道剖面让出左外侧缓冲（宽度 0，不是换一个具名断面）。
+    trimmed = straight_params(trim_left=True)
     t.knots = [
-        (x, z, y, "straight_pit")
-        if profile == "straight" and abs(x) < 1e-6 and TRIM_FROM <= z <= TRIM_TO
-        else (x, z, y, profile)
-        for x, z, y, profile in t.knots
+        (x, z, y, trimmed)
+        if params is straight and abs(x) < 1e-6 and TRIM_FROM <= z <= TRIM_TO
+        else (x, z, y, params)
+        for x, z, y, params in t.knots
     ]
     # 闭合由 closed=1 表达，末点不重复写首点：两套写法引擎都吃，但只该有一种，
     # 否则"首尾相距一格"会被看成没接上（预览图里就是一道假缝）。
@@ -208,17 +286,12 @@ def build():
     drift = math.degrees(t.theta) % 360.0
     assert min(drift, 360.0 - drift) < 1e-3, f"heading drift {math.degrees(t.theta)}"
 
-    total = 0.0
-    for a, b in zip(t.knots, t.knots[1:]):
-        total += math.hypot(b[0] - a[0], b[1] - a[1])
-    # 末点不再重复写首点，所以收尾那一段要自己加回来，否则自报圈长比引擎少一段。
-    total += math.hypot(t.knots[0][0] - t.knots[-1][0], t.knots[0][1] - t.knots[-1][1])
     pit = [
-        (PIT_X, PIT_FROM, 0.0, "pit"),
-        (PIT_X, 0.5 * (PIT_FROM + PIT_TO), 0.0, "pit"),
-        (PIT_X, PIT_TO, 0.0, "pit"),
+        (PIT_X, PIT_FROM, 0.0, pit_params()),
+        (PIT_X, 0.5 * (PIT_FROM + PIT_TO), 0.0, pit_params()),
+        (PIT_X, PIT_TO, 0.0, pit_params()),
     ]
-    return t.knots, pit, total, back, return_x
+    return t.knots, pit, back, return_x
 
 
 def check_no_self_crossing(knots, min_gap=45.0):
@@ -236,49 +309,95 @@ def check_no_self_crossing(knots, min_gap=45.0):
     return worst
 
 
-def main():
-    knots, pit, total, back, return_x = build()
-    gap = check_no_self_crossing(knots)
-    # pit 与主赛道必须真的并排：任何折点离主赛道太近就是两套几何打架。
-    pit_gap = min(
-        math.hypot(px - mx, pz - mz) for px, pz, _y, _p in pit for mx, mz, _my, _mp in knots
-    )
-    assert pit_gap > 8.0, f"pit lane overlaps the main corridor ({pit_gap:.1f} m)"
-    os.makedirs(OUT_DIR, exist_ok=True)
-    write_track(knots, pit)
-    write_sections()
-    write_materials()
-    write_zones(total, pit)
-    write_markings()
-    write_environment()
-    write_props(knots)
-    posts = write_terrain(knots)
-    print(f"wrote {os.path.normpath(OUT_DIR)}: {len(knots)} + {len(pit)} knots, "
-          f"lap ~{total:.0f} m (back straight {back:.0f} m, return {return_x:.0f} m, "
-          f"clearance {gap:.0f} m, pit clearance {pit_gap:.0f} m, {posts} terrain posts)")
+def fmt(value):
+    """作者源里的数字：最多 4 位小数，去掉多余的 0。"""
+    text = f"{value:.4f}".rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
 
 
-def write_track(knots, pit):
-    path = os.path.join(OUT_DIR, "track.csv")
+def same_params(a, b):
+    return all(abs(a[f] - b[f]) <= KNOT_MERGE_TOL for f in PROFILE_FIELDS)
+
+
+def profile_rows(knots, fracs):
+    """折点意图 → 关键帧：只在**意图变化处**落帧（连续相同的折点合成一帧）。
+
+    倾角的渐变因此横跨整个弯（2°→4°→6°→8°→6°→4°→0°），而不是每 11 m 折一道。
+    """
+    rows = []
+    prev = None
+    for i, k in enumerate(knots):
+        params = k[3]
+        if prev is not None and same_params(prev, params):
+            continue
+        rows.append((fracs[i], params))
+        prev = params
+    return rows
+
+
+def write_centerline(knots, pit):
+    path = os.path.join(OUT_DIR, "centerline.csv")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("# x, z, y, profile[, corridor[, closed]]   (v3 author source)\n")
+        f.write("# x, z, y, corridor, closed, terrain_blend   (v4 author source)\n")
         f.write("# corridors[0] is the closed main lap; y is a centerline height offset\n")
-        for x, z, y, profile in knots:
-            f.write(f"{x:.3f},{z:.3f},{y:.3f},{profile}\n")
+        for x, z, y, _params in knots:
+            f.write(f"{x:.3f},{z:.3f},{y:.3f},main,1,1\n")
         f.write("# pit lane: open corridor, parallel to the main straight\n")
-        for x, z, y, profile in pit:
-            f.write(f"{x:.3f},{z:.3f},{y:.3f},{profile},pit,0\n")
+        for x, z, y, _params in pit:
+            f.write(f"{x:.3f},{z:.3f},{y:.3f},pit,0,1\n")
 
 
-def write_sections():
-    path = os.path.join(OUT_DIR, "sections.csv")
+def write_profile(rows, pit_rows):
+    path = os.path.join(OUT_DIR, "profile.csv")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("# profile_name, lateral, dh, material\n")
-        f.write("# lateral is +right of the running direction. material names the\n")
-        f.write("# segment that STARTS at that point; the last row's id is unused.\n")
-        for name, pts in SECTIONS.items():
-            for lateral, dh, mat in pts:
-                f.write(f"{name},{lateral:.3f},{dh:.4f},{mat}\n")
+        f.write("# corridor, u, key=value ...   未写的参数继承上一关键帧（docs/track-v4.md 4.5）\n")
+        f.write("# 缓冲带顶面水平：runoff_drop_in_* 随倾角变化（左 +、右 -），"
+                "所以右内侧缓冲在大倾角处是负落差\n")
+        for corridor, keys in (("main", rows), ("pit", pit_rows)):
+            prev = None
+            for u, params in keys:
+                fields = [f"{name}={fmt(params[name])}" for name in PROFILE_FIELDS
+                          if prev is None or abs(params[name] - prev[name]) > KNOT_MERGE_TOL]
+                f.write(f"{corridor},{u:.9g}" + "".join("," + x for x in fields) + "\n")
+                prev = params
+    return len(rows) + len(pit_rows)
+
+
+def write_bands():
+    path = os.path.join(OUT_DIR, "bands.csv")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("# role, material   (顺序即契约；宽度为 0 的带等于不存在)\n")
+        f.write("runoff_l_outer,gravel\n")
+        f.write("runoff_l_inner,asphalt_runoff\n")
+        f.write("kerb_l,kerb\n")
+        f.write("line_l,line\n")
+        f.write("asphalt,asphalt\n")
+        f.write("line_r,line\n")
+        f.write("kerb_r,kerb\n")
+        f.write("runoff_r_inner,asphalt_runoff\n")
+        f.write("runoff_r_outer,gravel\n")
+
+
+def write_walls(knots, fracs):
+    """护栏要素：主赛道两侧整圈，维修道区间让左壁给 pit（区间切成两段）。"""
+    path = os.path.join(OUT_DIR, "walls.csv")
+    trim = [i for i, k in enumerate(knots) if k[3]["runoff_in_l"] == 0.0]
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("# corridor, u0, u1, side, offset, height, thickness, material\n")
+        f.write("# 闭环上不跨收尾段：被 pit 打断的左壁写成两行（u0 < u1）\n")
+        if trim:
+            first, last = trim[0], trim[-1]
+            u0 = fracs[first]
+            u1 = fracs[last + 1] if last + 1 < len(fracs) else 1.0
+            if u0 > 1e-6:
+                f.write(f"main,0,{u0:.9g},left,0,{WALL_HEIGHT},{fmt(WALL)},wall\n")
+            if u1 < 1.0 - 1e-6:
+                f.write(f"main,{u1:.9g},1,left,0,{WALL_HEIGHT},{fmt(WALL)},wall\n")
+        else:
+            f.write(f"main,0,1,left,0,{WALL_HEIGHT},{fmt(WALL)},wall\n")
+        f.write(f"main,0,1,right,0,{WALL_HEIGHT},{fmt(WALL)},wall\n")
+        f.write(f"pit,0,1,left,0,{WALL_HEIGHT},{fmt(PIT_WALL_THICKNESS)},wall\n")
+    return len(trim)
 
 
 def write_materials():
@@ -291,7 +410,7 @@ def write_materials():
         ("asphalt_runoff", 0.72, 0.00, 0.30, 0.36, 0.52, 1.0, 12.0, 0.86, 0.88, 0.92, 1.0, "road"),
         ("grass", 0.70, 0.00, 0.24, 0.48, 0.22, 1.0, 0.0, 0.24, 0.48, 0.22, 1.0, "grass"),
         ("gravel", 0.50, 0.00, 0.58, 0.50, 0.36, 1.0, 0.0, 0.58, 0.50, 0.36, 1.0, "gravel"),
-        ("wall", 0.55, 0.12, 0.75, 0.76, 0.78, 1.0, 0.0, 0.75, 0.76, 0.78, 1.0, "wall"),
+        ("wall", 0.55, 0.12, 0.75, 0.76, 0.78, 1.0, 8.0, 0.63, 0.64, 0.67, 1.0, "wall"),
     ]
     path = os.path.join(OUT_DIR, "materials.csv")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -315,12 +434,18 @@ def write_zones(lap, pit):
         f.write(f"# lap length ~{lap:.0f} m\n")
 
 
-def write_markings():
+def write_markings(lap_length):
+    """起跑格：跨整个沥青宽度的横向交替格，沿弧长 1.2 m（v4 标线要素表）。"""
+    u1 = 1.2 / lap_length if lap_length > 0 else 0.0
     path = os.path.join(OUT_DIR, "markings.csv")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("# kind, start_frac, end_frac, param0, param1\n")
-        # Start/finish checker band: full road width, 1.2 m long.
-        f.write(f"start_finish,0.0000,0.0000,{2 * HALF_ROAD:.2f},1.20\n")
+        f.write("# corridor, u0, u1, kind, lateral0, lateral1, material[, material2]   "
+                "(v4 P2 要素表)\n")
+        f.write("# checker = 起跑格：横向按约 0.55 m 一格交替两个材质；"
+                f"1.2 m 深 / {2 * HALF_ROAD:g} m 宽\n")
+        f.write(f"main,0.0000,{u1:.4f},checker,{-HALF_ROAD:g},{HALF_ROAD:g},"
+                f"marking,marking_dark\n")
+    return u1
 
 
 def write_environment():
@@ -384,6 +509,59 @@ def write_props(knots):
                 scale = 0.95 + ((i + k) % 3) * 0.2
                 f.write(f"tree,{x + rx * side * off:.2f},{z + rz * side * off:.2f},"
                         f"0.00,0.00,{scale:.2f}\n")
+
+
+def backup_existing():
+    """把**上一次的产物**备份到一个固定的临时目录，方便回退。
+
+    已经存在的备份不覆盖：连跑两次时，回退点必须还是当初那份真基线，否则"回退"
+    只会回到自己上一次的输出。
+    """
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    saved = 0
+    for name in MAP_AUTHOR_FILES:
+        src = os.path.join(OUT_DIR, name)
+        dst = os.path.join(BACKUP_DIR, name)
+        if os.path.isfile(src) and not os.path.exists(dst):
+            shutil.copy2(src, dst)
+            saved += 1
+    return saved
+
+
+def main():
+    knots, pit, back, return_x = build()
+    gap = check_no_self_crossing(knots)
+    # pit 与主赛道必须真的并排：任何折点离主赛道太近就是两套几何打架。
+    pit_gap = min(
+        math.hypot(px - mx, pz - mz)
+        for px, pz, _y, _p in pit for mx, mz, _my, _mp in knots
+    )
+    assert pit_gap > 8.0, f"pit lane overlaps the main corridor ({pit_gap:.1f} m)"
+    os.makedirs(OUT_DIR, exist_ok=True)
+    saved = backup_existing()
+
+    # 关键帧的 u 必须与引擎对"折点在哪"有同一个答案 → 用同一套弧长比例。
+    fracs, lap = knot_fractions([(k[0], k[2], k[1]) for k in knots])
+    pit_fracs, _pit_lap = knot_fractions([(k[0], k[2], k[1]) for k in pit], closed=False)
+    rows = profile_rows(knots, fracs)
+    pit_rows = profile_rows(pit, pit_fracs)
+
+    write_centerline(knots, pit)
+    keyframes = write_profile(rows, pit_rows)
+    write_bands()
+    trimmed = write_walls(knots, fracs)
+    write_materials()
+    write_zones(lap, pit)
+    mark_u1 = write_markings(lap)
+    write_environment()
+    write_props(knots)
+    posts = write_terrain(knots)
+    print(f"wrote {os.path.normpath(OUT_DIR)}: {len(knots)} + {len(pit)} control points, "
+          f"{keyframes} profile keyframes, lap ~{lap:.0f} m "
+          f"(back straight {back:.0f} m, return {return_x:.0f} m, clearance {gap:.0f} m, "
+          f"pit clearance {pit_gap:.0f} m, {posts} terrain posts, "
+          f"pit trim {trimmed} knots, start/finish checker u=[0,{mark_u1:.5f}])；"
+          f"已备份 {saved} 个旧文件到 {os.path.normpath(BACKUP_DIR)}")
 
 
 if __name__ == "__main__":
