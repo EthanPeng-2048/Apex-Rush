@@ -321,9 +321,17 @@ assets/maps/<map>/
 校验（错误级，`ValidateMap`）：材质 id 为空/重复、剖面折点未按 lateral 严格升序、
 `profile` 引用不存在、标线/语义区比例越界或倒置、内嵌网格索引越界、地形柱数量不符。
 
-### 9.3 mapimport（新工具）
+### 9.3 mapimport（已实现）
 
-GeoJSON / KML 折线 → 中线 CSV：Douglas-Peucker 简化（保曲率上界），保持最小点距；高程可选（缺省取 terrain.csv 的插值）。作者拿到的是可直接 `mapconv` 的目录，工具链其余部分不变。
+`mapimport <in.geojson|in.kml> <out_dir> [--tolerance m] [--step m] [--profile name]`
+
+1. 读文件里**所有**坐标环（GeoJSON LineString/MultiLineString、或 KML `<coordinates>`），取最长的一条当赛道——KML 里通常还带着 pit lane、缓冲区、看台轮廓。
+2. 经纬度 → 本地米：以首点为原点的等距圆柱投影（确定性，几公里内漂移远小于 1 m）。文件里已经是米的投影坐标时不要用它。
+3. Douglas-Peucker（`--tolerance`，缺省 1.5 m）：保留下来的折点**就是**作者源折点，所以作者看到的位置误差就是赛道的位置误差。90° 弯不会被拉直：DP 递归看的是弓高，弓高超过容差就保留点。
+4. 长段切分（`--step`，缺省 50 m）：DP 很乐意把 700 m 直道留成两个折点，但引擎是"一个折点段一个剖面"，折点太稀，作者就没地方挂倾角/宽度变化。共线补点几何上不花钱。
+5. 写 `track.csv`（profile 名可 `--profile`）、默认 `sections.csv` / `materials.csv`，目录可直接 `mapconv`。闭合由首尾点距 <5 m 判定并去掉重复点。
+
+**导入只给中线。** 断面（宽度/倾角/缓冲/路缘）和语义区（DRS/pit 限速）要作者填——真实赛道这些数据不在几何文件里。导入的图跑 `mapconv --verify` 通过、断面连续性门禁 0 失败，说明中线与剖面自洽。
 
 ## 10. 迁移（v2 → v3）
 
@@ -344,6 +352,7 @@ GeoJSON / KML 折线 → 中线 CSV：Douglas-Peucker 简化（保曲率上界�
 |---|---|
 | `mapconv` 往返 | 全部段写入→读回逐项比对（已实现：材质/剖面/走廊/标线/props/环境/地形/v2 镜像） |
 | `mapconv --verify` | 作者源结构校验（已实现，`ValidateMap`） |
+| `mapimport` 往返（已实现） | 把上海夹具的主中线导成 GeoJSON 再导入：124 点 → 63 折点、长度 2314→2312 m、闭合识别正确；产物 `mapconv --verify` 绿、烘焙后 `--drive-test --map import_demo` 0 failures（含断面连续性门禁） |
 | `mapconv --preview`（已实现） | 确定性 SVG（无时间戳/无随机数，连跑两次字节相同）：中线 + 剖面左右外沿（按剖面的真实左右区间，不是对称带宽）+ 标线 + props；重叠检查 = 「某条走廊的中线落进另一条走廊的剖面带且高度对得上」。上海夹具 0 / test_circuit 0；退出码非 0 表示有重叠 |
 | `--drive-test: 断面连续性`（已实现） | 沿主走廊每 10 m、横向取中线与两侧 0.3×半宽，物理射线高度与 `ProfileAt` 期望差 ≤ 3 cm；实测平坦赛道 0.7 mm、8° 倾斜螺旋段 2.0 cm（差值来自"斜盒是平面矩形"这一近似，不是两套几何） |
 | `--drive-test: 材质语义`（已实现） | 同一批采样点的物理表面类必须与材质表的 `surface` 一致（砂石/缓冲分界） |
@@ -390,7 +399,7 @@ pit / 多层门禁在只有一条走廊的地图（`test_circuit`）上打 `[SKI
 | P2 | props 统一（建筑管线挂入，已随 P0b 完成）+ `mapconv --upgrade`（v2 作者源 → v3，欠） | 现有 test_circuit 重烘焙后行为不变；旧 v2 CSV 能一键升级 |
 | P3（已完成） | 走廊：pit lane + 多层道路 + `terrain_blend` 作者列 + `CorridorIdAt`/`ForwardAt(corridor)`/`RotationAt` | 上海夹具 pit 可驶入（实跑 108 m 不出走廊）、pit 内主进度单调；8 m 桥面上下互不干扰 |
 | P4a（已完成） | `mapconv --preview`：确定性俯视 SVG + 走廊重叠检查 | 两张夹具 0 重叠；连跑两次字节相同 |
-| P4b（欠） | `mapimport`：GeoJSON/KML 折线 → 作者源（DP 简化，保曲率上界） | 从一份公开 GeoJSON 出可开的中线 |
+| P4b（已完成） | `mapimport`：GeoJSON/KML 折线 → 作者源（DP + 长段切分 + 等距圆柱投影） | 往返导出自上海夹具中线：长度差 2 m、导入图 `--drive-test` 0 failures。**真·公开数据没验过**：本机到 Overpass 的 TLS 被拦，夹具是自造 GeoJSON |
 | P5 | Environment（天空/雾/光照统一真源） | 车身光照与本机天空一致 |
 
 欠账（不藏）：`ProjectDistance` 返回最近样品的弧长，进度量化到 4 m 采样间距 —— P3 未做精确投影，限速区与 DRS 边界够用，逐米级遥测不够；`mapconv --upgrade`（v2 作者源 → v3）仍未做。

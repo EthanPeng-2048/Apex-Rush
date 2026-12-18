@@ -19,7 +19,7 @@ cmake --build --preset release
 cmake --preset release-static
 cmake --build --preset release-static
 
-# 开发工具（mapconv：CSV → .rushmap）
+# 开发工具（mapconv：CSV → .rushmap；mapimport：GeoJSON/KML → 作者源）
 cmake --preset debug-tools
 cmake --build --preset debug-tools
 
@@ -114,7 +114,7 @@ Apex Rush Online/
 │   ├── src/                 # 实现（含 IPhysicsWorld 三后端适配、input 线程）
 │   └── third_party/         # L1 扁平：exstl · kvrec · qu3e · nudge · rush-physics-core
 ├── third_party/enet/        # 局域网可靠 UDP
-├── tools/                   # mapconv、赛道/模型生成脚本
+├── tools/                   # mapconv / mapimport、赛道/模型生成脚本
 └── docs/                    # 活动文档（见下）
 ```
 

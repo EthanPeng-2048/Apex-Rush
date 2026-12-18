@@ -192,9 +192,10 @@ set_property(SOURCE src/audio/MiniaudioAudio.cpp APPEND PROPERTY COMPILE_OPTIONS
 
 # --- Developer tools (mapconv: CSV -> .rushmap) ------------------------------
 # OFF by default; debug-tools preset turns this on. Release never builds tools.
-option(APEX_BUILD_TOOLS "Build developer tools (mapconv)" OFF)
+option(APEX_BUILD_TOOLS "Build developer tools (mapconv / mapimport)" OFF)
 if(APEX_BUILD_TOOLS)
     add_subdirectory(tools/mapconv)
+    add_subdirectory(tools/mapimport)
 endif()
 
 # --- Tests (ctest --preset release) ------------------------------------------
