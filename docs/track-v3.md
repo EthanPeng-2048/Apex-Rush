@@ -217,6 +217,10 @@ Vec3       PointAt(const Corridor&, const CorridorSample&, float lateral, float 
 
 **绕序是硬规则**：所有四边形按"几何法线 = 传入的着色法线"发三角形（路面这类水平面从**上方**看必须是正面）。rlgl 初始化就开着背面剔除（`glEnable(GL_CULL_FACE)`），绕序反了的后果是整片路面在真机上消失，而 headless 一切正常：导出 OBJ 有面、物理照常能开、断面门禁全绿。这条规则由 `--drive-test` 的绕序门禁盯着（§11），`PushQuad` 的注释里也写了为什么不能按 `(a,b,c)` 顺手发。
 
+**采样间距按曲率自适应**：弦高目标 1 cm（`step = 2*sqrt(2*R*sagitta)`，下限 1.5 m、上限 4 m）。固定 4 m 在 R=45 m 的弯上弦高 4.5 cm、每 4 m 拐 5°，真机上两侧路肩就是肉眼可见的锯齿；门禁 `section: polyline is smooth enough` 盯相邻样品转角 ≤ 4°。间距因此不再均匀——`FindSample` 是二分（按 `samples[].distance`），任何"按 `d / spacing` 取下标"的写法都会在弯道错位。
+
+**地形只许待在路面底下**：地形高度 = 走廊剖面底下 10 cm 的薄壳，向外 30 m 平滑过渡到作者地形高度柱（`Track::TerrainHeightAt`，渲染构建器与门禁读同一份）。取高度时**必须对所有覆盖该点的走廊剖面取最低**，不能只跟"最近样品"——相邻样品的剖面是混合的，两条走廊也可以并排而高度不同（pit 末端旁边就是主赛道缓冲带，差 13 cm）。拿中线高度、或只跟一个样品，都会得到一圈咬进路肩的绿色三角齿，而这在 headless 里完全看不出来。
+
 **归一化必须以中线为锚**：`lateral = 0` 恒对应 `l = 0.5`，左右两侧各自线性映射到
 `[0,0.5]`/`[0.5,1]`。按 `[min,max]` 整体归一化在左右缓冲带不对称时会把中线推走
 （上海和测试赛道都不对称），过渡带里的路面会整体侧移。
@@ -301,7 +305,7 @@ assets/maps/<map>/
   props/<name>.obj # 内嵌网格原型（+ .mtl / .png / .colliders.csv）
   zones.csv        # kind, start_frac, end_frac[, corridor]    kind: drs/pit_speed/sector
   environment.csv  # key, value[, value, value]
-  terrain.csv      # x, z, y
+  terrain.csv      # x, z, y  高度柱。没写就没有地形网格，赛道之外是虚空
 ```
 
 约定：`sections.csv` 的 `material` 写 **id**（不是下标），由导入器解析成索引；
@@ -360,6 +364,8 @@ assets/maps/<map>/
 | `mapconv --preview`（已实现） | 确定性 SVG（无时间戳/无随机数，连跑两次字节相同）：中线 + 剖面左右外沿（按剖面的真实左右区间，不是对称带宽）+ 标线 + props；重叠检查 = 「某条走廊的中线落进另一条走廊的剖面带且高度对得上」。上海夹具 0 / test_circuit 0；退出码非 0 表示有重叠 |
 | `--drive-test: 三角形绕序`（已实现） | 从 `NullBackend` 收回上传过的网格，逐三角形检查：水平面几何法线必须朝上（正面朝上）、树干竖直面必须背离树心。用内存里的小地图（带地形柱与一棵程序化树），有条件门槛防止空转。背景：v3 的条带/标线/地形曾经整片内翻，真机上路面、看台、树干全被剔除 |
 | `mixins` / `mapconv --verify: prop 绕序`（已实现） | 内嵌网格的有符号体积为负＝内外翻，硬失败并指出是哪个 proto（负数只有闭合网格才有意义，开放的薄片体积为 0 不误报） |
+| `--drive-test: 地形覆盖`（已实现） | 沿走廊每 4 个样品、横向每 2 m 取点：地形高度必须低于路面（实测薄壳恒 10 cm、0 穿透），走廊外沿正外侧不许出现悬崖。上海夹具 5459 点、test_circuit 7776 点 |
+| `--drive-test: 折线平滑度`（已实现） | 相邻样品转角 ≤ 4°（实测 test_circuit 2.60°、上海 2.57°；固定 4 m 间距时是 5° 以上，路肩肉眼可见锯齿） |
 | `--drive-test: 闭环收尾段`（已实现） | 最后样品与 `samples[0]` 的中点打射线必须命中：作者源不重复写首点，闭合靠 `closed`，这一段要是没建碰撞体，赛车会在起终点掉进 4 m 的沟里，而按 10 m 步长扫中线的门禁照样全绿 |
 | `--drive-test: 进度精度`（已实现） | 沿主中线每 1 m 取点回投，`ProjectDistance` 的误差 ≤ 0.25 m（实测 0.1 m 量级）；量化回 4 m 采样间距会立刻失败 |
 | `--drive-test: 断面连续性`（已实现） | 沿主走廊每 10 m、横向取中线与两侧 0.3×半宽，物理射线高度与 `ProfileAt` 期望差 ≤ 3 cm；实测平坦赛道 0.7 mm、8° 倾斜螺旋段 2.0 cm（差值来自"斜盒是平面矩形"这一近似，不是两套几何） |
@@ -409,6 +415,8 @@ pit / 多层门禁在只有一条走廊的地图（`test_circuit`）上打 `[SKI
 | P4a（已完成） | `mapconv --preview`：确定性俯视 SVG + 走廊重叠检查 | 两张夹具 0 重叠；连跑两次字节相同 |
 | P4b（已完成） | `mapimport`：GeoJSON/KML 折线 → 作者源（DP + 长段切分 + 等距圆柱投影） | 往返导出自上海夹具中线：长度差 2 m、导入图 `--drive-test` 0 failures。**真·公开数据没验过**：本机到 Overpass 的 TLS 被拦，夹具是自造 GeoJSON |
 | P5 | Environment（天空/雾/光照统一真源） | 车身光照与本机天空一致 |
+
+真机返工记录（都是 headless 全绿、只有上屏才看得见的）：四边形绕序整体内翻（`PushQuad` 发了朝下的面）、程序化树环形顺时针（树干与树冠全内翻）、地形压穿路面、固定间距在弯道上画锯齿、内嵌 prop 网格内外翻。每一条现在都有门禁：绕序、地形覆盖、折线平滑度、`mapconv --verify` 的有符号体积检查。
 
 欠账（不藏）：`mapconv --upgrade`（v2 作者源 → v3）仍未做；P5 Environment 未做。
 

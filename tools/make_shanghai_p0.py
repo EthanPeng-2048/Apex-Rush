@@ -28,6 +28,8 @@ KERB = 0.8           # kerb strip at the asphalt edge
 LINE = 0.25          # white edge line, inboard of the kerb
 CROWN = 0.10         # center-to-edge road crown (dh at the edge)
 
+WALL = 0.6             # 护栏厚度（米）
+
 STRAIGHT_STEP = 25.0   # knot spacing on straights
 ARC_STEP_DEG = 7.5     # knot spacing on arcs
 
@@ -63,12 +65,15 @@ def pit_profile():
         (6.30, -0.06, "asphalt_runoff"),   # 接 straight_pit 的左边缘
     ]
 
-# Corner 1 is the spiral; the others are plain right-handers.
+# Corner 1 is the spiral (radius tightens, bank ramps 2 -> 8 -> back down); the
+# others are plain right-handers that peak at 4 deg. Every profile change is one
+# 2-degree notch, because a section switch only interpolates across ONE sample.
 CORNERS = [
-    [("bank4", 30.0, 95.0), ("bank8", 30.0, 65.0), ("bank8", 30.0, 45.0)],
-    [("bank4", 90.0, 85.0)],
-    [("bank4", 90.0, 70.0)],
-    [("bank4", 90.0, 55.0)],
+    [("bank2", 15.0, 95.0), ("bank4", 15.0, 80.0), ("bank6", 15.0, 65.0),
+     ("bank8", 15.0, 55.0), ("bank6", 15.0, 45.0), ("bank4", 15.0, 45.0)],
+    [("bank2", 30.0, 85.0), ("bank4", 30.0, 85.0), ("bank2", 30.0, 85.0)],
+    [("bank2", 30.0, 70.0), ("bank4", 30.0, 70.0), ("bank2", 30.0, 70.0)],
+    [("bank2", 30.0, 55.0), ("bank4", 30.0, 55.0), ("bank2", 30.0, 55.0)],
 ]
 
 
@@ -85,7 +90,10 @@ def straight_profile(runoff_l, runoff_r, grass_l=10.0, grass_r=10.0, bank_deg=0.
     def add(lateral, dh, mat):
         pts.append((lateral, dh, mat))
 
-    add(-(HALF_ROAD + KERB + runoff_l + grass_l), -CROWN - 0.25, "grass")
+    # 外侧草地 -> 护栏 -> 沥青缓冲 -> 路缘：护栏是"surface=wall"的剖面段，
+    # 构建器竖直挤出 1.2 m，两侧都要有（只给一侧会出现"围栏不全"）。
+    add(-(HALF_ROAD + KERB + runoff_l + WALL + grass_l), -CROWN - 0.35, "grass")
+    add(-(HALF_ROAD + KERB + runoff_l + WALL), -CROWN - 0.30, "wall")
     add(-(HALF_ROAD + KERB + runoff_l), -CROWN - 0.10, "asphalt_runoff")
     add(-(HALF_ROAD + KERB), road_side(-HALF_ROAD) + 0.04, "kerb")
     add(-HALF_ROAD, road_side(-HALF_ROAD), "line")
@@ -94,17 +102,24 @@ def straight_profile(runoff_l, runoff_r, grass_l=10.0, grass_r=10.0, bank_deg=0.
     add(HALF_ROAD - LINE, road_side(HALF_ROAD - LINE), "line")
     add(HALF_ROAD, road_side(HALF_ROAD), "kerb")
     add(HALF_ROAD + KERB, road_side(HALF_ROAD) + 0.04, "asphalt_runoff")
-    add(HALF_ROAD + KERB + runoff_r, -CROWN - 0.10, "grass")
-    add(HALF_ROAD + KERB + runoff_r + grass_r, -CROWN - 0.25, "grass")
+    add(HALF_ROAD + KERB + runoff_r, -CROWN - 0.10, "wall")
+    add(HALF_ROAD + KERB + runoff_r + WALL, -CROWN - 0.30, "grass")
+    add(HALF_ROAD + KERB + runoff_r + WALL + grass_r, -CROWN - 0.35, "grass")
     return pts
 
 
+_straight = straight_profile(12.0, 12.0)
 SECTIONS = {
-    "straight": straight_profile(12.0, 12.0),
-    # 维修道区间：左侧路肩外的缓冲带与草地让给 pit 走廊，剖面从左边缘开始。
-    "straight_pit": straight_profile(12.0, 12.0)[2:],
+    "straight": _straight,
+    # 维修道区间：左侧路肩外的护栏/缓冲带/草地让给 pit 走廊，剖面从左边缘开始
+    # （索引 3 = 第一个非路肩折点，见 straight_profile 的书写顺序）。
+    "straight_pit": _straight[3:],
     "wide": straight_profile(20.0, 20.0),
+    # 倾角按 2 度一档：剖面切换的过渡只有一个样品（4 m），一档 8 度就是一道
+    # 真实斜坡（7.5 m 处高度差 1.0 m / 4 m = 26% 横坡变化），真机上像台阶。
+    "bank2": straight_profile(12.0, 18.0, bank_deg=2.0),
     "bank4": straight_profile(12.0, 18.0, bank_deg=4.0),
+    "bank6": straight_profile(12.0, 18.0, bank_deg=6.0),
     "bank8": straight_profile(10.0, 20.0, bank_deg=8.0),
     "pit": pit_profile(),
 }
@@ -233,9 +248,10 @@ def main():
     write_markings()
     write_environment()
     write_props(knots)
+    posts = write_terrain(knots)
     print(f"wrote {os.path.normpath(OUT_DIR)}: {len(knots)} + {len(pit)} knots, "
           f"lap ~{total:.0f} m (back straight {back:.0f} m, return {return_x:.0f} m, "
-          f"clearance {gap:.0f} m, pit clearance {pit_gap:.0f} m)")
+          f"clearance {gap:.0f} m, pit clearance {pit_gap:.0f} m, {posts} terrain posts)")
 
 
 def write_track(knots, pit):
@@ -314,6 +330,34 @@ def write_environment():
         f.write("sun_dir,0.42,0.78,0.22\n")
         f.write("sun_intensity,1.00\n")
         f.write("ambient,0.32,0.34,0.38\n")
+
+
+def write_terrain(knots, step=50.0, margin=200.0):
+    """高度柱网格：赛道之外要有地面，否则回头看出赛道就是虚空。
+
+    高度取一条平缓起伏（±0.25 m 叠在 -0.7 m 上），底噪比路面外沿（-0.35）低，
+    走廊附近的实际高度由 Track::TerrainHeightAt 贴着剖面算，这里只给远景。
+    """
+    xs = [k[0] for k in knots]
+    zs = [k[1] for k in knots]
+    x0 = math.floor((min(xs) - margin) / step) * step
+    x1 = math.ceil((max(xs) + margin) / step) * step
+    z0 = math.floor((min(zs) - margin) / step) * step
+    z1 = math.ceil((max(zs) + margin) / step) * step
+    path = os.path.join(OUT_DIR, "terrain.csv")
+    posts = 0
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("# x, z, y  (height posts; Track blends the corridor profile into these)\n")
+        gx = x0
+        while gx <= x1 + 1e-6:
+            gz = z0
+            while gz <= z1 + 1e-6:
+                y = -0.70 + 0.25 * math.sin(gx / 180.0) * math.cos(gz / 220.0)
+                f.write(f"{gx:.1f},{gz:.1f},{y:.3f}\n")
+                posts += 1
+                gz += step
+            gx += step
+    return posts
 
 
 def write_props(knots):

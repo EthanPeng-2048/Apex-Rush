@@ -1055,7 +1055,15 @@ int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config) {
                 const float terrainY = track.TerrainHeightAt(p.x, p.z);
                 const float margin = hit.height - terrainY;
                 if (margin < worstMargin) worstMargin = margin;
-                if (terrainY > hit.height - 0.01f) ++brokeThrough;
+                if (terrainY > hit.height - 0.01f) {
+                    if (brokeThrough < 6) {
+                        std::printf("[FAIL] terrain poke ci=%d d=%.1f lat=%.1f road=%.3f "
+                                    "terrain=%.3f at (%.1f, %.1f)\n",
+                                    ci, s.distance, hit.lateral, hit.height, terrainY,
+                                    p.x, p.z);
+                    }
+                    ++brokeThrough;
+                }
             }
             // 走廊外沿正外侧：地形应该紧贴外沿下方一点，不能是悬崖。
             const float outside = reach + 1.f;
