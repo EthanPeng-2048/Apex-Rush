@@ -216,11 +216,43 @@ void PrintSummary(const char* in, const char* out, const apex::MapData& map) {
         map.gridY.size());
 }
 
+// 内嵌网格的绕序：闭合网格的有符号体积为负 = 内外翻。这类数据在 headless 里
+// 一切正常（射线打得中、碰撞对得上、OBJ 导得出来），只有真机上被背面剔除吃掉，
+// 看台/房子变成空壳。所以它在作者源门禁里必须是错误，不是警告。
+bool InvertedMesh(const apex::PropProto& proto, double& volume) {
+    volume = 0.0;
+    const size_t verts = proto.positions.size() / 3;
+    if (verts < 4 || proto.indices.size() < 12) return false;
+    for (size_t k = 0; k + 2 < proto.indices.size(); k += 3) {
+        const size_t ia = proto.indices[k], ib = proto.indices[k + 1], ic = proto.indices[k + 2];
+        if (ia >= verts || ib >= verts || ic >= verts) return false;
+        const double ax = proto.positions[ia * 3], ay = proto.positions[ia * 3 + 1],
+                     az = proto.positions[ia * 3 + 2];
+        const double bx = proto.positions[ib * 3], by = proto.positions[ib * 3 + 1],
+                     bz = proto.positions[ib * 3 + 2];
+        const double cx = proto.positions[ic * 3], cy = proto.positions[ic * 3 + 1],
+                     cz = proto.positions[ic * 3 + 2];
+        volume += (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) +
+                   az * (bx * cy - by * cx)) / 6.0;
+    }
+    return volume < -1e-3;
+}
+
 int Verify(const apex::MapData& map) {
     std::string why;
     if (!apex::ValidateMap(map, why)) {
         std::fprintf(stderr, "mapconv: 结构校验失败: %s\n", why.c_str());
         return 1;
+    }
+    for (const apex::PropProto& proto : map.propProtos) {
+        double volume = 0.0;
+        if (InvertedMesh(proto, volume)) {
+            std::fprintf(stderr,
+                         "mapconv: prop '%s' 的内嵌网格内外翻（有符号体积 %.1f）："
+                         "真机上会被背面剔除吃掉，改成外向绕序再烘焙\n",
+                         proto.name.c_str(), volume);
+            return 1;
+        }
     }
     return 0;
 }

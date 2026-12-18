@@ -985,6 +985,120 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
 }
 
 
+
+// 三角形绕序：水平面必须"从上方看是正面"。
+//
+// 这条门禁是一次真实事故换来的：v3 的条带/标线/地形都用 PushQuad 发四边形，而
+// PushQuad 的绕序让几何法线朝下，同时代码又把**着色**法线翻成 +y——于是光照看着
+// 对、导出 OBJ 有面、物理照常能开、headless 门禁全绿，只有真机上整片路面被
+// rlglInit() 的背面剔除吃掉。headless 场景里唯一能查的就是网格数据本身。
+int RunTrackWindingTest(IPhysicsWorld& world) {
+    MapData map;
+    map.materials = DefaultMaterials();
+    CrossSection deck;
+    deck.name = "deck";
+    deck.points = {{-5.f, 0.f, 0}, {0.f, 0.05f, 0}, {5.f, 0.f, 0}};
+    map.sections.push_back(deck);
+    Corridor main;
+    main.name = "main";
+    main.closed = false;
+    for (float z : {0.f, 20.f, 40.f, 60.f}) main.samples.push_back({{0.f, 0.f, z}, 0});
+    map.corridors.push_back(main);
+    // 地形也走 PushQuad，所以给它一张高度柱网格，别只测条带。
+    map.gridX = {0.f, 25.f, 50.f};
+    map.gridZ = {-25.f, 0.f, 25.f, 50.f, 75.f};
+    map.gridY.assign(map.gridX.size() * map.gridZ.size(), 0.f);
+    // 程序化树（builtin=0）：树冠是近似水平面，树干是竖直面——竖直面靠
+    // "法线是否背离树心"判定，跟水平面是两套判据。
+    PropProto treeProto;
+    treeProto.name = "tree";
+    treeProto.builtin = 0;
+    map.propProtos.push_back(treeProto);
+    PropInstance tree;
+    tree.proto = 0;
+    tree.position = {2.f, 0.f, 30.f};
+    tree.scale = 1.f;
+    map.props.push_back(tree);
+
+    Marking line;
+    line.kind = MarkingKind::StartFinish;
+    line.startFrac = 0.f;
+    line.endFrac = 0.f;
+    line.param0 = 6.f;
+    line.param1 = 1.f;
+    map.markings.push_back(line);
+
+    int failures = 0;
+    auto check = [&](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] %s (got %.3f, target %.3f)\n", ok ? "PASS" : "FAIL", what, got, want);
+        if (!ok) ++failures;
+    };
+
+    std::string why;
+    if (!ValidateMap(map, why)) {
+        std::printf("[FAIL] winding: %s\n", why.c_str());
+        return failures + 1;
+    }
+
+    Track track;
+    track.BuildOffline(map, world);
+    NullBackend backend;
+    backend.Init(64, 64, "winding");
+    track.BuildMeshes(map, backend);
+
+    int horizontal = 0;
+    int flipped = 0;
+    int trunkOutward = 0;
+    int trunkInward = 0;
+    size_t vertices = 0;
+    float worstY = 1.f;
+    const Vec3 treeAxis = tree.position;
+    for (const auto& [handle, mesh] : backend.Meshes()) {
+        (void)handle;
+        vertices += mesh.positions.size();
+        for (size_t k = 0; k + 2 < mesh.indices.size(); k += 3) {
+            const Vec3 a = mesh.positions[mesh.indices[k]];
+            const Vec3 b = mesh.positions[mesh.indices[k + 1]];
+            const Vec3 c = mesh.positions[mesh.indices[k + 2]];
+            const Vec3 n = Normalize(Cross(b - a, c - a));
+            if (std::fabs(n.y) < 0.5f) {
+                // 竖直面：树上只有树干（护栏是双面绘制，不受绕序影响）。法线的水平
+                // 分量必须背离树心，否则树干整圈内翻、真机上直接看不见。
+                const Vec3 centroid = (a + b + c) / 3.f;
+                const Vec3 radial{centroid.x - treeAxis.x, 0.f, centroid.z - treeAxis.z};
+                if (LengthSq(radial) < 0.6f * 0.6f) {
+                    const Vec3 nFlat = Normalize(Vec3{n.x, 0.f, n.z});
+                    if (Dot(nFlat, Normalize(radial)) > 0.f) {
+                        ++trunkOutward;
+                    } else {
+                        ++trunkInward;
+                    }
+                }
+                continue;
+            }
+            ++horizontal;
+            if (n.y <= 0.f) {
+                ++flipped;
+                worstY = std::min(worstY, n.y);
+            }
+        }
+    }
+
+    check(vertices > 100, "winding: track meshes were built",
+          static_cast<float>(vertices), 100.f);
+    check(horizontal > 40, "winding: horizontal faces found", static_cast<float>(horizontal),
+          40.f);
+    check(flipped == 0, "winding: horizontal faces point up (front-facing from above)",
+          static_cast<float>(flipped), 0.f);
+    check(trunkInward == 0 && trunkOutward > 0,
+          "winding: tree trunk faces point away from the trunk axis",
+          static_cast<float>(trunkInward), 0.f);
+    if (flipped > 0) std::printf("[info] worst horizontal normal y = %.3f\n", worstY);
+    track.Dispose(backend);
+    backend.Shutdown();
+    return failures;
+}
+
 // pit 走廊（docs/track-v3.md §6）：独立走廊 + 独立剖面 + Zone{PitSpeed}。主赛道
 // 在同一段弧长上把左外侧让给维修道（straight_pit），两条剖面边对边相接——
 // "pit 能不能开进去"因此是几何问题，不是某处的特判。
@@ -1996,6 +2110,12 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
     {
         std::unique_ptr<IPhysicsWorld> stackWorld = MakeWorld(engine);
         failures += RunCorridorStackTest(*stackWorld);
+    }
+
+    // 5i) 三角形绕序：水平面必须朝上（真机背面剔除的唯一 headless 代理）。
+    {
+        std::unique_ptr<IPhysicsWorld> windingWorld = MakeWorld(engine);
+        failures += RunTrackWindingTest(*windingWorld);
     }
 
     // 6) Menu / settings flow (headless, backend-agnostic).
