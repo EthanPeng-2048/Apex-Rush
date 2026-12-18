@@ -1,7 +1,7 @@
 # 系统架构（现行）
 
 状态：**现行真源**（取代根目录旧 `design.md` 架构章节；玩法需求仍可参考 [history/design-v1.md](history/design-v1.md)）  
-关联：[input.md](input.md) · [rpc-refactor.md](rpc-refactor.md) · [perf-async-engine.md](perf-async-engine.md) · [track-v3.md](track-v3.md) · [history/kvrec-migration.md](history/kvrec-migration.md)
+关联：[input.md](input.md) · [rpc-refactor.md](rpc-refactor.md) · [perf-async-engine.md](perf-async-engine.md) · [track-v4.md](track-v4.md)（赛道现行设计） · [track-v3.md](track-v3.md)（历史） · [history/kvrec-migration.md](history/kvrec-migration.md)
 
 ---
 
@@ -104,13 +104,13 @@ RPC 重构进度与基准见 [rpc-refactor.md](rpc-refactor.md)。
 | 数据 | 格式 | 路径 |
 |------|------|------|
 | 地图 | KVRec v3 → `*.rushmap` | `assets/maps/*.rushmap` |
-| 地图作者源 | CSV 目录（v3，见 [track-v3.md](track-v3.md) §9.1） | `assets/maps/<name>/{track,sections,materials,markings,props,zones,environment,terrain}.csv` + `props/*.obj` |
+| 地图作者源 | CSV 目录（**现行实现 v3**，见 [track-v3.md](track-v3.md) §9.1；目标设计 [track-v4.md](track-v4.md) §4.5，待 V4-P0 起替换） | `assets/maps/<name>/{track,sections,materials,markings,props,zones,environment,terrain}.csv` + `props/*.obj` |
 | 用户配置 | KVRec v2 → `config.rushconf` | EXE 同级（gitignore） |
 | CSV→地图 | `mapconv <csv_dir> <out.rushmap>` / `--verify` | 仅 `debug-tools` 预设 |
 
 赛道几何在 L2 `rush.engine.track`（采样 / 剖面求值 / 网格与静态碰撞构建），L3 只
 `import rush.engine.track` 并调查询面；地图数据模型与作者源导入在 L2 `rush.engine.core`。
-规范见 [track-v3.md](track-v3.md)。
+规范：**现行实现**是 [track-v3.md](track-v3.md)；**目标设计**是 [track-v4.md](track-v4.md)（v3 的「具名断面 + 逐折点引用 + 一个样品混合」已判定为三个真机症状的共同根因，不做 v3 运行时兼容，只留一次性 `--upgrade`）。
 
 迁移已完成；过程记录在 [history/kvrec-migration.md](history/kvrec-migration.md)。
 

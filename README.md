@@ -149,6 +149,7 @@ Apex Rush Online/
 
 | 文档 | 状态 | 内容 |
 |------|------|------|
+| [docs/track-v4.md](docs/track-v4.md) | 现行（设计定稿） | 赛道与地图模型 v4：参数场 + 单一表面函数 + 一次细分双消费 |
 | [docs/architecture.md](docs/architecture.md) | 现行 | 系统分层、模块、异步运行时、三物理后端 |
 | [docs/input.md](docs/input.md) | 已实施 | 统一输入：input 线程、注册表、纯事件总线（无回调） |
 | [docs/rpc-refactor.md](docs/rpc-refactor.md) | P0+P1 已实施；P2 设计稿 | Rush Physics Core 重构与性能 |

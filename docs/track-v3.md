@@ -1,7 +1,7 @@
 # 赛道与地图模型 v3（规范）
 
-状态：**规范（设计定稿，待实现）**。取代 v2 的 `WayPoint` 断面字段、`Decor`/`buildings` 两套并存、L3 `Track` 单体构建。  
-关联：[architecture.md](architecture.md) · [history/kvrec-migration.md](history/kvrec-migration.md)
+状态：**已被 [track-v4.md](track-v4.md) 取代（历史文档）**。v3 的"具名断面 + 逐折点引用 + 一个样品混合"机制已判定为问题根源（护栏横穿路面、发车线折痕、T1 波纹三个症状共用一条根因），v4 不再保留该机制，也不做 v3 运行时兼容。本文只作为实现历史与门禁清单保留。  
+关联：[track-v4.md](track-v4.md)（现行） · [architecture.md](architecture.md) · [history/kvrec-migration.md](history/kvrec-migration.md)
 
 ---
 
