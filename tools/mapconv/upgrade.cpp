@@ -590,7 +590,16 @@ int UpgradeV3ToV4(const std::string& inDir, const std::string& outDir) {
                 ++keyframes;
             }
 
-            // walls.csv：连续同一断面的折点合成一个要素区间，两侧各一行。
+            // walls.csv：先把断面区间摊成候选行，再把**首尾相接且参数相同**的行合并。
+            // 测试赛道每个折点换一次断面名，不合并就是 189 段"看起来各自独立"的墙；
+            // 合并后它是"整圈一堵墙"，这也正是作者的本意。
+            struct WallRow {
+                float u0 = 0.f, u1 = 0.f;
+                int side = 0;
+                float thickness = 0.f;
+                std::string material;
+            };
+            std::vector<WallRow> rows;
             size_t runStart = 0;
             while (runStart < c.knots.size()) {
                 size_t runEnd = runStart + 1;
@@ -605,14 +614,40 @@ int UpgradeV3ToV4(const std::string& inDir, const std::string& outDir) {
                     for (int side = 0; side < 2; ++side) {
                         if (!it->second.wall[side]) continue;
                         if (!(u1 > u0)) continue;
-                        walls << (c.name.empty() ? "main" : c.name) << ',' << u0 << ',' << u1 << ','
-                              << (side == 0 ? "left" : "right") << ",0,1.2,"
-                              << it->second.wallThickness[side] << ','
-                              << it->second.wallMaterial[side] << '\n';
-                        ++wallRows;
+                        WallRow row;
+                        row.u0 = u0;
+                        row.u1 = u1;
+                        row.side = side;
+                        row.thickness = it->second.wallThickness[side];
+                        row.material = it->second.wallMaterial[side];
+                        rows.push_back(row);
                     }
                 }
                 runStart = runEnd;
+            }
+            // 合并必须**按侧**做：候选行是 L0,R0,L1,R1…（每段先左后右），
+            // 不分组的话左侧的相邻行永远被右侧那行隔开，一段也合不了。
+            std::vector<WallRow> merged;
+            for (int side = 0; side < 2; ++side) {
+                for (const WallRow& row : rows) {
+                    if (row.side != side) continue;
+                    const bool joinable =
+                        !merged.empty() && merged.back().side == row.side &&
+                        std::fabs(merged.back().thickness - row.thickness) < 1e-4f &&
+                        merged.back().material == row.material &&
+                        std::fabs(merged.back().u1 - row.u0) < 1e-4f;
+                    if (joinable) {
+                        merged.back().u1 = row.u1;
+                    } else {
+                        merged.push_back(row);
+                    }
+                }
+            }
+            for (const WallRow& row : merged) {
+                walls << (c.name.empty() ? "main" : c.name) << ',' << row.u0 << ',' << row.u1 << ','
+                      << (row.side == 0 ? "left" : "right") << ",0,1.2," << row.thickness << ','
+                      << row.material << '\n';
+                ++wallRows;
             }
         }
     }

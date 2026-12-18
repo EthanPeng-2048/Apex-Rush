@@ -985,7 +985,7 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
     int wallOverRoad = 0;
     for (const WallStrip& strip : track.Walls()) {
         const TrackCorridor& c = track.CorridorAt(strip.corridor);
-        for (size_t k = strip.firstSample; k <= strip.lastSample && k < c.samples.size(); ++k) {
+        for (size_t k = strip.firstSegment; k <= strip.lastSegment && k < c.samples.size(); ++k) {
             const CrossProfile cp = track.BandsAt(strip.corridor, c.samples[k].distance);
             if (!cp.valid) continue;
             // 可驶表面（Road 类）**在该侧**能到多外：墙的内壁必须不比它更靠里。
@@ -1009,6 +1009,35 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
     }
     std::printf("[info] walls: %zu 要素 -> %zu 条带（期望 %d），检查 %d 个样品\n",
                 map.walls.size(), track.Walls().size(), expectedStrips, wallSamples);
+    // 墙不得"一段一段断开"：作者源里首尾相接的两行墙（前一行 u1 ≈ 后一行 u0）
+    // 展开后必须**共用边界段**。按样品归属展开时每行末尾丢一段，189 行的测试赛道
+    // 就成了 189 截断墙——真机上就是"弯道里护栏间歇性断开"。这条按要素核对，
+    // 因为网格只能看出"断了"，看不出断在哪。
+    int wallGaps = 0;
+    for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+        for (int side = 0; side < 2; ++side) {
+            std::vector<std::pair<std::pair<float, float>, const WallStrip*>> seg;
+            for (const WallStrip& strip : track.Walls()) {
+                if (strip.corridor != ci || (strip.left ? 0 : 1) != side) continue;
+                if (strip.wall < 0 || static_cast<size_t>(strip.wall) >= map.walls.size()) continue;
+                const WallSegment& w = map.walls[static_cast<size_t>(strip.wall)];
+                seg.push_back({{w.u0, w.u1}, &strip});
+            }
+            std::sort(seg.begin(), seg.end(),
+                      [](const std::pair<std::pair<float, float>, const WallStrip*>& a,
+                         const std::pair<std::pair<float, float>, const WallStrip*>& b) {
+                          return a.first.first < b.first.first;
+                      });
+            for (size_t k = 0; k + 1 < seg.size(); ++k) {
+                if (std::fabs(seg[k].first.second - seg[k + 1].first.first) > 1e-4f) continue;
+                if (seg[k + 1].second->firstSegment != seg[k].second->lastSegment + 1) {
+                    ++wallGaps;
+                }
+            }
+        }
+    }
+    check(wallGaps == 0, "walls: adjoining elements share the boundary segment",
+          static_cast<float>(wallGaps), 0.f);
     check(static_cast<int>(track.Walls().size()) == expectedStrips,
           "walls: every wall element expands into geometry",
           static_cast<float>(track.Walls().size()), static_cast<float>(expectedStrips));
@@ -1211,6 +1240,98 @@ int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config) {
     }
 
     check(samples > 500, "terrain: sampled under the road", static_cast<float>(samples), 500.f);
+
+    // 网格级穿透：顶点都压在剖面之下不代表三角形也一样。地形是 25 m 的格子，
+    // 路拱/倾角/缓冲带的曲率会让格子的直边"切"进路面——真机上看到的就是
+    // 弯道外侧一块草地浮在路肩上。这条按构建器用的同一个步长复刻网格，
+    // 逐三角形采样比对路面。
+    int meshPokes = 0;
+    float worstMeshPoke = 0.f;
+    float worstPokeX = 0.f, worstPokeZ = 0.f;
+    {
+        const float step = kTerrainMeshStep;
+        const float minX = map.gridX.front(), maxX = map.gridX.back();
+        const float minZ = map.gridZ.front(), maxZ = map.gridZ.back();
+        const size_t cols = static_cast<size_t>((maxX - minX) / step) + 1;
+        const size_t rows = static_cast<size_t>((maxZ - minZ) / step) + 1;
+        std::vector<Vec3> verts(cols * rows);
+        for (size_t r = 0; r < rows; ++r) {
+            for (size_t col = 0; col < cols; ++col) {
+                const float x = std::min(minX + static_cast<float>(col) * step, maxX);
+                const float z = std::min(minZ + static_cast<float>(r) * step, maxZ);
+                verts[r * cols + col] = Vec3{x, track.TerrainHeightAt(x, z), z};
+            }
+        }
+        // 路面高度：该 (x,z) 落在哪条走廊的剖面里，那一层的表面高度。
+        auto roadHeightAt = [&](float x, float z, float& outH, float& outDist) {
+            bool found = false;
+            float best = 0.f;
+            float bestDist = -1.f;
+            for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+                const TrackCorridor& c = track.CorridorAt(ci);
+                if (c.samples.size() < 2) continue;
+                const Vec3 p{x, 0.f, z};
+                const float d = track.ProjectDistance(ci, p);
+                size_t i = 0;
+                float t = 0.f;
+                (void)i;
+                (void)t;
+                const Vec3 center = track.PositionAt(ci, d);
+                const Vec3 fwd = track.ForwardAt(ci, d);
+                const Vec3 right = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, fwd));
+                const float lat = Dot(p - center, right);
+                const ProfileHit hit = track.ProfileAt(ci, d, lat);
+                if (!hit.inside) continue;
+                const float dist = LengthSq(p - center);
+                if (!found || dist < bestDist) {
+                    found = true;
+                    best = hit.height;
+                    bestDist = dist;
+                }
+            }
+            outH = best;
+            outDist = bestDist;
+            return found;
+        };
+        for (size_t r = 0; r + 1 < rows; ++r) {
+            for (size_t col = 0; col + 1 < cols; ++col) {
+                const Vec3 v00 = verts[r * cols + col];
+                const Vec3 v10 = verts[r * cols + col + 1];
+                const Vec3 v01 = verts[(r + 1) * cols + col];
+                const Vec3 v11 = verts[(r + 1) * cols + col + 1];
+                for (int tri = 0; tri < 2; ++tri) {
+                    const Vec3& a = tri == 0 ? v00 : v10;
+                    const Vec3& b = tri == 0 ? v10 : v11;
+                    const Vec3& cc = tri == 0 ? v01 : v11;
+                    for (int i = 1; i < 4; ++i) {
+                        for (int j = 1; j < 4; ++j) {
+                            if (i + j > 4) continue;
+                            const float w1 = static_cast<float>(i) / 4.f;
+                            const float w2 = static_cast<float>(j) / 4.f;
+                            const float w0 = 1.f - w1 - w2;
+                            const float x = a.x * w0 + b.x * w1 + cc.x * w2;
+                            const float z = a.z * w0 + b.z * w1 + cc.z * w2;
+                            const float y = a.y * w0 + b.y * w1 + cc.y * w2;
+                            float roadY = 0.f, dist = 0.f;
+                            if (roadHeightAt(x, z, roadY, dist) && y > roadY - 0.005f) {
+                                ++meshPokes;
+                                const float poke = y - roadY;
+                                if (poke > worstMeshPoke) {
+                                    worstMeshPoke = poke;
+                                    worstPokeX = x;
+                                    worstPokeZ = z;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::printf("[info] terrain mesh: %d 个采样点冒出来，最大 %.3f m at (%.1f, %.1f)\n",
+                meshPokes, worstMeshPoke, worstPokeX, worstPokeZ);
+    check(meshPokes == 0, "terrain: the mesh never rises above the road",
+          static_cast<float>(meshPokes), 0.f);
     check(brokeThrough == 0, "terrain: never pokes through the road surface",
           static_cast<float>(brokeThrough), 0.f);
     check(worstMargin > 0.02f, "terrain: keeps a gap under the road", worstMargin, 0.02f);

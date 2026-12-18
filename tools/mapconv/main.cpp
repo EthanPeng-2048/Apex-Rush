@@ -17,6 +17,8 @@ import rush.engine.track;
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <tuple>
 #include <string>
 #include <vector>
 
@@ -274,6 +276,54 @@ bool InvertedMesh(const apex::PropProto& proto, double& volume) {
     return volume < -1e-3;
 }
 
+// prop 原型必须是**闭合实体**：每条无向边上，两个方向的有向边各出现一次。
+//
+// 有洞的网格在 headless 里一切正常（碰撞体是手写的 box，射线照样打得中，碰撞
+// 门禁全绿），只有真机上从侧面看得见洞——"房子顶棚只能看到一侧、两侧干脆没有"
+// 就是这么来的（屋顶两端少了两块山墙三角）。检 dl 用**位置**而不是索引去数边：
+// loader 按 (位置, uv, 法线) 去重，同一位置在不同面上本来就是不同索引。
+bool MeshEdgeReport(const apex::PropProto& proto, int& openEdges, int& doubledEdges) {
+    openEdges = 0;
+    doubledEdges = 0;
+    const size_t verts = proto.positions.size() / 3;
+    if (verts < 4 || proto.indices.size() < 12) return false;
+    std::map<std::tuple<long long, long long, long long>, int> ids;
+    auto idOf = [&](uint32_t v) {
+        const std::tuple<long long, long long, long long> key{
+            static_cast<long long>(std::llround(proto.positions[v * 3 + 0] * 10000.0)),
+            static_cast<long long>(std::llround(proto.positions[v * 3 + 1] * 10000.0)),
+            static_cast<long long>(std::llround(proto.positions[v * 3 + 2] * 10000.0))};
+        const auto found = ids.find(key);
+        if (found != ids.end()) return found->second;
+        const int id = static_cast<int>(ids.size());
+        ids.emplace(key, id);
+        return id;
+    };
+    std::map<std::pair<int, int>, int> directed;
+    for (size_t k = 0; k + 2 < proto.indices.size(); k += 3) {
+        const int i0 = idOf(proto.indices[k]);
+        const int i1 = idOf(proto.indices[k + 1]);
+        const int i2 = idOf(proto.indices[k + 2]);
+        const int tri[3] = {i0, i1, i2};
+        for (int e = 0; e < 3; ++e) {
+            if (tri[e] == tri[(e + 1) % 3]) continue;   // 退化边
+            ++directed[{tri[e], tri[(e + 1) % 3]}];
+        }
+    }
+    // 一条无向边上，两个方向的用量必须相等。闭合实体里这条恒成立（每个面贡献
+    // 一次），拼在一起的多个实体也一样（相邻盒子的公共边两侧各用一次）——只有
+    // "有洞"或"某面绕序反了"才会出现 1 对 0 或 2 对 1。
+    doubledEdges = 0;
+    for (const auto& [edge, count] : directed) {
+        const auto rev = directed.find({edge.second, edge.first});
+        const int back = rev == directed.end() ? 0 : rev->second;
+        if (count == back) continue;
+        doubledEdges += count > back ? count - back : back - count;
+        if (back == 0) ++openEdges;
+    }
+    return true;
+}
+
 int Verify(const apex::MapData& map) {
     std::string why;
     if (!apex::ValidateMap(map, why)) {
@@ -287,6 +337,15 @@ int Verify(const apex::MapData& map) {
                          "mapconv: prop '%s' 的内嵌网格内外翻（有符号体积 %.1f）："
                          "真机上会被背面剔除吃掉，改成外向绕序再烘焙\n",
                          proto.name.c_str(), volume);
+            return 1;
+        }
+        int openEdges = 0, doubledEdges = 0;
+        if (MeshEdgeReport(proto, openEdges, doubledEdges) &&
+            (openEdges > 0 || doubledEdges > 0)) {
+            std::fprintf(stderr,
+                         "mapconv: prop '%s' 的网格不闭合（开放边 %d、同向重复边 %d）："
+                         "缺面或绕序不一致，真机上从侧面看是个洞\n",
+                         proto.name.c_str(), openEdges, doubledEdges);
             return 1;
         }
     }
