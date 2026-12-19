@@ -1,8 +1,9 @@
 # 赛道与地图模型 v4（规范）
 
-状态：**现行**。V4-P0（含 P0.1 补丁轮）、P1、P2、P3 已交付并全门禁通过；P4 的 Environment 已交付，
-真上海导入只差作者的数据文件；收尾按 [§9](#9-分期) 的条件推后。
-关联：[architecture.md](architecture.md) · [track-v3.md](track-v3.md)（历史） · 验收：[track-v4-testplan.md](track-v4-testplan.md) · 门禁：[§7](#7-门禁) · 交付记录：[§11](#11-交付记录p0--p4)
+状态：**现行**。V4-P0（含 P0.1 补丁轮）、P1、P2、P3 与 P4 的 Environment 已交付并全门禁通过；
+P5（真机反馈补丁轮：护栏顶面绕序、维修区入口）已交付。真上海导入只差作者的数据文件；
+收尾按 [§9](#9-分期) 的条件推后。
+关联：[architecture.md](architecture.md) · [track-v3.md](track-v3.md)（历史） · 验收：[track-v4-testplan.md](track-v4-testplan.md) · 门禁：[§7](#7-门禁) · 交付记录：[§11](#11-交付记录p0--p1--p2--p3--p4--p5)
 
 v3 的**断面表 + 每折点引用 + 一个样品混合**整套机制被删除，不做运行时兼容，只留一次性
 `mapconv --upgrade`（[§5](#5-与-v3-数据的关系)）。
@@ -276,7 +277,7 @@ main,0.3199,bank_deg=4
 - **拟合残差是工具的门禁**：主赛道 ≤ 0.05 m、支路 ≤ 0.25 m，超限即失败并打印 top3 与最差横向位置。
   实测：test_circuit 主赛道 0.0009 m、shanghai_p0 主赛道 0.0001 m、pit 支路 0.217 m
   （pit 折线里那条 0.4 m 宽的"线"其实是 0.22 m 的斜坡肩，参数场不表达它；护栏基座按墙要素处理，
-  这块形状变化不影响可驶表面 —— 见 [§11](#11-交付记录p0--p1--p2--p3--p4) 的欠账）。
+  这块形状变化不影响可驶表面 —— 见 [§11](#11-交付记录p0--p1--p2--p3--p4--p5) 的欠账）。
 
 ## 6. 工具链
 
@@ -321,6 +322,8 @@ main,0.3199,bank_deg=4
 | `surface: one function for road, apron and terrain` | `SurfacePointAt` 与 `ProfileAt`/`TerrainHeightAt` 一致 | 0.0000 m |
 | `environment: renderer receives the map's sky` | `BuildMeshes` 把地图那份 `Environment` 交给渲染端（夹具用非缺省天光） | PASS |
 | `environment: missing environment.csv falls back to DefaultEnvironment` | 兜底是同一个 `DefaultEnvironment()`，不是后端另写一份 | PASS |
+| `winding: horizontal faces point up` | **现在覆盖护栏顶面**：夹具带一道 `side=Both` 的墙，两侧顶面都必须朝上（P5 之前夹具里一道墙都没有，"一侧顶面朝下被剔除"一直没人查） | 朝下 0（修复前 lateral<0 一侧 1304 个） |
+| `pit: pit lane meets the main track edge` | 维修道右沿与主赛道让出缓冲后的左沿必须共边：横向 ≤5 cm、高度 ≤5 cm | 45 个样品 / 0 不共边（改之前横向 6.1 m、高度 0.043 m） |
 
 P4 之后仍缺的门禁：天光只有"数据到了渲染端"是可断言的，**颜色与雾的观感只能上屏看**
 （见 [track-v4-testplan.md](track-v4-testplan.md) §2.4）。
@@ -369,7 +372,7 @@ v4 把它们变成**结构的性质**：
 | 天光只有一份 | `Environment` 由地图给、`DefaultEnvironment()` 兜底，渲染端没有第二个真源 | `environment: renderer receives the map's sky` |
 | 静态体数量要控制 | 由 `kChordError` 与曲率/倾角渐变决定，且有预算门禁 | P1 ✅ |
 
-## 11. 交付记录（P0 / P1 / P2 / P3 / P4）
+## 11. 交付记录（P0 / P1 / P2 / P3 / P4 / P5）
 
 **改了什么**
 
@@ -546,3 +549,28 @@ v3 就有的（缓冲带外沿 → 墙带宽度），现在连续了才看得出
 - **真上海**：导入通路已跑通并有实测，但**赛道数据不在仓库里**，不虚构一份"看起来像上海"的
   几何。需要作者提供 GeoJSON / KML / GPS 轨迹（或 v3 作者源），见
   [track-v4-testplan.md](track-v4-testplan.md) §5。
+
+### V4-P5（真机反馈后的补丁轮：护栏顶面 + 维修区入口）
+
+| 症状 | 根因 | 修法与证据 |
+|---|---|---|
+| 只有一侧护栏看得到顶面 | `PushQuad` 的约定是"a→b 沿 +right、a→c 沿 +forward"才朝上，而墙顶面按"从内侧到外侧"发；内外方向在一侧恰好是 +right、另一侧是 −right，于是有一侧顶面法线朝下被背面剔除 | 顶面改成按**横向从右到左**发，两侧都朝上。证据：`--dump-scene` 导出整场网格后按细长水平面统计，修复前 lateral<0 一侧 1304 个朝下 / 另一侧 0，修复后 15581 朝上 / 0 朝下 |
+| 绕序门禁为什么没抓到 | 它的夹具里**一道墙都没有**（只查条带/树/地形） | 夹具加一道 `side=Both` 的墙；门禁失败时打印"朝下的面在左墙还是在右墙" |
+| 维修区"护栏收窄但没有入口" | ① `profile.csv` 只在 pit 段开头落 `runoff_in_l=0`，而相邻关键帧之间是 smoothstep → 0 一路插值回 12，pit 中点的主赛道左沿从 −8.3 撑回 −14.5，把维修道右半边埋进缓冲带；② pit 中心线比"边对边"多偏 0.1 m，两条沿高度差 5 cm；③ 主赛道左墙与 pit 左墙在入口处没有收口 | ① `profile_rows` 增加 `force` 集合，在 trim 的最后一个折点强制落帧（那一段才是真常数）；② pit 中心线 −14.6 → −14.5，右侧 1.8 m 沥青缓冲带改成 5 cm 上坡（`pit_edge_dh() − main_edge_dh()`，算出来不抄）；③ 新增门禁 `pit: pit lane meets the main track edge`（实测 45 样品 / 0 不共边，最大横向 0.00 m、高度 0.000 m） |
+
+**这一轮踩到又记下来的坑**：修 ① 时第一版把 `profile_rows` 改成"见变化就落帧"
+（参数与下一折点不同也落），结果把 T1 入口 6 m 的缓冲带变化压进了 7 m 里，细分当场
+炸到 128 片、解析曲面误差 31 mm。**渐变要跨整段、常值要两头落帧**，两者只能靠
+作者显式指定，不能靠一条通用规则推。
+
+附注：shanghai_p0 的 `section: collision matches ProfileAt` 从 9.5 mm 升到 24.7 mm
+（阈值 30 mm）——trim 收尾处 25 m 内缓冲带从 0 撑到 12 m，这是那条边真实的曲率，
+不是回归；两张图 × 三后端 0 failures。
+
+**已知欠账（P5 之后）**
+
+1. **维修道的出入口是"平齐的边"，不是锥形**：现在从主直道任意位置都能平顺地拐进
+   维修道（两条沿共边且同高），但真实赛道的 pit entry 是一条 ~5° 的斜线。真图导入
+   时应该用 `profile.csv` 把 pit 两端 25~30 m 的 `half_width_*` 收到 0 做锥形。
+2. **pit 斜肩 0.217 m**（P2 起就有的老账）：v3 折线里那条 0.4 m 宽的"线"其实是斜坡肩，
+   `line_w` 只有一条。

@@ -3,7 +3,7 @@
 状态：**现行**。覆盖 V4-P0 / P0.1 / P1 / P1.1 / P2 / P3 / P4 的自动化门禁与上屏人工项。
 关联：[track-v4.md](track-v4.md)（规范与交付记录） · [track-v3.md](track-v3.md)（历史） · [architecture.md](architecture.md)
 
-被测版本：主仓 `ba917c1`，子模块 `rush-engine` `a96d230`（master）。本文所有"实测"数字
+被测版本：主仓 `aa26857`，子模块 `rush-engine` `366ef1f`（master）。本文所有"实测"数字
 都是这一版的输出；数字对不上不代表失败，但**PASS/FAIL 与量级**必须对上。
 
 ---
@@ -64,7 +64,14 @@ cmake --build build-tools --target mapconv mapimport -- -j 8
 | `tessellate: analytic surface within the chord budget` | 解析剖面（不经采样）到碰撞顶面 ≤ 5 mm | 4.6 / 4.4 mm |
 | `slab: no static body exceeds kSlabMaxLen` | 每块 ≤ 12 m | 0 |
 | `slab: every body is closed by a limit` | 每块都由某条判据收尾 | 0 |
-| `slab: merging removes at least 15%` | 比 P0 排布省 | 6782 块（−48%）/ 7521 块（−29%） |
+| `slab: merging removes at least 15%` | 比 P0 排布省 | 6782 块（−48%）/ 7219 块（−29%） |
+
+### 1.2b v4 P5 真机补丁轮（护栏顶面 / 维修区入口）
+
+| 门禁 | 看什么 | 本轮实测 |
+|---|---|---|
+| `winding: horizontal faces point up` | **现在覆盖护栏顶面**：夹具带一道 `side=Both` 的墙，两侧顶面都必须朝上 | 朝下 0（修复前 lateral<0 一侧 1304 个朝下） |
+| `pit: pit lane meets the main track edge` | 维修道右沿与主赛道让出缓冲后的左沿共边：横向 ≤5 cm、高度 ≤5 cm | 45 个样品 / 0 不共边（横向 0.00 m、高度 0.000 m） |
 
 ### 1.3 v4 P2 标线 / 地形外延 / 唯一表面函数（本轮新增）
 
@@ -159,6 +166,17 @@ New-Item -ItemType Directory -Force "$env:TEMP\imported" | Out-Null
 12. **pit 入口线/DRS 线**（如果作者加了）：任何 `markings.csv` 里的 `solid` 行都应该贴在
    它覆盖的那条带上，不悬空、不压到带外。
 
+### 2.2b P5 真机补丁轮（本轮）
+
+20. **两侧护栏都有顶面**：绕圈看左右两道护栏的顶面（尤其站在弯道外侧往里看）。
+    **应该**：两侧都看得到 0.6 m 宽的顶面（混凝土色），不再有一侧"只有竖直面、
+    顶上是空的"。**不对**→ `geometry.cpp` 里墙顶面的绕序。**回退** `366ef1f`。
+21. **维修区入口**（shanghai_p0）：沿主直道正常行驶，看向左侧。**应该**：起跑线后
+    约 50 m 起，左侧护栏断口处就是维修区，路面与主赛道**平齐相接**（没有台阶、没有
+    缝、没有埋在缓冲带里的"沥青岛"），可以直接拐进去。**不对**→ `profile.csv` 的
+    `runoff_in_l` 是否真的在 pit 段全程为 0（而不是被插值成缓坡），以及 pit 右沿是否
+    落在主赛道左沿上。**回退** `aa26857`。
+
 ### 2.3 P3 工具（不需要开车）
 
 13. **预览着色**：打开 `--preview` 生成的 SVG。**应该**：中心线上有绿/黄/橙/红分段；
@@ -204,6 +222,7 @@ New-Item -ItemType Directory -Force "$env:TEMP\imported" | Out-Null
 [ ] cmake --build build            0 error
 [ ] cmake --build build-tools      mapconv / mapimport 0 error
 [ ] mapconv 烘焙两张图             1 corridors/189 + 2 corridors/126，无警告
+[ ] master 子模块指针 = 366ef1f；git status 干净
 [ ] rpc   × test_circuit           OK
 [ ] rpc   × shanghai_p0            OK
 [ ] qu3e  × test_circuit           OK
@@ -214,6 +233,7 @@ New-Item -ItemType Directory -Force "$env:TEMP\imported" | Out-Null
 [ ] mapconv --preview 两张图       细分着色行出现（6 / 24 片）
 [ ] 人工 §2.1 (7 项)
 [ ] 人工 §2.2 (5 项)
+[ ] 人工 §2.2b (2 项：两侧护栏顶面 / 维修区入口)
 [ ] 人工 §2.3     (3 项)
 [ ] 人工 §2.4 (4 项)
 ```
