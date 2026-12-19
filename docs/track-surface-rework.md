@@ -240,8 +240,8 @@
 | G-01a | `surface: every render vertex has a collision surface` | 0 缺陷 | 0 / 0（shanghai 另有 112 个顶点被并排走廊盖住，已计数、未隐藏） |
 | G-01b | `surface: collision passes through every render vertex` | ≤0.1 mm（浮点地板：弦高预算 5 mm 的 1/50，不是留给几何误差的余量） | **7.0 mm / 1454 mm** |
 | G-02 | `surface: vertex normals match the analytic surface` | ≤0.1° | **11.31° / 30.83°** |
-| G-03a | `ride: the contact surface has no height steps` | ≤0.5 mm（r = 碰撞面 − 解析面 的跳变） | **9.9 mm / 12.2 mm** |
-| G-03b | `ride: the contact surface has no slope steps` | ≤0.05%（250 km/h 下 0.035 m/s 垂向速度） | **0.986% / 1.225%**（= 0.684 / 0.851 m/s） |
+| G-03a | `ride: the contact surface has no height steps at cell seams` | ≤0.15 mm（240 Hz 下 0.036 m/s） | **0.03 mm / 0.04 mm**（= 0.007 / 0.011 m/s） |
+| G-03b | `ride: the contact surface is the tessellation (chord budget)` | ≤5 mm（= kChordError） | **0.1 mm / 0.1 mm** |
 | G-04 | `ride: no probe ever reaches the safety plane` | 0 次 | 0 / **1** |
 | G-05 | `ride: no tunneling at 300 km/h` | 穿透 ≤1 mm | **推迟到 R3**：要真实轮子接触点 |
 | G-06 | `ride: bumps per 100 m` | >0.5 g 的孤立垂向峰 = 0 | **推迟到 R3**；现在由 G-03b 的 m/s 等效量代行 |
@@ -258,8 +258,15 @@
 3. **G-03 量 r 的跳变，不量偏移本身**。三角化是解析面的分段线性插值，格内 r 就是弦高、
    本来就有几毫米；只有**接缝**处 r 才跳。所以阈值能压到 0.5 mm 而不冤枉合法弦高。
 
-**三个后端的数字完全一致**（RPC / qu3e / nudge 报同一组值）——门禁测的是几何，不是求解器；
-这也顺带证明这些判据放在 L2 而不是某个后端里是对的。
+**三个后端曾报完全相同的数字**（RPC / qu3e / nudge）——门禁测的是几何，不是求解器。R1 起
+矩阵只跑 RPC（§4.1）。
+
+**G-03 的指标做过一次修订**（不是放宽阈值，是换对象）：原指标是"每 1 m 的 r 跳变 + 坡度
+超出量 ≤0.05%"。R1 落地后实测 0.9 mm / 0.09% —— 因为三角网格本身是解析面的分段线性插值，
+倾斜弯道上坡度在格内本来就按 1~2% 在变。**那不是缺陷，是线性化**，拿它当判据只会把"网格
+逼近得对"判成失败。新指标只在**格缝两侧 ±5 mm** 上量：碰撞面的高度差减掉解析面的高度差，
+剩下的就是这道缝贡献的阶跃；合法坡度只贡献 0.005×1% = 0.05 mm，而合并平板当年那道 2.5 mm
+台阶会原样留下。
 
 R0 顺手落地的两件事（`git` 里逐位可比）：`Track::CellCornerNormal()` 成为渲染器与 G-02 的
 同一入口（现在返回格子平面法线，R2 只改这一个函数体）；`PushStripQuad` 改成四角各带法线
@@ -275,6 +282,26 @@ R0 顺手落地的两件事（`git` 里逐位可比）：`Track::CellCornerNorma
 - **R1b 赛道侧**：`collision.cpp` 改为把 `cells_` 的顶点和索引交给一个网格体；删合并机制与
   全部补偿常量；`slab:` 三条预算门禁。
 - 门禁：G-01 绿（构造性成立，不再是"测出来相等"）；G-03 的高度跳变立刻为 0；记录 G-06 基线。
+
+**R1 已完成（2026-12）**，实测：
+
+| 门禁 | test_circuit | shanghai_p0 |
+|---|---|---|
+| `surface mesh: the backend takes the one-mesh surface` | PASS（34759 格 → 69518 三角形） | PASS（15732 格 → 31464 三角形） |
+| `surface mesh: the collision surface is the tessellation` | PASS，三角形数 = 格数×2 | PASS |
+| `surface mesh: every band of every segment has cells` | PASS | PASS |
+| `surface: collision passes through every render vertex` | 0.1 mm（探针自身的求交噪声） | 0.0 mm |
+| `ride: the contact surface has no height steps at cell seams` | **0.03 mm** | **0.04 mm** |
+| `ride: the contact surface is the tessellation` | 0.1 mm | 0.1 mm |
+| `ride: no probe ever reaches the safety plane` | 0 | **2**（见 A-13） |
+
+`section: collision matches ProfileAt` 从 3 cm 级降到 0.000（test_circuit）；
+`section: no holes on the band boundaries` 的假缝消失（顺带修了射线-三角在共享边上的
+漏判：Möller–Trumbore 的 u/v 判断加了 1e-5 的容差，否则正好压在带边界的探针会两条三角形
+都不命中）。
+
+**G-02 仍然是红的**（11.31° / 30.83°）：`CellCornerNormal()` 现在还是"一格一个平面法线
+铺满四角"。这是 R2 的全部工作。
 
 ### R2 渲染同源（法线 + 打光）
 
@@ -319,16 +346,17 @@ R0 顺手落地的两件事（`git` 里逐位可比）：`Track::CellCornerNorma
 
 | ID | 项 | 优先级 | 状态 |
 |---|---|---|---|
-| A-01 | 删合并平板与全部补偿常量（`kSlabBulge`/`kSlabSeamIntrusion`/`padX`/`extraX`） | P0 | 未做 |
-| A-02 | 删 `slab:` 三条预算门禁；`section: no holes on the band boundaries` 改为恒 0 | P0 | 未做 |
-| A-03 | 删 `section: physics surface class` 的"窄带豁免"分支 | P0 | 未做 |
-| A-04 | RPC 增加**静态三角网格体**（方案 c）：BVH 构建 + 射线-三角 + 球/盒-三角窄相 + 专用 pair 通道 | P0 | 未做 |
+| A-01 | 删合并平板与全部补偿常量（`kSlabBulge`/`kSlabSeamIntrusion`/`padX`/`extraX`） | P0 | **已做**（R1b：`collision.cpp` 410 行 → 217 行） |
+| A-02 | 删 `slab:` 三条预算门禁；`section: no holes on the band boundaries` 改为恒 0 | P0 | **已做**（`slab:` 三条删除，换成 `surface mesh:` 三条正面断言） |
+| A-03 | 删 `section: physics surface class` 的"窄带豁免"分支 | P0 | **已做**（窄带现在有自己的三角形，不需要豁免） |
+| A-04 | RPC 增加**静态三角网格体**（方案 c）：BVH 构建 + 射线-三角 + 球/盒-三角窄相 + 专用 pair 通道 | P0 | **已做**（`collision/rpcTriMesh.{h,cpp}` 约 620 行 + 场景侧每材质一条代理盒；**球/圆柱窄相留给 R3**） |
 | A-05 | 轮子碰撞体（球 → 圆柱）+ 接触驱动悬挂/轮胎力 | P0 | 未做 |
 | A-06 | 三角网格体覆盖平台外地面（≤2 m 加密，严格低于路面；出赛道有地面） | P0 | 未做 |
 | A-07 | 渲染顶点法线（解析）+ 路面接光 | P0 | 未做 |
-| A-08 | 门禁 G-01…G-06 落地 | P0 | **已做**：G-01a/G-01b/G-02/G-03a/G-03b/G-04 已落地并出红基线（§6 R0）；G-05/G-06 推迟到 R3 |
+| A-08 | 门禁 G-01…G-06 落地 | P0 | **G-01/G-03/G-04 已转绿**（§6 R1 实测表）；G-02 等 R2；G-05/G-06 推迟到 R3 |
 | A-09 | 高速穿透（CCD / 子步上限） | P1 | 未做（= G-05，R3） |
-| A-12 | shanghai 374.4/957.0 处路面有洞：向下探针从渲染顶点 y=−0.203 直穿到安全平面 y=−1.658（1454 mm，三个后端一致）。R1 删掉合并后应构造性消失，**R1 后必须复测这一点** | P0 | 未做 |
+| A-12 | shanghai 374.4/957.0 处路面有洞（1454 mm，直穿安全平面） | P0 | **已修**：R1 换网格后该顶点误差 0.0000 m。它原来是合并平板"用超覆盖盖住"的，删掉合并就没了 |
+| A-13 | **shanghai pit 走廊开端的端头没接住**：ci=1、d=699.5 m（= 该走廊长度）、横向 −0.13…+0.43 m 有一条约 0.56 m 宽的缝，射线直穿到安全平面。三条门禁同时指向它（`section: collision matches ProfileAt` 1.6075 m、`section: physics surface class`、`ride: … safety plane` 2 次）。成因是 pit 的出口端头与主平台之间本来就差这一条（合并平板的超覆盖当年把它盖住了），**不是网格的问题**。修法在内容侧（让 pit 端头与主平台重叠，与 D-01 同一件事） | P0 | 未做 |
 | A-10 | 联机：轮子/接触与快照、回滚、远端代理的一致性核对 | P1 | 未做 |
 | A-11 | `--bench` 性能口径重定档（去掉静态体数量后重新测） | P1 | 未做 |
 

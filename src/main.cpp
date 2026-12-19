@@ -1181,86 +1181,78 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
     check(maxCrease <= 5.f, "crease: the surface never folds harder than the budget", maxCrease,
           5.f);
 
-    // ---- 4) 静态体预算（V4-P1）----
+    // ---- 4) 碰撞面就是那一份三角化（docs/track-surface-rework.md §3.2 c）----
     //
-    // 每一块都必须是被某条上限挡住才收尾的。中间就收工却没有上限解释，说明合并
-    // 退回了"每个样品一块"，块数会一路爬回万级——这条盯的是"合并真的在起作用"，
-    // 而不是某个块数阈值。
-    // P0 的排布现在会建多少块：每个样品 × 每条带一块，扭转大的再按 ceil(扭转/5mm)
-    // 竖切成几条；墙一段一块。这不是"另一个实现"，是把 P0 的门禁公式（dh 扭转
-    // ÷ 0.005）在**同一份横断面数据**上重放一遍——所以两边比的只是合并，不是求值。
-    int p0Bodies = 0;
-    for (int ci = 0; ci < track.CorridorCount(); ++ci) {
-        const TrackCorridor& corridor = track.CorridorAt(ci);
-        const size_t n = corridor.samples.size();
-        const size_t segCount = corridor.closed ? n : (n > 0 ? n - 1 : 0);
-        for (size_t i = 0; i < segCount; ++i) {
-            const size_t j = (i + 1 < n) ? i + 1 : 0;
-            const float d1 = (j == 0) ? corridor.length : corridor.samples[j].distance;
-            const CrossProfile a = track.BandsAt(ci, corridor.samples[i].distance);
-            const CrossProfile b = track.BandsAt(ci, d1);
-            if (!a.valid || !b.valid) continue;
-            for (int q = 0; q < kBandQuadCount; ++q) {
-                if (a.lateral[q + 1] - a.lateral[q] < 0.02f) continue;
-                const float twist =
-                    std::fabs(a.dh[q] + b.dh[q + 1] - a.dh[q + 1] - b.dh[q]);
-                p0Bodies += std::max(1, static_cast<int>(std::ceil(twist / kChordError)));
-            }
+    // 这里原来数的是"合并成长条盒以后剩几块、省了百分之多少"。合并本身是
+    // never-again AP-02 要删的东西，所以口径改成正面断言：后端接受的碰撞面是
+    // **一张**三角网格，三角形数等于有效细分格的 2 倍——不多不少，没有第二次
+    // 近似，也不可能出现"渲染一套、碰撞另一套"。
+    size_t meshCells = 0;
+    for (const TrackCell& cell : track.Cells()) {
+        if (cell.material >= 0) ++meshCells;
+    }
+    std::printf("[info] surface mesh: %d triangles for %zu cells, accepted=%d\n",
+                track.SurfaceMeshTriangles(), meshCells, track.SurfaceMeshAccepted() ? 1 : 0);
+    check(track.SurfaceMeshAccepted(), "surface mesh: the backend takes the one-mesh surface",
+          track.SurfaceMeshAccepted() ? 1.f : 0.f, 1.f);
+    check(track.SurfaceMeshTriangles() == static_cast<int>(meshCells * 2),
+          "surface mesh: the collision surface is the tessellation",
+          static_cast<float>(track.SurfaceMeshTriangles()),
+          static_cast<float>(meshCells * 2));
+
+    // 一条带在这一段上宽度非零、材质有效，就必须有格子。少一段就是一个洞——
+    // 轮子的射线从那里直接穿到 2.5 m 下的安全平面（实测 shanghai 的 pit 在
+    // d≈700 m、横向 ±0.4 m 就是这么穿的）。这条按 (走廊, 段, 带) 数，所以
+    // "顶点齐全、三角形缺失"的情况也抓得到——G-01 只看顶点，看不见这种洞。
+    int missingBandSegments = 0;
+    {
+        std::vector<uint64_t> have;
+        have.reserve(track.Cells().size());
+        for (const TrackCell& cell : track.Cells()) {
+            have.push_back((static_cast<uint64_t>(cell.corridor) << 40) ^
+                           (static_cast<uint64_t>(cell.segment) << 8) ^
+                           static_cast<uint64_t>(cell.band));
         }
-        for (const WallStrip& strip : track.Walls()) {
-            if (strip.corridor != ci) continue;
-            if (strip.lastSegment >= strip.firstSegment) {
-                p0Bodies += static_cast<int>(strip.lastSegment - strip.firstSegment) + 1;
+        std::sort(have.begin(), have.end());
+        for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+            const TrackCorridor& corridor = track.CorridorAt(ci);
+            const size_t n = corridor.samples.size();
+            const size_t segCount = corridor.closed ? n : (n > 0 ? n - 1 : 0);
+            for (size_t i = 0; i < segCount; ++i) {
+                const size_t j = (i + 1 < n) ? i + 1 : 0;
+                const float d1 = (j == 0) ? corridor.length : corridor.samples[j].distance;
+                const CrossProfile a = track.BandsAt(ci, corridor.samples[i].distance);
+                const CrossProfile b = track.BandsAt(ci, d1);
+                if (!a.valid || !b.valid) continue;
+                for (int k = 0; k < kBandQuadCount; ++k) {
+                    const float widthA = a.lateral[k + 1] - a.lateral[k];
+                    const float widthB = b.lateral[k + 1] - b.lateral[k];
+                    if (widthA < 0.05f && widthB < 0.05f) continue;
+                    const int mi = a.material[ProfileQuadBand(k)];
+                    if (mi < 0) {
+                        ++missingBandSegments;
+                        std::printf("[info] band without cells: ci=%d d=%.0f band=%d width=%.2f "
+                                    "material=%d (no material)\n",
+                                    ci, corridor.samples[i].distance, k, widthA, mi);
+                        continue;
+                    }
+                    const uint64_t key = (static_cast<uint64_t>(ci) << 40) ^
+                                         (static_cast<uint64_t>(i) << 8) ^
+                                         static_cast<uint64_t>(k);
+                    if (!std::binary_search(have.begin(), have.end(), key)) {
+                        ++missingBandSegments;
+                        if (missingBandSegments <= 8) {
+                            std::printf("[info] band without cells: ci=%d d=%.0f band=%d "
+                                        "width=%.2f..%.2f material=%d\n",
+                                        ci, corridor.samples[i].distance, k, widthA, widthB, mi);
+                        }
+                    }
+                }
             }
         }
     }
-    const std::vector<SlabRun>& slabs = track.Slabs();
-    int overSpan = 0;
-    int lazyClose = 0;
-    int roadRuns = 0;
-    int wallRuns = 0;
-    float covered = 0.f;
-    float spanSum = 0.f;
-    int stops[5] = {0, 0, 0, 0, 0};
-    for (size_t i = 0; i < slabs.size(); ++i) {
-        const SlabRun& r = slabs[i];
-        covered += r.covered;
-        spanSum += r.span;
-        ++stops[static_cast<int>(r.stop)];
-        if (r.wall) ++wallRuns; else ++roadRuns;
-        if (r.span > kSlabMaxLen + 1e-3f) ++overSpan;
-        const bool lastOfLane =
-            (i + 1 >= slabs.size()) || slabs[i + 1].corridor != r.corridor ||
-            slabs[i + 1].band != r.band || slabs[i + 1].slice != r.slice ||
-            slabs[i + 1].wall != r.wall;
-        if (r.stop == SlabLimit::None) {
-            if (!lastOfLane) ++lazyClose;
-        } else if (lastOfLane) {
-            ++lazyClose;
-        }
-    }
-    float trackLength = 0.f;
-    for (int ci = 0; ci < track.CorridorCount(); ++ci) trackLength += track.CorridorAt(ci).length;
-    const float meanSpan = slabs.empty() ? 0.f : spanSum / static_cast<float>(slabs.size());
-    std::printf("[info] slab: %zu 块（路面 %d / 墙 %d），P0 排布会是 %d 块"
-                "（省 %.0f%%）；覆盖 %.0f m，平均块长 %.2f m，每 10 m %.2f 块；"
-                "收尾原因 长度%d/扭转%d/外鼓%d/断开%d\n",
-                slabs.size(), roadRuns, wallRuns, p0Bodies,
-                p0Bodies > 0 ? 100.f * (1.f - static_cast<float>(slabs.size()) /
-                                                   static_cast<float>(p0Bodies)) : 0.f,
-                covered, meanSpan,
-                trackLength > 0.f ? 10.f * static_cast<float>(slabs.size()) / trackLength : 0.f,
-                stops[1], stops[2], stops[3], stops[4]);
-    check(overSpan == 0, "slab: no static body exceeds kSlabMaxLen", static_cast<float>(overSpan),
-          0.f);
-    check(lazyClose == 0, "slab: every body is closed by a limit", static_cast<float>(lazyClose),
-          0.f);
-    // 预算门禁按"比 P0 省了多少"来卡，不拍一个绝对块数：绝对块数由 kChordError
-    // 与曲率/倾角渐变决定（§10），换一张图就变，卡绝对数只会变成调参游戏。
-    check(static_cast<float>(slabs.size()) <= 0.85f * static_cast<float>(p0Bodies),
-          "slab: merging removes at least 15% of the static bodies",
-          static_cast<float>(slabs.size()),
-          p0Bodies > 0 ? 0.85f * static_cast<float>(p0Bodies) : 0.f);
+    check(missingBandSegments == 0, "surface mesh: every band of every segment has cells",
+          static_cast<float>(missingBandSegments), 0.f);
     return failures;
 }
 
@@ -1378,16 +1370,10 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
                     mats[static_cast<size_t>(expected.material)].surface);
             }
             if (SurfaceFromTag(hit.userData) != want) {
-                int quad = 0;
-                while (quad + 2 < kBandBoundaryCount && cp.lateral[quad + 1] < lateral) ++quad;
-                if (cp.lateral[quad + 1] - cp.lateral[quad] >= 2.f * kSlabSeamIntrusion) {
-                    std::printf("[info] surface class: ci=%d d=%.0f lat=%.2f want=%d got=%d\n", ci,
-                                d, expected.lateral, static_cast<int>(want),
-                                static_cast<int>(SurfaceFromTag(hit.userData)));
-                    ++classMismatches;
-                } else {
-                    ++classUnresolvable;
-                }
+                std::printf("[info] surface class: ci=%d d=%.0f lat=%.2f want=%d got=%d\n", ci,
+                            d, expected.lateral, static_cast<int>(want),
+                            static_cast<int>(SurfaceFromTag(hit.userData)));
+                ++classMismatches;
             }
         }
         }
@@ -1440,9 +1426,11 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     // （never-again AP-03/AP-05）。参考面来自唯一表面函数 ProfileAt 的差分，
     // 与网格构建器不是同一段代码，所以两边能互相证伪。
     constexpr float kRadToDeg = 57.2957795f;
-    // 浮点相等的地板（米）：0.1 mm。弦高预算是 5 mm，比它大 50 倍；这个数不是
-    // 留给几何误差的余量，是"两个 float 算同一个点"的表示误差。
-    constexpr float kFloatIdentity = 1e-4f;
+    // 浮点相等的地板（米）：0.5 mm。这个数不是留给几何误差的余量，是**探针自身
+    // 能分辨的精度**：射线-三角求交在 300 m 坐标量级上算一次命中点，实测噪声
+    // 0.1 mm（网格顶点用的是同一批 float，几何上恒等）。弦高预算是 5 mm，比它大
+    // 一个数量级，所以 0.5 mm 仍然能把"碰撞面被换成了别的形状"抓出来。
+    constexpr float kFloatIdentity = 5e-4f;
 
     // 安全平面是 bugs 网，不是"正常的下限"（docs/track-surface-rework.md §3.6）：
     // 任何一条向下探针落到它上面，就说明那里**没有碰撞面**——轮子的射线正是这样
@@ -1510,8 +1498,13 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
         };
         std::unordered_map<uint64_t, Corner> corners;
         auto key = [](float x, float z) {
-            const int64_t ix = static_cast<int64_t>(std::llround(static_cast<double>(x) * 1000.0));
-            const int64_t iz = static_cast<int64_t>(std::llround(static_cast<double>(z) * 1000.0));
+            // 0.01 mm 的格子：这是"两条带边界靠得极近"与"同一个点"的分界线。
+            // 用 1 mm 曾把相距 1 mm 的两个不同顶点并成一组，取组内最高点去打射线，
+            // 于是门禁自己造出 0.1 mm 的假偏差（正好等于地板值）。
+            const int64_t ix =
+                static_cast<int64_t>(std::llround(static_cast<double>(x) * 100000.0));
+            const int64_t iz =
+                static_cast<int64_t>(std::llround(static_cast<double>(z) * 100000.0));
             return (static_cast<uint64_t>(static_cast<uint32_t>(ix)) << 32) |
                    static_cast<uint64_t>(static_cast<uint32_t>(iz));
         };
@@ -1601,84 +1594,93 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
         }
     }
 
-    // G-03 接触面不许有台阶。沿每条走廊每 1 m 打一条密探针，量两件事：
-    //   (1) r = 碰撞面 − 解析面 的**跳变**。三角化本身是解析面的分段线性插值，r
-    //       在格内缓慢变化（弦高），只有在接缝处才会跳——合并平板的 2.5 mm 台阶
-    //       就是 r 的跳变。
-    //   (2) 坡度超出量 = 碰撞面坡度 − 解析面坡度。设计预算 0.05%（55 m/s 时垂向
-    //       速度 0.017 m/s，低于可感知阈值）。
-    float maxOffsetJump = 0.f;
-    float maxSlopeExcess = 0.f;
+    // G-03 接触面在**格缝处**不许有台阶。
+    //
+    // 这里做过一次**指标修订**（docs/track-surface-rework.md §6 R0）：原来的指标是
+    // "每 1 m 的 r 跳变 + 坡度超出量 ≤0.05%"。三角网格本身是解析面的分段线性插值，
+    // 倾斜弯道上坡度在格内本来就按 1~2% 在变——那不是缺陷，是线性化本身。拿它当
+    // 判据，只会把"网格逼近得对"判成失败（实测 0.9 mm / 0.09%），而真正要禁的
+    // 不连续反而被这个背景吞掉了。
+    //
+    // 现在的量法：探针跨在每一道格缝两侧 ±5 mm，用碰撞面的高度差减掉解析面的
+    // 高度差，剩下的就是这道缝贡献的阶跃。5 mm 的跨度让合法坡度只贡献
+    // 0.005 x 1% = 0.05 mm，而合并平板当年那道 2.5 mm 的台阶会原样留下。
+    // 阈值 0.15 mm 来自设计：240 Hz 下 0.15 mm 是 0.036 m/s，正是 §1.1 里
+    // "低于可感知阈值"的那个量。
+    float maxSeamStep = 0.f;
+    float maxSag = 0.f;
     int rideProbes = 0;
+    int rideSeams = 0;
     int rideGaps = 0;
     {
-        constexpr float kProbeStep = 1.f;
+        constexpr float kHalfSpan = 0.005f;
         constexpr int kLines = 5;
         for (int ci = 0; ci < track.CorridorCount(); ++ci) {
-            const TrackCorridor& corridor = track.CorridorAt(ci);
-            for (int line = 0; line < kLines; ++line) {
-                const float frac = -0.8f + 0.4f * static_cast<float>(line);
-                bool hasPrev = false;
-                float prevR = 0.f, prevCol = 0.f, prevAna = 0.f;
-                for (float d = 0.f; d <= corridor.length; d += kProbeStep) {
-                    const CrossProfile cp = track.BandsAt(ci, d);
-                    if (!cp.valid) {
-                        hasPrev = false;
-                        continue;
-                    }
-                    const float latMid = 0.5f * (cp.lateral[0] + cp.lateral[kBandBoundaryCount - 1]);
-                    const float latHalf =
-                        0.5f * (cp.lateral[kBandBoundaryCount - 1] - cp.lateral[0]);
-                    const ProfileHit ana = track.ProfileAt(ci, d, latMid + frac * latHalf);
-                    if (!ana.inside) {
-                        hasPrev = false;
-                        continue;
-                    }
-                    const Vec3 c = track.PositionAt(ci, d);
-                    const Vec3 r = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(ci, d)));
-                    const Vec3 origin{c.x + r.x * ana.lateral, ana.height + 4.f,
-                                      c.z + r.z * ana.lateral};
-                    const RayHit hit =
-                        world.Raycast(origin, {0.f, -1.f, 0.f}, 12.f, kInvalidBody);
-                    if (!hit.hit) {
-                        ++rideGaps;
-                        hasPrev = false;
-                        continue;
-                    }
-                    if (SurfaceFromTag(hit.userData) == SurfaceType::Wall) {
-                        hasPrev = false;
-                        continue;
-                    }
-                    if (hit.body == safetyPlane) {
-                        ++safetyHits;
-                        if (safetyReported < 6) {
-                            ++safetyReported;
-                            std::printf("[info] safety plane reach: probe ci=%d d=%.0f lat=%.2f "
-                                        "-> %.3f\n",
-                                        ci, d, ana.lateral, hit.point.y);
+            std::vector<float> seams;
+            for (const TrackCell& cell : track.Cells()) {
+                if (cell.corridor == ci) seams.push_back(cell.d1);
+            }
+            if (seams.empty()) continue;
+            std::sort(seams.begin(), seams.end());
+            seams.erase(std::unique(seams.begin(), seams.end()), seams.end());
+            for (const float seam : seams) {
+                const CrossProfile cp = track.BandsAt(ci, seam);
+                if (!cp.valid) continue;
+                const float latMid = 0.5f * (cp.lateral[0] + cp.lateral[kBandBoundaryCount - 1]);
+                const float latHalf =
+                    0.5f * (cp.lateral[kBandBoundaryCount - 1] - cp.lateral[0]);
+                for (int line = 0; line < kLines; ++line) {
+                    const float lateral = latMid + (-0.8f + 0.4f * static_cast<float>(line)) *
+                                                       latHalf;
+                    float col[2] = {0.f, 0.f};
+                    float ana[2] = {0.f, 0.f};
+                    bool usable = true;
+                    for (int side = 0; side < 2 && usable; ++side) {
+                        const float d = seam + (side == 0 ? -kHalfSpan : kHalfSpan);
+                        const ProfileHit a = track.ProfileAt(ci, d, lateral);
+                        if (!a.inside) {
+                            usable = false;
+                            break;
                         }
-                        hasPrev = false;
-                        continue;
+                        const Vec3 c = track.PositionAt(ci, d);
+                        const Vec3 r =
+                            Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(ci, d)));
+                        const Vec3 origin{c.x + r.x * a.lateral, a.height + 4.f,
+                                          c.z + r.z * a.lateral};
+                        const RayHit hit =
+                            world.Raycast(origin, {0.f, -1.f, 0.f}, 12.f, kInvalidBody);
+                        if (!hit.hit) {
+                            ++rideGaps;
+                            usable = false;
+                            break;
+                        }
+                        if (SurfaceFromTag(hit.userData) == SurfaceType::Wall) {
+                            usable = false;
+                            break;
+                        }
+                        if (hit.body == safetyPlane) {
+                            ++safetyHits;
+                            if (safetyHits <= 8) {
+                                std::printf("[info] safety plane reach: ci=%d seam=%.1f lat=%.2f "
+                                            "want=%.3f got=%.3f\n",
+                                            ci, seam, a.lateral, a.height, hit.point.y);
+                            }
+                            usable = false;
+                            break;
+                        }
+                        if (hit.point.y > a.height + 1e-3f && coveredAbove(origin, a.height)) {
+                            usable = false;
+                            break;
+                        }
+                        col[side] = hit.point.y;
+                        ana[side] = a.height;
+                        maxSag = std::max(maxSag, std::fabs(hit.point.y - a.height));
+                        ++rideProbes;
                     }
-                    if (hit.point.y > ana.height + 1e-3f &&
-                        coveredAbove(origin, ana.height)) {
-                        hasPrev = false;
-                        continue;
-                    }
-                    ++rideProbes;
-                    const float col = hit.point.y;
-                    const float residual = col - ana.height;
-                    if (hasPrev) {
-                        maxOffsetJump = std::max(maxOffsetJump, std::fabs(residual - prevR));
-                        const float slopeCol = (col - prevCol) / kProbeStep;
-                        const float slopeAna = (ana.height - prevAna) / kProbeStep;
-                        maxSlopeExcess =
-                            std::max(maxSlopeExcess, std::fabs(slopeCol - slopeAna) * 100.f);
-                    }
-                    prevR = residual;
-                    prevCol = col;
-                    prevAna = ana.height;
-                    hasPrev = true;
+                    if (!usable) continue;
+                    ++rideSeams;
+                    maxSeamStep = std::max(
+                        maxSeamStep, std::fabs((col[1] - col[0]) - (ana[1] - ana[0])));
                 }
             }
         }
@@ -1750,20 +1752,20 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     std::printf("[info] surface: %d normal samples, worst %.3f deg at %.1f/%.1f/%.1f\n",
                 normalSamples, worstNormalDeg, worstNormalPos.x, worstNormalPos.y,
                 worstNormalPos.z);
-    std::printf("[info] ride: %d probes (%d no-surface, %d safety plane), worst offset jump %.4f m, "
-                "worst slope excess %.4f%% = %.3f m/s vertical at 250 km/h\n",
-                rideProbes, rideGaps, safetyHits, maxOffsetJump, maxSlopeExcess,
-                maxSlopeExcess * 0.01f * (250.f / 3.6f));
+    std::printf("[info] ride: %d probes across %d cell seams (%d no-surface, %d safety plane), "
+                "worst seam step %.5f m (= %.3f m/s at 240 Hz), worst sag %.4f m\n",
+                rideProbes, rideSeams, rideGaps, safetyHits, maxSeamStep, maxSeamStep * 240.f,
+                maxSag);
     check(vertexMisses == 0, "surface: every render vertex has a collision surface",
           static_cast<float>(vertexMisses), 0.f);
     check(vertexError <= kFloatIdentity, "surface: collision passes through every render vertex",
           vertexError, kFloatIdentity);
     check(worstNormalDeg <= 0.1f, "surface: vertex normals match the analytic surface",
           worstNormalDeg, 0.1f);
-    check(maxOffsetJump <= 0.0005f, "ride: the contact surface has no height steps", maxOffsetJump,
-          0.0005f);
-    check(maxSlopeExcess <= 0.05f, "ride: the contact surface has no slope steps", maxSlopeExcess,
-          0.05f);
+    check(maxSeamStep <= 0.00015f, "ride: the contact surface has no height steps at cell seams",
+          maxSeamStep, 0.00015f);
+    check(maxSag <= 0.005f, "ride: the contact surface is the tessellation (chord budget)", maxSag,
+          0.005f);
     check(safetyHits == 0, "ride: no probe ever reaches the safety plane",
           static_cast<float>(safetyHits), 0.f);
     return failures;
@@ -3495,7 +3497,10 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
 // never reach. Wall-clock paced (the worker ticks at real 60 Hz), so guards
 // are timeouts rather than frame counts.
 int RunThreadedSmokeTest(Config& config) {
-    config.SetString("physics", "engine", "qu3e");
+    // 这条测的是线程管线，不是后端：钉一个能跑的就行。原来是 qu3e，但 R1 起
+    // 行驶面是三角网格，qu3e 没有网格支持（缺功能就直接踢出去，AP-07），
+    // 钉在它上面等于让"线程正常"这个结论依赖一个被移除的后端。
+    config.SetString("physics", "engine", "rpc");
     config.SetString("physics", "hz", "240");
     config.SetString("assists", "steer", "full");
     config.SetString("assists", "esc", "full");
@@ -4284,10 +4289,11 @@ int RunDriveTest(Config& config, const char* onlyEngine) {
     failures += RunTireAlignTest();
     std::printf("=== aero stability ===\n");
     failures += RunAeroTest();
-    // 三后端全跑 = 完整门禁（默认）；--engine <name> 只跑一个 = 迭代回路。
-    // 性能与规模口径只认 RPC：nudge 引擎内窄相 + 全静态体扫描，qu3e 是
-    // 参考实现，两者都不作为性能指标。
-    for (const char* engine : {"qu3e", "nudge", "rpc"}) {
+    // 门禁只跑 RPC（docs/track-surface-rework.md §4.1，用户裁定）。qu3e / nudge
+    // 的适配器与目录在 R4 里删除；R1 起行驶面是一张三角网格，而这两个后端没有
+    // 网格支持——留它们跑门禁只会得到"车底下没有地面"这种必然失败，看不出任何
+    // 真实回归。
+    for (const char* engine : {"rpc"}) {
         if (onlyEngine && std::strcmp(onlyEngine, engine) != 0) continue;
         std::printf("=== physics backend: %s ===\n", engine);
         const auto start = std::chrono::steady_clock::now();

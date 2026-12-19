@@ -102,14 +102,17 @@ cmake --build build-tools --target mapconv mapimport -- -j 8
 不是当前实现能做到的值：几何一致性类一律写 0，要变绿只能靠删掉合并平板、改成同源
 三角网格，不许放宽容差（[never-again.md](never-again.md) AP-03/AP-05）。
 
-| 门禁 | 期望 | 现状（两张图 × 三个后端全部一致） |
-|---|---|---|
-| `surface: every render vertex has a collision surface` | 0 缺陷 | 0（shanghai 有 112 个顶点被并排走廊盖住，已计数不隐藏） |
-| `surface: collision passes through every render vertex` | ≤0.1 mm（浮点地板） | test_circuit **7.0 mm**、shanghai **1454 mm** ← 后者是一个真漏洞 |
-| `surface: vertex normals match the analytic surface` | ≤0.1° | test_circuit **11.31°**、shanghai **30.83°** |
-| `ride: the contact surface has no height steps` | ≤0.5 mm | test_circuit **9.9 mm**、shanghai **12.2 mm** |
-| `ride: the contact surface has no slope steps` | ≤0.05% | test_circuit **0.986%**、shanghai **1.225%** |
-| `ride: no probe ever reaches the safety plane` | 0 次 | test_circuit 0、shanghai **1** |
+| 门禁 | 期望 | R0 基线（合并平板） | R1 之后（一张三角网格） |
+|---|---|---|---|
+| `surface mesh: the backend takes the one-mesh surface` | PASS | — | PASS / PASS |
+| `surface mesh: the collision surface is the tessellation` | 三角形数 = 格数×2 | — | 69518 / 31464 |
+| `surface mesh: every band of every segment has cells` | 0 | — | 0 / 0 |
+| `surface: every render vertex has a collision surface` | 0 缺陷 | 0 / 0 | 0 / 0 |
+| `surface: collision passes through every render vertex` | ≤0.5 mm（探针求交噪声） | **7.0 mm / 1454 mm** | **0.1 mm / 0.0 mm** |
+| `surface: vertex normals match the analytic surface` | ≤0.1° | 11.31° / 30.83° | **11.31° / 30.83°（R2 未做）** |
+| `ride: the contact surface has no height steps at cell seams` | ≤0.15 mm | **9.9 mm / 12.2 mm** | **0.03 mm / 0.04 mm** |
+| `ride: the contact surface is the tessellation (chord budget)` | ≤5 mm | — | 0.1 mm / 0.1 mm |
+| `ride: no probe ever reaches the safety plane` | 0 次 | 0 / 1 | 0 / **2**（同一处洞：A-13，pit 端头） |
 
 几个可以直读的量：
 

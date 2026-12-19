@@ -132,10 +132,10 @@
 
 | 要删的 | 归属 | 现状 |
 |---|---|---|
-| `collision.cpp` 的合并块机制（`FitBox` 顶面取中点面、`EmitSlab`、`SlabRun` 记录、四条合并判据） | AP-02 | 现行代码，重做时删除 |
-| `kSlabBulge` / `kSlabSeamIntrusion` / `padX` / `extraX` 超覆盖 | AP-03 | 现行代码，重做时删除 |
-| 门禁 `section: physics surface class` 里的"窄带豁免"分支 | AP-03 | 现行代码，重做时删除 |
-| 门禁 `section: no holes on the band boundaries` | AP-03 | 重做后恒为 0（无超覆盖、无合并），按 AP-05 保留但不再是补偿项 |
-| `slab: merging removes at least 15% of the static bodies` 等三条 slab 预算门禁 | AP-02 | 重做时删除 |
-| `--engine qu3e|nudge` 及两个适配器、三后端矩阵 | AP-07 | 待移除（[track-surface-rework.md](track-surface-rework.md) §4） |
-| 渲染按格一个法线（`cell.normal` 喂四顶点） | AP-08 | 重做时改为解析顶点法线 |
+| `collision.cpp` 的合并块机制（`FitBox` 顶面取中点面、`EmitSlab`、`SlabRun` 记录、四条合并判据） | AP-02 | **已删（R1b）** |
+| `kSlabBulge` / `kSlabSeamIntrusion` / `padX` / `extraX` 超覆盖 | AP-03 | **已删（R1b）** |
+| 门禁 `section: physics surface class` 里的"窄带豁免"分支 | AP-03 | **已删（R1b）**：窄带现在有自己的三角形 |
+| 门禁 `section: no holes on the band boundaries` | AP-03 | **R1 后恒为 0**，按 AP-05 保留为普通门禁（不再是补偿项） |
+| `slab: merging removes at least 15% of the static bodies` 等三条 slab 预算门禁 | AP-02 | **已删（R1b）**，换成 `surface mesh:` 三条正面断言 |
+| `--engine qu3e|nudge` 及两个适配器、三后端矩阵 | AP-07 | 矩阵**已收口到 RPC**（R1）；适配器与目录在 R4 删 |
+| 渲染按格一个法线（`cell.normal` 喂四顶点） | AP-08 | 接口已就位（`CellCornerNormal`），**R2 换成解析值** |
