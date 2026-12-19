@@ -356,7 +356,8 @@ int Verify(const apex::MapData& map) {
         const apex::WallSegment& w = map.walls[wi];
         const apex::Corridor& c = map.corridors[static_cast<size_t>(w.corridor)];
         for (int i = 0; i <= 8; ++i) {
-            const float u = apex::Lerp(w.u0, w.u1, static_cast<float>(i) / 8.f);
+            const float t = static_cast<float>(i) / 8.f;
+            const float u = apex::Lerp(w.u0, w.u1, t);
             const apex::CrossProfile cp = CrossAt(c, bands, u);
             if (!cp.valid) {
                 std::fprintf(stderr, "mapconv: walls[%zu]: 走廊 '%s' 在 u=%.4f 处的剖面无效\n", wi,
@@ -366,12 +367,10 @@ int Verify(const apex::MapData& map) {
             const float edge = w.side == apex::WallSide::Left
                                    ? cp.lateral[0]
                                    : cp.lateral[apex::kBandBoundaryCount - 1];
-            if (w.offset < 0.f) {
-                std::fprintf(stderr, "mapconv: walls[%zu]: offset 为负（墙会插进路面）\n", wi);
-                return 1;
-            }
-            // 墙内壁到中线的距离必须 ≥ 沥青半宽 + 边线（不能压在可驶表面上）。
-            const float inner = std::fabs(edge) + w.offset;
+            // 墙内壁不能压在可驶表面上。offset 可以为负、也可以沿 u 渐变（真实
+            // 赛道的护栏经常立在缓冲带**内部**：主直道的墙贴着赛道边、缓冲带在
+            // 墙外），所以这里按插值后的偏移核对 |外沿| + offset ≥ 沥青+边线。
+            const float inner = std::fabs(edge) + apex::Lerp(w.offset, w.offsetEnd, t);
             const float road = std::max(cp.lateral[4] * -1.f, cp.lateral[6]);
             if (inner + 1e-3f < road) {
                 std::fprintf(stderr,

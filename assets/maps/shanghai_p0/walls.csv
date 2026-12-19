@@ -1,7 +1,7 @@
 # corridor, u0, u1, side, offset, height, thickness, material
-# 闭环上不跨收尾段：被 pit 打断的左壁写成多行（u0 < u1）
-main,0,0.0217533584,left,0,1.2,0.6,wall
-main,0.0609091253,0.245811358,left,0,1.2,0.45,wall
-main,0.271915203,1,left,0,1.2,0.6,wall
+# 闭环上不跨收尾段：被维修区打断的左壁写成多行（u0 < u1）
+main,0,0.0363173214,left,0,1.2,0.6,wall
+main,0.136189227,0.199744076,left,0,1.2,0.45,wall
+main,0.290536718,1,left,0,1.2,0.6,wall
 main,0,1,right,0,1.2,0.6,wall
 pit,0,1,left,0,1.2,0.3,wall

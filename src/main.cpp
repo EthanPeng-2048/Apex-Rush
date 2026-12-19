@@ -1002,7 +1002,7 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
                                                std::fabs(cp.lateral[q + 1])));
             }
             const float edge = strip.left ? cp.lateral[0] : cp.lateral[kBandBoundaryCount - 1];
-            const float inner = std::fabs(edge) + strip.offset;
+            const float inner = std::fabs(edge) + strip.OffsetAt(c, c.samples[k].distance);
             ++wallSamples;
             if (inner + 1e-3f < road) ++wallOverRoad;
         }
@@ -1960,14 +1960,13 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
     check(maxRayError <= 0.03f, "pit: pit collision matches ProfileAt", maxRayError, 0.03f);
     check(surfaceErrors == 0, "pit: pit surface is road", static_cast<float>(surfaceErrors), 0.f);
 
-    // ---- 并排平台必须共享同一条边（P5：维修区"没有入口"的根因）----
-    // 维修道与主赛道是两条并排走廊，"入口"就是两条平台共同的那条边：
-    //   · 主赛道那边把左缓冲让出去（runoff_in_l = 0），左沿停在路缘外沿 -8.3；
-    //   · 维修道右沿必须落在这条边上：横向差 ≤5 cm、高度差 ≤5 cm。
-    // 只写"让出缓冲"是不够的：剖面参数在相邻关键帧之间是 smoothstep，如果只在
-    // 出口处落一帧，"让出"就被拉成一条横跨整个 pit 段的缓坡——实测 pit 中点的
-    // 主赛道左沿从 −8.3 一路撑回 −14.5，把维修道右半边埋进了缓冲带里（真机上
-    // 看起来就是"护栏收窄、没有入口"）。
+    // ---- 维修道右沿必须**咬住**主赛道左沿（P6：FIA 楔形入口）----------------
+    // 维修道与主赛道仍是两条并排走廊，但pit 右沿不再"共边重合"，而是咬进主赛道
+    // 平台 PIT_OVERLAP（5 cm）并低 3 cm，落在主赛道沥青下面：
+    //   · 咬进去，是因为几何折点（Hermite）和剖面参数（smoothstep）是两条各自
+    //     插值的曲线，右沿必然有亚厘米级抖动；留一条缝就会露出地形；
+    //   · 低 3 cm，是因为咬合区在主赛道沥青下方，同高会 z-fighting。
+    // 判据因此从"差 = 0"变成区间：横向 [−1 cm, +12 cm]（咬住但不过界），高度 ≤6 cm。
     {
         const Vec3 up{0.f, 1.f, 0.f};
         int seamChecked = 0;
@@ -1987,30 +1986,34 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
             const float mainLat = Dot(p - track.PositionAt(0, mainD), mainRight);
             const float mainEdge = track.EdgeLateralAt(0, mainD, true);   // 主赛道左沿
             const ProfileHit mainHit = track.ProfileAt(0, mainD, mainLat);
-            const float lateralGap = mainLat - mainEdge;   // >0 压在平台里，<0 留缝
+            const float lateralGap = mainLat - mainEdge;   // >0 压在主赛道平台里（咬住）
             const float heightGap = std::fabs(pitEdge.height - mainHit.height);
             ++seamChecked;
-            if (std::fabs(lateralGap) > 0.05f || heightGap > 0.05f) {
+            if (lateralGap < -0.01f || lateralGap > 0.12f || heightGap > 0.06f) {
                 ++seamBad;
                 worstLat = std::max(worstLat, std::fabs(lateralGap));
                 worstHeight = std::max(worstHeight, heightGap);
+                if (seamBad <= 6) {
+                    std::printf("[info] pit seam deviates: d=%.1f latGap=%.3f heightGap=%.3f "
+                                "pitLat=%.2f mainEdge=%.2f mainD=%.1f\n",
+                                d, lateralGap, heightGap, lat, mainEdge, mainD);
+                }
             }
         }
-        std::printf("[info] pit seam: %d 个样品，%d 个不共边（最大横向 %.2f m / 高度 %.3f m）\n",
+        std::printf("[info] pit seam: %d 个样品，%d 个咬不住（最大横向 %.2f m / 高度 %.3f m）\n",
                     seamChecked, seamBad, worstLat, worstHeight);
         check(seamChecked > 40, "pit: the lane edge was sampled", static_cast<float>(seamChecked),
               40.f);
-        check(seamBad == 0, "pit: pit lane meets the main track edge", static_cast<float>(seamBad),
+        check(seamBad == 0, "pit: lane edge bites the main track edge", static_cast<float>(seamBad),
               0.f);
     }
 
-    // ---- 入口是"开口"，不是"整条边都能进"（P5.1）----
-    // 真实赛道的维修道被一堵墙（pit wall）与赛道隔开，只有**出入口**那两段是开的。
-    // 一根横向射线就能量这件事：从主赛道中线朝 pit 侧打，
-    //   · 在维修中段：第一个墙面应该就在主赛道左沿（8~9 m）；
-    //   · 在入口开口处：要越过整条维修道才碰到它的外侧墙（18 m 以上）。
-    // 上一版把维修区做成了"直道旁边一条平铺的车道、只拿一条线分开"，这条门禁
-    // 就是那时的漏洞：没有任何门禁问过"pit 与赛道之间到底有没有墙"。
+    // ---- 入口是"楔形张开"，不是"护栏上开个洞"（P6）------------------------
+    // 真实维修区的入口是 200~300 m 的斜线（FIA 附录 O §7.3：总宽变化 ≤1 m/20 m），
+    // 从赛道边缘向外张开，这一段本来就**没有**主赛道左壁——只有 pit 外侧墙在
+    // 远处跟着张开。所以一根横向射线在入口段靠后的位置应该越过整条维修道
+    // （≥15 m）才碰到墙；而平行段应该 8 m 左右就撞上 pit wall。
+    // 入口顶点本身（平台只有 1.4 m 宽）射线当然很短，那不是"开口被堵"。
     {
         const Vec3 up{0.f, 1.f, 0.f};
         auto firstWallDistance = [&](float pitDistance) {
@@ -2022,13 +2025,39 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
             if (SurfaceFromTag(hit.userData) != SurfaceType::Wall) return -1.f;
             return Length(hit.point - from);
         };
-        const float atEntry = firstWallDistance(25.f);            // 入口开口里
+        const float atEntry = firstWallDistance(200.f);   // 入口段靠后，平台已张开 ~9.5 m
         const float atMiddle = firstWallDistance(0.5f * pit.length);   // 维修中段
-        std::printf("[info] pit wall: 入口开口处首个墙面 %.2f m，维修中段 %.2f m\n", atEntry,
+        std::printf("[info] pit wall: 入口段后部首个墙面 %.2f m，维修中段 %.2f m\n", atEntry,
                     atMiddle);
-        check(atEntry > 12.f, "pit: the entry mouth is open (no wall across it)", atEntry, 12.f);
+        check(atEntry > 15.f, "pit: the entry throat is open (no wall across it)", atEntry, 15.f);
         check(atMiddle > 0.f && atMiddle < 10.f, "pit: a wall separates the lane from the track",
               atMiddle, 10.f);
+    }
+
+    // ---- 入口/出口的张开斜率 ≤ FIA 的 1 m / 20 m（P6）----------------------
+    // 附录 O §7.3：赛道加宽或收窄必须渐变，总宽变化不超过每 20 m 1 m（5%）。
+    // 上一版是 90 m 的直角开口（斜率无穷大），真机上就是"护栏收口、没有入口"。
+    // 按 20 m 窗口测而不是相邻样品：剖面关键帧之间是 smoothstep，逐样品会量到
+    // 1.5 倍的局部峰值，而规范原文本来就是 20 m 的窗口平均。
+    {
+        std::vector<float> width, dist;
+        for (const TrackSample& s : pit.samples) {
+            const CrossProfile cp = track.BandsAt(pitId, s.distance);
+            if (!cp.valid) continue;
+            width.push_back(cp.lateral[kBandBoundaryCount - 1] - cp.lateral[0]);
+            dist.push_back(s.distance);
+        }
+        float maxRate = 0.f;
+        size_t j = 0;
+        for (size_t i = 0; i < dist.size(); ++i) {
+            while (j + 1 < dist.size() && dist[j] < dist[i] + 20.f) ++j;
+            if (dist[j] < dist[i] + 19.f || dist[j] <= dist[i]) continue;
+            maxRate = std::max(maxRate, std::fabs(width[j] - width[i]) / (dist[j] - dist[i]));
+        }
+        std::printf("[info] pit taper: 20 m 窗口内最大宽度变化 %.2f%%（平台 %.1f m）\n",
+                    maxRate * 100.f, width.empty() ? 0.f : *std::max_element(width.begin(),
+                                                                           width.end()));
+        check(maxRate <= 0.05f, "pit: taper is within FIA 1 m per 20 m", maxRate, 0.05f);
     }
 
     // ---- 进度归属（§6）：车在 pit 上，主赛道进度仍然连续前进 ----
