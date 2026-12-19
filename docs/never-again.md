@@ -138,4 +138,4 @@
 | 门禁 `section: no holes on the band boundaries` | AP-03 | **R1 后恒为 0**，按 AP-05 保留为普通门禁（不再是补偿项） |
 | `slab: merging removes at least 15% of the static bodies` 等三条 slab 预算门禁 | AP-02 | **已删（R1b）**，换成 `surface mesh:` 三条正面断言 |
 | `--engine qu3e|nudge` 及两个适配器、三后端矩阵 | AP-07 | 矩阵**已收口到 RPC**（R1）；适配器与目录在 R4 删 |
-| 渲染按格一个法线（`cell.normal` 喂四顶点） | AP-08 | 接口已就位（`CellCornerNormal`），**R2 换成解析值** |
+| 渲染按格一个法线（`cell.normal` 喂四顶点） | AP-08 | **已改**：`CellCornerNormal` 返回解析法线，只由 (走廊, 弧长, 横向位置, 朝内方向) 决定；G-02 11.31°/30.83° → 0.052°/0.028° |
