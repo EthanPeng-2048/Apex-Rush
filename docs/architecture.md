@@ -80,11 +80,16 @@
 
 ## 5. 物理后端（可插拔）
 
+> **策略已变更（2026-12）**：后端只保留 **RPC**。`qu3e` 与 `nudge` 不再维护、不再补功能，
+> 按 [track-surface-rework.md](track-surface-rework.md) §4 一次性移除（nudge 虽有凸多面体能力
+> 但性能不可用）。下表是现行代码，作为移除前的现状快照；新增特性只写 RPC 路径。
+> 涉及几何/碰撞/接触/渲染的设计必须先过 [never-again.md](never-again.md) 的禁则。
+
 | 后端 | CMake / 类型 | 角色 |
 |------|----------------|------|
-| **qu3e**（默认） | `Qu3eWorld` | 轻量 OBB 刚体；bench / 实机默认 |
-| **nudge** | `NudgeWorld` | 功能超集试用；实测远慢于 qu3e，非默认 |
-| **RPC** | `RushPhysicsCore` → `rush-physics-core`（`rpc*`） | qu3e first-party fork，深度碰撞定制 |
+| **qu3e**（默认） | `Qu3eWorld` | 轻量 OBB 刚体；bench / 实机默认 —— **待移除** |
+| **nudge** | `NudgeWorld` | 功能超集试用；实测远慢于 qu3e，非默认 —— **待移除** |
+| **RPC** | `RushPhysicsCore` → `rush-physics-core`（`rpc*`） | qu3e first-party fork，深度碰撞定制 —— **唯一保留** |
 
 配置切换：`[physics] engine = qu3e | nudge | rpc`。
 

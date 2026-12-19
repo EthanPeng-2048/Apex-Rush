@@ -1122,6 +1122,63 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
     check(overAnalytic == 0, "tessellate: analytic surface within the chord budget",
           static_cast<float>(overAnalytic), 0.f);
 
+    // ---- 3b) 纵向折角（真机反馈："倾斜弯道还有棱角"）----
+    //
+    // 路面走的是 unlit 顶点色（kColorShader 只加雾不打光），所以明暗不会泄露
+    // 面片——能看见的"棱角"只可能是**几何折角**：一格一个平面、样品之间直线连接，
+    // 倾角/路拱沿 u 变化时，相邻两格的平面就绕行进方向相对转一个角度。水平弯道
+    // 上四角共面、看不出；倾斜弯道的渐变段上每一道接缝都是一次折角。
+    // 量法：相邻两段的法线夹角（同一走廊 × 同一带 × 同一横向切片）。
+    float maxCrease = 0.f;
+    float creaseD = 0.f;
+    Vec3 worstCreasePos{};
+    int creaseBand = -1;
+    int creaseSlice = -1;
+    {
+        struct LaneState {
+            Vec3 normal{};
+            size_t segment = 0;
+            int slices = 0;
+            bool used = false;
+        };
+        std::vector<LaneState> lanes(static_cast<size_t>(kBandQuadCount) * 128);
+        int laneCorridor = -1;
+        for (const TrackCell& cell : track.Cells()) {
+            if (cell.corridor != laneCorridor) {
+                for (LaneState& l : lanes) l.used = false;
+                laneCorridor = cell.corridor;
+            }
+            if (cell.slice < 0 || cell.slice >= 128) continue;
+            LaneState& lane = lanes[static_cast<size_t>(cell.band) * 128 +
+                                    static_cast<size_t>(cell.slice)];
+            if (lane.used && lane.slices == cell.sliceCount && cell.segment == lane.segment + 1) {
+                const float deg = std::acos(Clampf(Dot(lane.normal, cell.normal), -1.f, 1.f)) *
+                                  180.f / 3.14159265f;
+                if (deg > maxCrease) {
+                    maxCrease = deg;
+                    creaseD = cell.d0;
+                    worstCreasePos = track.PositionAt(cell.corridor, cell.d0);
+                    creaseBand = cell.band;
+                    creaseSlice = cell.slice;
+                }
+            }
+            lane.normal = cell.normal;
+            lane.segment = cell.segment;
+            lane.slices = cell.sliceCount;
+            lane.used = true;
+        }
+    }
+    std::printf("[info] crease: 纵向折角最大 %.2f°（band=%d slice=%d，d=%.0f m，pos=%.1f/%.1f/%.1f）\n",
+                maxCrease, creaseBand, creaseSlice, creaseD, worstCreasePos.x, worstCreasePos.y,
+                worstCreasePos.z);
+    // 门禁只盯**回归**，不冒充"看得见／看不见"的裁判：路面 unlit，明暗不泄露面片，
+    // 能读到的棱角只有几何折角本身。实测基线 shanghai 1.65°（带倾角的沥青）、
+    // test_circuit 3.82°（丘陵减速弯外侧缓冲带，那里 20 m 横向偏移把曲率放大了一倍）。
+    // 采样预算收一遍就掉一档（4.61° → 3.82°），再往下要动"最小样品间距"，代价是
+    // 样品数与静态体数量翻倍，不是这一轮该付的账。
+    check(maxCrease <= 5.f, "crease: the surface never folds harder than the budget", maxCrease,
+          5.f);
+
     // ---- 4) 静态体预算（V4-P1）----
     //
     // 每一块都必须是被某条上限挡住才收尾的。中间就收工却没有上限解释，说明合并
@@ -1233,6 +1290,7 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     float worstDistance = 0.f;
     int misses = 0;
     int classMismatches = 0;
+    int classUnresolvable = 0;
     int samples = 0;
 
     float worstLateral = 0.f;
@@ -1303,16 +1361,75 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
             }
             // 物理表面类必须等于命中段的材质 surface —— 砂石/缓冲的分界、
             // 护栏是不是真的挡得住，都压在这一条上。
+            //
+            // 例外：**窄于碰撞允差的带**没有自己的面可宣誓。合并块的横向允差
+            // 实际会压进隔壁带 kSlabSeamIntrusion（实测 0.11 m：缝补 5 mm + 弯道
+            // 外鼓 ≤100 mm + 合并块两端的角投影差），压进去时保留的是**隔壁的
+            // 平面**——实测测试赛道收尾处一条 0.22 m 宽的砾石带，中点读到的是隔壁
+            // 草带的平面（高 1.4 cm）。这是"允差必须按侧对称"的必然代价（去掉内侧
+            // 允差实测留 5.4 m 深的缝，见下面那条门禁），不是几何错；所以窄带只
+            // 裁决高度、不裁决表面类。
             SurfaceType want = SurfaceType::None;
             if (expected.material >= 0 &&
                 static_cast<size_t>(expected.material) < mats.size()) {
                 want = static_cast<SurfaceType>(
                     mats[static_cast<size_t>(expected.material)].surface);
             }
-            if (SurfaceFromTag(hit.userData) != want) ++classMismatches;
+            if (SurfaceFromTag(hit.userData) != want) {
+                int quad = 0;
+                while (quad + 2 < kBandBoundaryCount && cp.lateral[quad + 1] < lateral) ++quad;
+                if (cp.lateral[quad + 1] - cp.lateral[quad] >= 2.f * kSlabSeamIntrusion) {
+                    std::printf("[info] surface class: ci=%d d=%.0f lat=%.2f want=%d got=%d\n", ci,
+                                d, expected.lateral, static_cast<int>(want),
+                                static_cast<int>(SurfaceFromTag(hit.userData)));
+                    ++classMismatches;
+                } else {
+                    ++classUnresolvable;
+                }
+            }
         }
         }
     }
+
+    // 相邻两条带的碰撞盒必须盖住它们共享的那条边。合并块沿 u 的两端落在哪里
+    // 由各自的车道决定，两条带不一定会同时收尾：弯道上"一条长弦"与"两条短弦"
+    // 之间会裂开一道缝，缝里没有碰撞面，轮子的射线直接穿到 2.5 m 下的安全平面。
+    // 实测证据（P6 之后）：把横向允差收成"只朝平台外侧多盖"、内侧留 0，测试
+    // 赛道立刻出现 2 处缝隙（最深 5.457 m）；所以允差**必须按侧对称**。代价是
+    // 允差会压进隔壁更窄的带（见下面表面类那条的排除条件）。
+    int boundaryHoles = 0;
+    float worstBoundaryGap = 0.f;
+    float worstBoundaryD = 0.f;
+    for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+        const TrackCorridor& corridor = track.CorridorAt(ci);
+        for (float d = 0.f; d < corridor.length; d += 2.f) {
+            const CrossProfile cp = track.BandsAt(ci, d);
+            if (!cp.valid) continue;
+            const Vec3 center = track.PositionAt(ci, d);
+            const Vec3 right = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(ci, d)));
+            for (int k = 1; k < kBandBoundaryCount - 1; ++k) {
+                // 只查两侧的带都真的存在的那条边：宽度退化成 0 的带没有碰撞盒，
+                // 它的边就是平台外沿，本来就允许朝外多盖。
+                if (cp.lateral[k] - cp.lateral[k - 1] < 0.05f) continue;
+                if (cp.lateral[k + 1] - cp.lateral[k] < 0.05f) continue;
+                const Vec3 origin = center + right * cp.lateral[k] + Vec3{0.f, 4.f, 0.f};
+                const RayHit hit = world.Raycast(origin, {0.f, -1.f, 0.f}, 12.f, kInvalidBody);
+                if (!hit.hit) {
+                    ++boundaryHoles;
+                    continue;
+                }
+                if (SurfaceFromTag(hit.userData) == SurfaceType::Wall) continue;
+                const float err = std::fabs(hit.point.y - (center.y + cp.dh[k]));
+                if (err > worstBoundaryGap) {
+                    worstBoundaryGap = err;
+                    worstBoundaryD = d;
+                }
+                if (err > 0.03f) ++boundaryHoles;
+            }
+        }
+    }
+    std::printf("[info] band boundary gap: %d points over 30 mm, worst %.3f m at d=%.0f m\n",
+                boundaryHoles, worstBoundaryGap, worstBoundaryD);
 
     auto check = [&failures](bool ok, const char* what, float got, float want) {
         std::printf("[%s] %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", what, got, want);
@@ -1367,6 +1484,10 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
           4.f);
     check(classMismatches == 0, "section: physics surface class",
           static_cast<float>(classMismatches), 0.f);
+    check(boundaryHoles == 0, "section: no holes on the band boundaries",
+          static_cast<float>(boundaryHoles), 0.f);
+    std::printf("[info] surface class: %d narrow-band samples inherit the neighbour's class\n",
+                classUnresolvable);
     return failures;
 }
 

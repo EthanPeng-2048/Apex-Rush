@@ -49,7 +49,7 @@ main,0.952903822,bank_deg=2,runoff_drop_in_l=0.4019,runoff_drop_in_r=-0.1219
 main,0.965748466
 main,0.970030014,bank_deg=4,runoff_in_l=4,runoff_drop_in_l=0.6645,runoff_drop_in_r=-0.3845
 main,0.982874658
-main,0.987156206,bank_deg=2,runoff_in_l=0,runoff_drop_in_l=0.4019,runoff_drop_in_r=-0.1219
+main,0.987156206,bank_deg=2,runoff_in_l=0,runoff_drop_in_l=0,runoff_drop_in_r=-0.1219
 main,0.995719302
 pit,0,half_width_l=0.55,half_width_r=0.55,line_w=0,camber=0.1,bank_deg=0,kerb_w=0,kerb_h=0,runoff_in_l=0,runoff_in_r=0.3,runoff_out_l=0,runoff_out_r=0,runoff_drop_in_l=0,runoff_drop_in_r=0.0334,runoff_drop_out_l=0,runoff_drop_out_r=0,blend=30
 pit,0.00569382567,half_width_l=0.6138,half_width_r=0.6138,line_w=0.0072,runoff_in_r=0.3174,runoff_drop_in_r=0.0323

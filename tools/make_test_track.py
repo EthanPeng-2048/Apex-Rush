@@ -187,8 +187,12 @@ def profile_params(width, grass_l, gravel_l, grass_r, gravel_r):
         # （v3 的断面生成就是这样写的：没有砂石的那几处草坡一直降到 -0.20）；
         # 左侧 v3 在那几处留了一道零宽竖直台阶给护栏基座，参数场表达不了，所以
         # 平台外沿按草地本身的 -0.10 收尾、护栏从那里立起。
-        "runoff_drop_in_l": RUNOFF_IN_DROP,
-        "runoff_drop_in_r": RUNOFF_IN_DROP + (0.0 if gravel_r else RUNOFF_OUT_DROP),
+        #
+        # 带宽为 0 的带不存在，落差也必须归零：宽度一路收到 0 而落差不变，两个
+        # 关键帧之间就会插出一条近乎垂直的斜肩（斜率 = drop / 剩余宽度 → ∞）。
+        "runoff_drop_in_l": RUNOFF_IN_DROP if grass_l > 0.01 else 0.0,
+        "runoff_drop_in_r":
+            (RUNOFF_IN_DROP + (0.0 if gravel_r else RUNOFF_OUT_DROP)) if grass_r > 0.01 else 0.0,
         "runoff_drop_out_l": RUNOFF_OUT_DROP if gravel_l else 0.0,
         "runoff_drop_out_r": RUNOFF_OUT_DROP if gravel_r else 0.0,
         "blend": 30.0,

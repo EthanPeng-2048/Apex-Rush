@@ -153,6 +153,13 @@ def straight_params(runoff_l=12.0, runoff_r=12.0, bank_deg=0.0, trim_left=False)
     slope = math.tan(math.radians(bank_deg))
     base = KERB_RISE + RUNOFF_SINK
     kerb_h = 0.0 if trim_left else KERB_RISE
+    # 带宽为 0 的带不存在，它的落差也必须归零：宽度收到 0 而落差还在，两个
+    # 关键帧之间的 smoothstep 就会插出一条近乎垂直的斜肩（实测主赛道左内缓冲
+    # 在 pit 出口收尾处变成 0.14 m 宽 / 0.41 m 落差 = 71°，细分切到 128 片也
+    # 追不上，解析曲面差 14 mm）。落差与宽度一起收到 0，横向坡就在整段里保持
+    # 常数（0.33 / 4 m ≈ 8%），斜肩才是"缓"的。
+    drop_in_l = 0.0 if (trim_left or runoff_l <= 1e-6) else base + slope * HALF_ROAD
+    drop_in_r = 0.0 if runoff_r <= 1e-6 else base - slope * HALF_ROAD
     return {
         "half_width_l": HALF_ROAD - LINE,
         "half_width_r": HALF_ROAD - LINE,
@@ -165,8 +172,8 @@ def straight_params(runoff_l=12.0, runoff_r=12.0, bank_deg=0.0, trim_left=False)
         "runoff_in_r": runoff_r,
         "runoff_out_l": 0.0,
         "runoff_out_r": 0.0,
-        "runoff_drop_in_l": 0.0 if trim_left else base + slope * HALF_ROAD,
-        "runoff_drop_in_r": base - slope * HALF_ROAD,
+        "runoff_drop_in_l": drop_in_l,
+        "runoff_drop_in_r": drop_in_r,
         "runoff_drop_out_l": 0.0,
         "runoff_drop_out_r": 0.0,
         "blend": 30.0,

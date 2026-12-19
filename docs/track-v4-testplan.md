@@ -31,6 +31,11 @@ cmake --build build-tools --target mapconv mapimport -- -j 8
 `--drive-test` 里唯一"只有 RPC 有意义"的是圈速/漂移类的性能数字；**门禁本身三个后端
 都要绿**（qu3e 是参考实现、nudge 是引擎内窄相，两者待 RPC 成熟后下线）。
 
+> **即将作废（2026-12 决定）**：后端只保留 RPC，`qu3e`/`nudge` 一次性移除（[never-again.md](never-again.md) AP-07、
+> [track-surface-rework.md](track-surface-rework.md) §4）。本节删到只剩两条 RPC 命令后，"六组合"这句话
+> 一起删。在同一轮里，路面/碰撞/接触的几何要重做成一份（同文 §3），门禁 G-01…G-06 会取代
+> `section: no holes on the band boundaries`、`crease:` 和整个 `slab:` 段。
+
 本机墙钟（参考）：rpc 3.5 / 2.8 s，qu3e 12.5 / 12.7 s，nudge 82 / 89 s。
 
 ---
@@ -74,6 +79,22 @@ cmake --build build-tools --target mapconv mapimport -- -j 8
 | `pit: pit lane meets the main track edge` | 维修道右沿与主赛道让出缓冲后的左沿共边：横向 ≤5 cm、高度 ≤5 cm | 45 个样品 / 0 不共边（横向 0.00 m、高度 0.000 m） |
 | `pit: the entry mouth is open (no wall across it)` | 横向射线：入口开口处第一个墙面必须远 | 18.90 m（门限 12） |
 | `pit: a wall separates the lane from the track` | 横向射线：维修中段第一个墙面必须就在主赛道左沿（**维修道被隔离墙隔开**） | 8.30 m（门限 10） |
+
+### 1.2c v4 P7 门禁清账（表面类 / 采样预算 / 折角）
+
+| 门禁 | 期望 | 说明 |
+|---|---|---|
+| `section: no holes on the band boundaries` | 0 | 相邻两条带的碰撞盒必须盖住共享边。把横向允差收成"只朝平台外侧多盖"会当场报 2 处、最深 5.457 m |
+| `section: physics surface class` | 0（窄带除外） | 窄于 2×0.15 m 的带没有自己的面可宣誓，门禁对它们只裁决高度；stderr 会打"Inherit the neighbour's class"的条数 |
+| `tessellate: analytic surface within the chord budget` | 0 格 / 最大 ≤5 mm | 两张图都是 0 格（4.6 mm / 4.4 mm）；出现非 0 先看采样预算（起终点两端、收尾段） |
+| `crease: the surface never folds harder than the budget` | ≤5° | 实测 test_circuit 3.82°、shanghai_p0 1.65°。这是**几何折角**，路面 unlit、明暗不泄露面片 |
+
+作者源规则（生成器里已经写成断言式的写法）：**带宽为 0 的带，落差必须也是 0**。宽度一路
+收到 0 而落差不变，两个关键帧之间会插出一条近乎垂直的斜肩（实测 0.14 m 宽 / 0.41 m 落差
+= 71°），细分怎么切都追不上，地形外延也会在那里失真。
+
+无头看画面：`tools/shot_scene.py <scene.obj> <out.png> [--eye x,y,z --target x,y,z]`，
+先 `--dump-scene scene.obj --map <name>` 导出。细节见脚本里的两条坑（1/z 深度、顶点色插值）。
 
 ### 1.3 v4 P2 标线 / 地形外延 / 唯一表面函数（本轮新增）
 
