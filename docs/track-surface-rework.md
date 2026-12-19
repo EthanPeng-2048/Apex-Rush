@@ -429,3 +429,13 @@ G-06 每 100 m 垂向加速度孤立峰 = 0）再动代码；在没有真机驾�
 | E-03 | 出赛道开上草地：有地面、不追地板（对应 A-06） | 未验 |
 | E-04 | 倾斜弯道视觉连续（对应 G-02） | 未验 |
 | E-05 | GUI 大厅/联机点击流程（历史遗留：无头只验到会话层） | 未验 |
+
+### F. 生产级审查记下的账（本轮扫出来，未在本轮修）
+
+| ID | 项 | 优先级 | 状态 |
+|---|---|---|---|
+| F-01 | **默认游戏端口 51232 落在 Windows 保留段里**（本机 `netsh int ipv4 show excludedportrange protocol=udp` = 51174–51273），`EnetTransport::Listen` 只试这一个端口就失败 → **这台机器上主持不了联机**。修法：`Listen` 在 `[port, port+15]` 里找第一个能绑的，并把实际绑到的端口回给会话层（`ad.gamePort` 要用它）。`--net-selftest` 的 4 条 enet 失败是这一条的同一根因（它写死 51232） | P1 | 未做 |
+| F-02 | `--net-selftest` 的 3 条 discovery 失败（announce/searcher/one-row）与本机组播回环有关：Python 侧 `IP_ADD_MEMBERSHIP` 能成功，但 lo 上的回环投递没到。测试应把"平台不支持组播回环"报成 SKIP 而不是 FAIL，并保留广播/回环单播通路作为判据 | P2 | 未做 |
+| F-03 | `rpc_impl.cpp` 里的 `// TEMP probe` 射线计时（`RpcRaycastProbeAdd` / `Qu3eRaycastProbe`）只为 `--bench` 服务，注释写着"remove with the probe"。删 qu3e 时一起清掉 | P2 | 未做 |
+| F-04 | `third_party/qu3e/math/q3Mat3.inl:53` 有一条 `-Wnontrivial-memcall`。它是 B-01 要删的代码，**不修**——修它等于给判死的路径续命（AP-07） | — | 明确不做 |
+
