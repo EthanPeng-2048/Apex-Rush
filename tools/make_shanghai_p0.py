@@ -64,7 +64,16 @@ PIT_FROM = 60.0
 PIT_TO = 600.0
 TRIM_FROM = 50.0
 TRIM_TO = 600.0
-PIT_WALL_THICKNESS = 0.3
+# 维修道与主赛道之间是**一堵墙**（pit wall）。真实赛道的维修道不是"直道旁边一条
+# 平铺的车道"：直道上的车不能随手拐进去，只有**出入口**那两段是开口的。v4 里墙是
+# 要素，所以"哪一段有墙"就是 walls.csv 里的一行区间：
+#   main 左壁：[0, 入口] + [入口之后, 出口之前] + [出口之后, 1]
+# 中间那段墙的内壁正好站在主赛道左沿（= pit 平台右沿）上，厚度 0.45 m 吃进 pit
+# 那条 1.8 m 的铺装带里。
+PIT_WALL_THICKNESS = 0.3     # pit 自己的外侧墙（远离主赛道那一侧）
+PIT_SEPARATOR_THICKNESS = 0.45   # 出入口之间的隔离墙（挂在主赛道左壁上）
+PIT_ENTRY_GAP = 90.0         # 入口开口长度（米，沿主赛道弧长）
+PIT_EXIT_GAP = 60.0          # 出口开口长度（米）
 
 KNOT_MERGE_TOL = 5e-4   # 相邻折点参数差小于 1 mm 就是同一个断面（合成一个关键帧）
 
@@ -408,21 +417,36 @@ def write_bands():
         f.write("runoff_r_outer,gravel\n")
 
 
-def write_walls(knots, fracs):
-    """护栏要素：主赛道两侧整圈，维修道区间让左壁给 pit（区间切成两段）。"""
+def write_walls(knots, fracs, lap):
+    """护栏要素。
+
+    主赛道两侧整圈；**维修道这一段不是"没有墙"，而是"换成隔离墙 + 出入口开口"**：
+      · 入口开口 PIT_ENTRY_GAP 米：主赛道左壁断开，车从这里斜着拐进 pit；
+      · 中间：主赛道左壁继续存在，它就是 pit wall，把维修道与赛道隔开；
+      · 出口开口 PIT_EXIT_GAP 米：再断开一次，出 pit 归队。
+    pit 自己还有一道外侧墙（远离赛道那一侧），全程。
+    """
     path = os.path.join(OUT_DIR, "walls.csv")
     trim = [i for i, k in enumerate(knots) if k[3]["runoff_in_l"] == 0.0]
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("# corridor, u0, u1, side, offset, height, thickness, material\n")
-        f.write("# 闭环上不跨收尾段：被 pit 打断的左壁写成两行（u0 < u1）\n")
-        if trim:
+        f.write("# 闭环上不跨收尾段：被 pit 打断的左壁写成多行（u0 < u1）\n")
+        if trim and lap > 1.0:
             first, last = trim[0], trim[-1]
-            u0 = fracs[first]
-            u1 = fracs[last + 1] if last + 1 < len(fracs) else 1.0
-            if u0 > 1e-6:
-                f.write(f"main,0,{u0:.9g},left,0,{WALL_HEIGHT},{fmt(WALL)},wall\n")
-            if u1 < 1.0 - 1e-6:
-                f.write(f"main,{u1:.9g},1,left,0,{WALL_HEIGHT},{fmt(WALL)},wall\n")
+            u_in = fracs[first]                                   # pit 段开始
+            u_out = fracs[last + 1] if last + 1 < len(fracs) else 1.0   # pit 段结束
+            gap_in = PIT_ENTRY_GAP / lap
+            gap_out = PIT_EXIT_GAP / lap
+            wall_from = min(u_in + gap_in, u_out)
+            wall_to = max(u_out - gap_out, wall_from)
+            if u_in > 1e-6:
+                f.write(f"main,0,{u_in:.9g},left,0,{WALL_HEIGHT},{fmt(WALL)},wall\n")
+            # 隔离墙：入口与出口之间
+            if wall_to - wall_from > 1e-6:
+                f.write(f"main,{wall_from:.9g},{wall_to:.9g},left,0,{WALL_HEIGHT},"
+                        f"{fmt(PIT_SEPARATOR_THICKNESS)},wall\n")
+            if u_out < 1.0 - 1e-6:
+                f.write(f"main,{u_out:.9g},1,left,0,{WALL_HEIGHT},{fmt(WALL)},wall\n")
         else:
             f.write(f"main,0,1,left,0,{WALL_HEIGHT},{fmt(WALL)},wall\n")
         f.write(f"main,0,1,right,0,{WALL_HEIGHT},{fmt(WALL)},wall\n")
@@ -583,7 +607,7 @@ def main():
     write_centerline(knots, pit)
     keyframes = write_profile(rows, pit_rows)
     write_bands()
-    trimmed = write_walls(knots, fracs)
+    trimmed = write_walls(knots, fracs, lap)
     write_materials()
     write_zones(lap, pit)
     mark_u1 = write_markings(lap)

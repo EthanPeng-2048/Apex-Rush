@@ -2004,6 +2004,33 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
               0.f);
     }
 
+    // ---- 入口是"开口"，不是"整条边都能进"（P5.1）----
+    // 真实赛道的维修道被一堵墙（pit wall）与赛道隔开，只有**出入口**那两段是开的。
+    // 一根横向射线就能量这件事：从主赛道中线朝 pit 侧打，
+    //   · 在维修中段：第一个墙面应该就在主赛道左沿（8~9 m）；
+    //   · 在入口开口处：要越过整条维修道才碰到它的外侧墙（18 m 以上）。
+    // 上一版把维修区做成了"直道旁边一条平铺的车道、只拿一条线分开"，这条门禁
+    // 就是那时的漏洞：没有任何门禁问过"pit 与赛道之间到底有没有墙"。
+    {
+        const Vec3 up{0.f, 1.f, 0.f};
+        auto firstWallDistance = [&](float pitDistance) {
+            const float mainD = track.ProjectDistance(0, track.PositionAt(pitId, pitDistance));
+            const Vec3 from = track.PositionAt(0, mainD) + Vec3{0.f, 0.6f, 0.f};
+            const Vec3 left = -Normalize(Cross(up, track.ForwardAt(0, mainD)));
+            const RayHit hit = world.Raycast(from, left, 40.f, kInvalidBody);
+            if (!hit.hit) return -1.f;
+            if (SurfaceFromTag(hit.userData) != SurfaceType::Wall) return -1.f;
+            return Length(hit.point - from);
+        };
+        const float atEntry = firstWallDistance(25.f);            // 入口开口里
+        const float atMiddle = firstWallDistance(0.5f * pit.length);   // 维修中段
+        std::printf("[info] pit wall: 入口开口处首个墙面 %.2f m，维修中段 %.2f m\n", atEntry,
+                    atMiddle);
+        check(atEntry > 12.f, "pit: the entry mouth is open (no wall across it)", atEntry, 12.f);
+        check(atMiddle > 0.f && atMiddle < 10.f, "pit: a wall separates the lane from the track",
+              atMiddle, 10.f);
+    }
+
     // ---- 进度归属（§6）：车在 pit 上，主赛道进度仍然连续前进 ----
     float hint = 0.f;
     float prevMain = -1.f;
