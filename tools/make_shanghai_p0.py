@@ -51,8 +51,12 @@ BACK_STRAIGHT = 620.0
 
 # Pit lane (corridors[1]). Left of the running direction on the main straight,
 # which means negative x there. The main profile gives up its left run-off
-# over [TRIM_FROM, TRIM_TO] so the two cross-sections meet edge to edge.
-PIT_X = -14.6
+# over [TRIM_FROM, TRIM_TO] so the two cross-sections meet edge to edge:
+#   main 左沿 = -(half_width + line + kerb) = -(7.25+0.25+0.8) = -8.3
+#   pit  右沿 = PIT_X + half + line + runoff_r = -14.5 + 3.9 + 0.5 + 1.8 = -8.3
+# 两条沿必须同时**横向重合**且**同高**，否则入口处就是一道台阶/一条缝（门禁
+# pit: pit lane meets the main track edge 盯着这两个数）。
+PIT_X = -14.5
 PIT_HALF = 3.9         # pit lane asphalt half width
 PIT_LINE = 0.5         # pit lane edge line
 PIT_RUNOFF_R = 1.8     # asphalt run-off between pit lane and main track
@@ -126,12 +130,31 @@ def straight_params(runoff_l=12.0, runoff_r=12.0, bank_deg=0.0, trim_left=False)
     }
 
 
+def main_edge_dh():
+    """主赛道让出左缓冲之后的左沿高度（相对中线），与 EvaluateProfile 同一套公式。
+
+    左沿落在路缘外沿：沥青边 -(CROWN) → 边线外沿再按平台坡度走一格
+    -(CROWN/HALF_ASPHALT)*LINE → 路缘顶 +KERB_RISE。
+    """
+    half_asphalt = HALF_ROAD - LINE
+    return -(CROWN + CROWN / half_asphalt * LINE) + KERB_RISE
+
+
+def pit_edge_dh():
+    """维修道右沿（贴主赛道那一侧）的高度，同样按 EvaluateProfile 的公式。"""
+    return -(CROWN + CROWN / PIT_HALF * PIT_LINE)
+
+
 def pit_params():
     """维修道断面：一条走廊自己的参数场。
 
     v3 的 pit 折线里那条 0.4 m 宽的"线"其实是斜坡肩、两侧边线宽还不一样
     （左 0.4 / 右 0.6），v4 的 line_w 只有一条，取 0.5（已知欠账，见
-    docs/track-v4.md §11）。右侧 1.8 m 的沥青缓冲带比路面高 2 cm。
+    docs/track-v4.md §11）。
+
+    右侧那条 1.8 m 的沥青缓冲带不是水平的：它要把 pit 右沿从 -0.113 抬到主赛道
+    左沿的 -0.063，所以是一段 ~5 cm 的**上坡**（落差为负 = 往外走往上抬）。差
+    这 5 cm 在 200 km/h 下就是入口处一下"咯噔"。
     """
     return {
         "half_width_l": PIT_HALF,
@@ -146,7 +169,7 @@ def pit_params():
         "runoff_out_l": 0.0,
         "runoff_out_r": 0.0,
         "runoff_drop_in_l": 0.0,
-        "runoff_drop_in_r": -0.02,
+        "runoff_drop_in_r": pit_edge_dh() - main_edge_dh(),
         "runoff_drop_out_l": 0.0,
         "runoff_drop_out_r": 0.0,
         "blend": 30.0,
@@ -319,16 +342,23 @@ def same_params(a, b):
     return all(abs(a[f] - b[f]) <= KNOT_MERGE_TOL for f in PROFILE_FIELDS)
 
 
-def profile_rows(knots, fracs):
+def profile_rows(knots, fracs, force=()):
     """折点意图 → 关键帧：只在**意图变化处**落帧（连续相同的折点合成一帧）。
 
     倾角的渐变因此横跨整个弯（2°→4°→6°→8°→6°→4°→0°），而不是每 11 m 折一道。
+
+    force 里的下标**强制**落帧：引擎在相邻关键帧之间做 smoothstep，所以一段常值
+    只会维持到下一个关键帧为止。作者要让某段真的是常数（"主赛道在整个 pit 段让出
+    左缓冲"），就得在这一段的末尾也落一帧——否则 "0 → 12" 会被拉成横跨 570 m 的
+    缓坡（实测 pit 中点的左沿从 -8.3 撑回 -14.5，把维修道右半边埋了）。
+    反过来也**不能**见变化就落帧：那会把 T1 入口 6 m 的缓冲带变化压进 7 m 里，
+    细分当场炸到 128 片（门禁 tessellate 会红）。
     """
     rows = []
     prev = None
     for i, k in enumerate(knots):
         params = k[3]
-        if prev is not None and same_params(prev, params):
+        if prev is not None and same_params(prev, params) and i not in force:
             continue
         rows.append((fracs[i], params))
         prev = params
@@ -543,7 +573,11 @@ def main():
     # 关键帧的 u 必须与引擎对"折点在哪"有同一个答案 → 用同一套弧长比例。
     fracs, lap = knot_fractions([(k[0], k[2], k[1]) for k in knots])
     pit_fracs, _pit_lap = knot_fractions([(k[0], k[2], k[1]) for k in pit], closed=False)
-    rows = profile_rows(knots, fracs)
+    # 让出左缓冲的那一段必须以"常数"存在：在 trim 的**最后一个折点**强制落帧，
+    # 否则 0 会被一路插值回 12（pit 中点的左沿撑到 -14.5，维修道被埋掉一半）。
+    trimmed_idx = [i for i, k in enumerate(knots) if k[3]["runoff_in_l"] == 0.0]
+    force = {trimmed_idx[-1]} if trimmed_idx else set()
+    rows = profile_rows(knots, fracs, force)
     pit_rows = profile_rows(pit, pit_fracs)
 
     write_centerline(knots, pit)

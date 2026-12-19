@@ -1759,6 +1759,20 @@ int RunTrackWindingTest(IPhysicsWorld& world) {
     line.material2 = 1;
     map.markings.push_back(line);
 
+    // 双面护栏：顶面是"水平面 + 朝向"，两侧必须**都**朝上。P0 的绕序门禁里没有
+    // 任何墙，所以"一侧墙顶面朝上、另一侧朝下"这种半边的绕序反了一直没人查过
+    // （真机症状：只有一道护栏看得到顶面）。
+    WallSegment wall;
+    wall.corridor = 0;
+    wall.u0 = 0.f;
+    wall.u1 = 1.f;
+    wall.side = WallSide::Both;
+    wall.offset = 0.f;
+    wall.height = 1.2f;
+    wall.thickness = 0.6f;
+    wall.material = 6;   // DefaultMaterials() 里的 "wall"
+    map.walls.push_back(wall);
+
     // 天光（V4-P4）：给夹具一份**不同于缺省**的环境，门禁才能证明它确实传到了
     // 渲染端，而不是恰好等于渲染后端的兜底常量。
     map.hasEnvironment = true;
@@ -1787,6 +1801,8 @@ int RunTrackWindingTest(IPhysicsWorld& world) {
 
     int horizontal = 0;
     int flipped = 0;
+    int flippedLeft = 0;    // 赛道左侧（lateral < 0 → x < 0）朝下的水平面
+    int flippedRight = 0;
     int trunkOutward = 0;
     int trunkInward = 0;
     size_t vertices = 0;
@@ -1819,6 +1835,12 @@ int RunTrackWindingTest(IPhysicsWorld& world) {
             if (n.y <= 0.f) {
                 ++flipped;
                 worstY = std::min(worstY, n.y);
+                const Vec3 centroid = (a + b + c) / 3.f;
+                if (centroid.x < 0.f) {
+                    ++flippedLeft;
+                } else {
+                    ++flippedRight;
+                }
             }
         }
     }
@@ -1832,7 +1854,10 @@ int RunTrackWindingTest(IPhysicsWorld& world) {
     check(trunkInward == 0 && trunkOutward > 0,
           "winding: tree trunk faces point away from the trunk axis",
           static_cast<float>(trunkInward), 0.f);
-    if (flipped > 0) std::printf("[info] worst horizontal normal y = %.3f\n", worstY);
+    if (flipped > 0) {
+        std::printf("[info] worst horizontal normal y = %.3f（朝下的面：左墙 %d，右墙 %d）\n",
+                    worstY, flippedLeft, flippedRight);
+    }
 
     // ---- V4-P4 天光：渲染端拿到的是地图那份 Environment ----
     // 这条门禁没法在 headless 里看颜色，能断言的是"这份数据确实到了渲染端"：
@@ -1934,6 +1959,50 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
     check(misses == 0, "pit: every pit sample hits a surface", static_cast<float>(misses), 0.f);
     check(maxRayError <= 0.03f, "pit: pit collision matches ProfileAt", maxRayError, 0.03f);
     check(surfaceErrors == 0, "pit: pit surface is road", static_cast<float>(surfaceErrors), 0.f);
+
+    // ---- 并排平台必须共享同一条边（P5：维修区"没有入口"的根因）----
+    // 维修道与主赛道是两条并排走廊，"入口"就是两条平台共同的那条边：
+    //   · 主赛道那边把左缓冲让出去（runoff_in_l = 0），左沿停在路缘外沿 -8.3；
+    //   · 维修道右沿必须落在这条边上：横向差 ≤5 cm、高度差 ≤5 cm。
+    // 只写"让出缓冲"是不够的：剖面参数在相邻关键帧之间是 smoothstep，如果只在
+    // 出口处落一帧，"让出"就被拉成一条横跨整个 pit 段的缓坡——实测 pit 中点的
+    // 主赛道左沿从 −8.3 一路撑回 −14.5，把维修道右半边埋进了缓冲带里（真机上
+    // 看起来就是"护栏收窄、没有入口"）。
+    {
+        const Vec3 up{0.f, 1.f, 0.f};
+        int seamChecked = 0;
+        int seamBad = 0;
+        float worstLat = 0.f;
+        float worstHeight = 0.f;
+        for (size_t i = 0; i < pit.samples.size(); i += 3) {
+            const float d = pit.samples[i].distance;
+            const CrossProfile cp = track.BandsAt(pitId, d);
+            if (!cp.valid) continue;
+            const float lat = cp.lateral[kBandBoundaryCount - 1];   // pit 右沿（朝主赛道）
+            const ProfileHit pitEdge = track.ProfileAt(pitId, d, lat);
+            const Vec3 p = track.PositionAt(pitId, d) +
+                           Normalize(Cross(up, track.ForwardAt(pitId, d))) * lat;
+            const float mainD = track.ProjectDistance(0, p);
+            const Vec3 mainRight = Normalize(Cross(up, track.ForwardAt(0, mainD)));
+            const float mainLat = Dot(p - track.PositionAt(0, mainD), mainRight);
+            const float mainEdge = track.EdgeLateralAt(0, mainD, true);   // 主赛道左沿
+            const ProfileHit mainHit = track.ProfileAt(0, mainD, mainLat);
+            const float lateralGap = mainLat - mainEdge;   // >0 压在平台里，<0 留缝
+            const float heightGap = std::fabs(pitEdge.height - mainHit.height);
+            ++seamChecked;
+            if (std::fabs(lateralGap) > 0.05f || heightGap > 0.05f) {
+                ++seamBad;
+                worstLat = std::max(worstLat, std::fabs(lateralGap));
+                worstHeight = std::max(worstHeight, heightGap);
+            }
+        }
+        std::printf("[info] pit seam: %d 个样品，%d 个不共边（最大横向 %.2f m / 高度 %.3f m）\n",
+                    seamChecked, seamBad, worstLat, worstHeight);
+        check(seamChecked > 40, "pit: the lane edge was sampled", static_cast<float>(seamChecked),
+              40.f);
+        check(seamBad == 0, "pit: pit lane meets the main track edge", static_cast<float>(seamBad),
+              0.f);
+    }
 
     // ---- 进度归属（§6）：车在 pit 上，主赛道进度仍然连续前进 ----
     float hint = 0.f;

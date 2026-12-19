@@ -2,6 +2,7 @@
 # 缓冲带顶面水平：runoff_drop_in_* 随倾角变化（左 +、右 -），所以右内侧缓冲在大倾角处是负落差
 main,0,half_width_l=7.25,half_width_r=7.25,line_w=0.25,camber=0.1,bank_deg=0,kerb_w=0.8,kerb_h=0.04,runoff_in_l=12,runoff_in_r=12,runoff_out_l=0,runoff_out_r=0,runoff_drop_in_l=0.14,runoff_drop_in_r=0.14,runoff_drop_out_l=0,runoff_drop_out_r=0,blend=30
 main,0.0217533584,runoff_in_l=0,runoff_drop_in_l=0
+main,0.261038601
 main,0.271915203,runoff_in_l=12,runoff_drop_in_l=0.14
 main,0.309958318,bank_deg=2,runoff_in_r=18,runoff_drop_in_l=0.4019,runoff_drop_in_r=-0.1219
 main,0.319931588,bank_deg=4,runoff_drop_in_l=0.6645,runoff_drop_in_r=-0.3845
@@ -21,4 +22,4 @@ main,0.862359558,bank_deg=0,runoff_in_r=12,runoff_drop_in_l=0.14,runoff_drop_in_
 main,0.965521326,bank_deg=2,runoff_in_r=18,runoff_drop_in_l=0.4019,runoff_drop_in_r=-0.1219
 main,0.97805919,bank_deg=4,runoff_drop_in_l=0.6645,runoff_drop_in_r=-0.3845
 main,0.990597055,bank_deg=2,runoff_drop_in_l=0.4019,runoff_drop_in_r=-0.1219
-pit,0,half_width_l=3.9,half_width_r=3.9,line_w=0.5,camber=0.1,bank_deg=0,kerb_w=0,kerb_h=0,runoff_in_l=0,runoff_in_r=1.8,runoff_out_l=0,runoff_out_r=0,runoff_drop_in_l=0,runoff_drop_in_r=-0.02,runoff_drop_out_l=0,runoff_drop_out_r=0,blend=30
+pit,0,half_width_l=3.9,half_width_r=3.9,line_w=0.5,camber=0.1,bank_deg=0,kerb_w=0,kerb_h=0,runoff_in_l=0,runoff_in_r=1.8,runoff_out_l=0,runoff_out_r=0,runoff_drop_in_l=0,runoff_drop_in_r=-0.0494,runoff_drop_out_l=0,runoff_drop_out_r=0,blend=30
