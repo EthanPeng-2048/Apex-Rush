@@ -1,6 +1,6 @@
 # 赛道曲面重做：生成 = 渲染 = 碰撞（实现文档）
 
-状态：**设计定稿，代码未动**。本文是 [never-again.md](never-again.md) 的实施落点；动手前先读那份禁则。
+状态：**R0 已落地（红基线，五条 `[FAIL]` 是预期）**，R1 待开工。本文是 [never-again.md](never-again.md) 的实施落点；动手前先读那份禁则。
 
 关联：[never-again.md](never-again.md)（禁则，否决线）· [track-v4.md](track-v4.md)（现行参数场设计，P0–P7）· [physics-upgrade.md](physics-upgrade.md)（车辆物理组件）· [rpc-refactor.md](rpc-refactor.md)（RPC 后端）· [architecture.md](architecture.md)（分层）
 
@@ -233,16 +233,38 @@
 
 每期都必须**先有门禁再改代码**；每期的"删除"与"新增"同时发生（不许留旧路径）。
 
-### R0 门禁先立（无头，不依赖渲染）
+### R0 门禁先立（无头，不依赖渲染）—— **已落地，现为红基线**
 
-| 编号 | 门禁 | 期望 |
-|---|---|---|
-| G-01 | `surface: one triangulation` | 渲染用的顶点集合 == 碰撞用的顶点集合（逐点相等，容差 0） |
-| G-02 | `surface: vertex normals match the analytic surface` | 每个顶点法线与解析法线夹角 ≤ 0.1° |
-| G-03 | `ride: contact surface has no steps` | 沿每条走廊 × 5 个横向偏移 × 250 km/h，接触面坡度跳变 ≤ 0.05%，高度跳变 = 0（C0） |
-| G-04 | `ride: no wheel ever touches the safety plane` | 一圈 0 次 |
-| G-05 | `ride: no tunneling at 300 km/h` | 轮子不穿入路面（穿透深度 ≤ 1 mm） |
-| G-06 | `ride: bumps per 100 m` | 垂向加速度脉冲（> 0.5 g 的孤立峰）计数 = 0；这是**用户可感知**的最终判据 |
+| 编号 | 门禁（`--drive-test` 里的门禁名） | 期望 | 实测 test_circuit / shanghai_p0 |
+|---|---|---|---|
+| G-01a | `surface: every render vertex has a collision surface` | 0 缺陷 | 0 / 0（shanghai 另有 112 个顶点被并排走廊盖住，已计数、未隐藏） |
+| G-01b | `surface: collision passes through every render vertex` | ≤0.1 mm（浮点地板：弦高预算 5 mm 的 1/50，不是留给几何误差的余量） | **7.0 mm / 1454 mm** |
+| G-02 | `surface: vertex normals match the analytic surface` | ≤0.1° | **11.31° / 30.83°** |
+| G-03a | `ride: the contact surface has no height steps` | ≤0.5 mm（r = 碰撞面 − 解析面 的跳变） | **9.9 mm / 12.2 mm** |
+| G-03b | `ride: the contact surface has no slope steps` | ≤0.05%（250 km/h 下 0.035 m/s 垂向速度） | **0.986% / 1.225%**（= 0.684 / 0.851 m/s） |
+| G-04 | `ride: no probe ever reaches the safety plane` | 0 次 | 0 / **1** |
+| G-05 | `ride: no tunneling at 300 km/h` | 穿透 ≤1 mm | **推迟到 R3**：要真实轮子接触点 |
+| G-06 | `ride: bumps per 100 m` | >0.5 g 的孤立垂向峰 = 0 | **推迟到 R3**；现在由 G-03b 的 m/s 等效量代行 |
+
+三条实现要点（都是踩过才知道的）：
+
+1. **参考面用差分算，不复用网格构建器**。`ProfileAt` 的中心差分给出解析法线，和
+   `Tessellate` 不是同一段代码，所以两边能互相证伪（和 `section: collision matches
+   ProfileAt` 同一个思路）。沿 u 中心差分、沿横向**朝格内单侧**差分——带边界上剖面本来
+   就有折角，取两侧平均等于把作者写下的折角抹平。
+2. **G-01 按 (x,z) 归组、取组内最高角点**。相邻格共享角点，一组一条射线；带边界上同一个
+   (x,z) 有两个高度不同的角点，向下的射线只能看到上面那个。并排走廊（pit 贴主赛道）
+   覆盖在上面的情况单独计数打印，不许当成豁免悄悄跳过。
+3. **G-03 量 r 的跳变，不量偏移本身**。三角化是解析面的分段线性插值，格内 r 就是弦高、
+   本来就有几毫米；只有**接缝**处 r 才跳。所以阈值能压到 0.5 mm 而不冤枉合法弦高。
+
+**三个后端的数字完全一致**（RPC / qu3e / nudge 报同一组值）——门禁测的是几何，不是求解器；
+这也顺带证明这些判据放在 L2 而不是某个后端里是对的。
+
+R0 顺手落地的两件事（`git` 里逐位可比）：`Track::CellCornerNormal()` 成为渲染器与 G-02 的
+同一入口（现在返回格子平面法线，R2 只改这一个函数体）；`PushStripQuad` 改成四角各带法线
+（四角相同时原样返回，`--dump-scene` 的 OBJ 与改动前**哈希相同**）。`Track::SafetyPlaneBody()`
+给 G-04 一个可断言的 handle。
 
 ### R1 唯一三角化（RPC 三角网格体 + 删合并）
 
@@ -304,8 +326,9 @@
 | A-05 | 轮子碰撞体（球 → 圆柱）+ 接触驱动悬挂/轮胎力 | P0 | 未做 |
 | A-06 | 三角网格体覆盖平台外地面（≤2 m 加密，严格低于路面；出赛道有地面） | P0 | 未做 |
 | A-07 | 渲染顶点法线（解析）+ 路面接光 | P0 | 未做 |
-| A-08 | 门禁 G-01…G-06 落地 | P0 | 未做 |
-| A-09 | 高速穿透（CCD / 子步上限） | P1 | 未做 |
+| A-08 | 门禁 G-01…G-06 落地 | P0 | **已做**：G-01a/G-01b/G-02/G-03a/G-03b/G-04 已落地并出红基线（§6 R0）；G-05/G-06 推迟到 R3 |
+| A-09 | 高速穿透（CCD / 子步上限） | P1 | 未做（= G-05，R3） |
+| A-12 | shanghai 374.4/957.0 处路面有洞：向下探针从渲染顶点 y=−0.203 直穿到安全平面 y=−1.658（1454 mm，三个后端一致）。R1 删掉合并后应构造性消失，**R1 后必须复测这一点** | P0 | 未做 |
 | A-10 | 联机：轮子/接触与快照、回滚、远端代理的一致性核对 | P1 | 未做 |
 | A-11 | `--bench` 性能口径重定档（去掉静态体数量后重新测） | P1 | 未做 |
 

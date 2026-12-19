@@ -2,12 +2,14 @@
 #include <vector>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 #include <rush/rush.h>
 #include "physics/raycast_probe.h"  // TEMP probe — remove with the perf work
@@ -1431,6 +1433,257 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     std::printf("[info] band boundary gap: %d points over 30 mm, worst %.3f m at d=%.0f m\n",
                 boundaryHoles, worstBoundaryGap, worstBoundaryD);
 
+    // ---- R0：曲面重做的几何门禁（docs/track-surface-rework.md §6）------------
+    //
+    // 这三条量的是**设计值**，不是当前实现能做到的值：几何一致性类门禁一律写 0，
+    // 要变绿只能靠删掉合并平板、改成同源三角化，不能靠放宽容差
+    // （never-again AP-03/AP-05）。参考面来自唯一表面函数 ProfileAt 的差分，
+    // 与网格构建器不是同一段代码，所以两边能互相证伪。
+    constexpr float kRadToDeg = 57.2957795f;
+    // 浮点相等的地板（米）：0.1 mm。弦高预算是 5 mm，比它大 50 倍；这个数不是
+    // 留给几何误差的余量，是"两个 float 算同一个点"的表示误差。
+    constexpr float kFloatIdentity = 1e-4f;
+
+    // 安全平面是 bugs 网，不是"正常的下限"（docs/track-surface-rework.md §3.6）：
+    // 任何一条向下探针落到它上面，就说明那里**没有碰撞面**——轮子的射线正是这样
+    // 从路面穿到 2.5 m 之下，再被解成"腾空"。
+    const BodyHandle safetyPlane = track.SafetyPlaneBody();
+    int safetyHits = 0;
+    int safetyReported = 0;
+
+    // (ci, d, lateral) → 世界点。剖面外不算（那里归地形门禁）。
+    auto surfaceAt = [&track](int ci, float d, float lateral, Vec3& out) {
+        const ProfileHit h = track.ProfileAt(ci, d, lateral);
+        if (!h.inside) return false;
+        const Vec3 c = track.PositionAt(ci, d);
+        const Vec3 r = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(ci, d)));
+        out = Vec3{c.x + r.x * h.lateral, h.height, c.z + r.z * h.lateral};
+        return true;
+    };
+    // 解析法线：沿 u **中心差分**（同一个弧长处与哪一格无关，所以相邻格在共享角点
+    // 上得到同一个法线——这正是"沿 u 不再有折痕"的定义）；沿横向**朝格内单侧差分**
+    // （带边界上剖面本来就有折角，取两侧平均等于把作者写下的折角抹平）。
+    auto analyticNormal = [&](int ci, float d, float lateral, float latSign) {
+        constexpr float kDu = 0.6f;
+        constexpr float kDl = 0.05f;
+        Vec3 p{}, uBefore{}, uAfter{}, side{};
+        if (!surfaceAt(ci, d, lateral, p) || !surfaceAt(ci, d - kDu, lateral, uBefore) ||
+            !surfaceAt(ci, d + kDu, lateral, uAfter) ||
+            !surfaceAt(ci, d, lateral + latSign * kDl, side)) {
+            return Vec3{0.f, 1.f, 0.f};
+        }
+        Vec3 n = Cross(side - p, uAfter - uBefore);
+        if (LengthSq(n) < 1e-14f) return Vec3{0.f, 1.f, 0.f};
+        n = Normalize(n);
+        return n.y < 0.f ? -n : n;
+    };
+
+    // 并排走廊（pit 贴着主赛道）在这条门禁里只能比自己的面：射线只能看到上面那
+    // 一层，而"上面那层"由**它自己走廊的角点**负责（同一批角点也会被本门禁检查）。
+    // coveredAbove 只统计、不隐藏——数字要打出来，免得它悄悄变成豁免。
+    auto coveredAbove = [&track](const Vec3& probe, float ownHeight) {
+        for (int cj = 0; cj < track.CorridorCount(); ++cj) {
+            if (track.CorridorAt(cj).samples.size() < 2) continue;
+            const float d = track.ProjectDistance(cj, probe);
+            const Vec3 c = track.PositionAt(cj, d);
+            const Vec3 fwd = track.ForwardAt(cj, d);
+            const float lat = Dot(probe - c, Normalize(Cross(Vec3{0.f, 1.f, 0.f}, fwd)));
+            const ProfileHit h = track.ProfileAt(cj, d, lat);
+            if (h.inside && h.height > ownHeight + 1e-3f) return true;
+        }
+        return false;
+    };
+
+    // G-01 碰撞面必须**经过每一个渲染顶点**。按 (x,z) 归组（相邻格共享角点），
+    // 一组一条射线；取组内最高的那个角点——带边界上同一个 (x,z) 可能有两个高度
+    // 不同的角点，向下的射线只能看到上面那个。
+    int vertexProbes = 0;
+    int vertexMisses = 0;
+    int vertexCovered = 0;
+    int vertexReported = 0;
+    float vertexError = 0.f;
+    Vec3 worstVertex{};
+    {
+        struct Corner {
+            Vec3 pos;
+            float ymax = 0.f;
+        };
+        std::unordered_map<uint64_t, Corner> corners;
+        auto key = [](float x, float z) {
+            const int64_t ix = static_cast<int64_t>(std::llround(static_cast<double>(x) * 1000.0));
+            const int64_t iz = static_cast<int64_t>(std::llround(static_cast<double>(z) * 1000.0));
+            return (static_cast<uint64_t>(static_cast<uint32_t>(ix)) << 32) |
+                   static_cast<uint64_t>(static_cast<uint32_t>(iz));
+        };
+        const std::vector<TrackCell>& cells = track.Cells();
+        const size_t stride = std::max<size_t>(1, cells.size() / 3000);
+        for (size_t i = 0; i < cells.size(); i += stride) {
+            const TrackCell& cell = cells[i];
+            if (cell.material < 0) continue;
+            for (int q = 0; q < 4; ++q) {
+                const uint64_t k = key(cell.corner[q].x, cell.corner[q].z);
+                auto it = corners.find(k);
+                if (it == corners.end()) {
+                    corners.emplace(k, Corner{cell.corner[q], cell.corner[q].y});
+                } else if (cell.corner[q].y > it->second.ymax) {
+                    it->second.ymax = cell.corner[q].y;
+                    it->second.pos = cell.corner[q];
+                }
+            }
+        }
+        for (const auto& entry : corners) {
+            const Corner& c = entry.second;
+            ++vertexProbes;
+            const Vec3 origin{c.pos.x, c.ymax + 4.f, c.pos.z};
+            const RayHit hit = world.Raycast(origin, {0.f, -1.f, 0.f}, 12.f, kInvalidBody);
+            if (!hit.hit) {
+                ++vertexMisses;
+                continue;
+            }
+            if (SurfaceFromTag(hit.userData) == SurfaceType::Wall) continue;
+            if (hit.body == safetyPlane) {
+                ++safetyHits;
+                if (safetyReported < 6) {
+                    ++safetyReported;
+                    std::printf("[info] safety plane reach: vertex x/z %.1f/%.1f y %.3f -> %.3f\n",
+                                c.pos.x, c.pos.z, c.ymax, hit.point.y);
+                }
+            }
+            if (hit.point.y > c.ymax + 1e-3f && coveredAbove(c.pos, c.ymax)) {
+                ++vertexCovered;
+                continue;
+            }
+            const float err = std::fabs(hit.point.y - c.ymax);
+            if (err > vertexError) {
+                vertexError = err;
+                worstVertex = c.pos;
+            }
+            // 超过 5 cm 就把位置和命中类型打出来（前 6 处）：这条门禁只看最大值时，
+            // 返工还得先猜是哪种缺陷（缺碰撞体 / 隔壁带的平面 / 安全平面兜底）。
+            if (err > 0.05f && vertexReported < 6) {
+                ++vertexReported;
+                std::printf("[info] vertex deviation: x/z %.1f/%.1f want %.3f got %.3f class=%d\n",
+                            c.pos.x, c.pos.z, c.ymax, hit.point.y,
+                            static_cast<int>(SurfaceFromTag(hit.userData)));
+            }
+        }
+    }
+
+    // G-02 顶点法线必须等于解析法线。读 CellCornerNormal —— **渲染器与这条门禁
+    // 读同一个函数**，所以"一格一个平面法线铺满四角"（AP-08）在这里直接暴露：
+    // 平面法线与角点解析法线的夹角 = 半格之内曲面法线的变化量。
+    float worstNormalDeg = 0.f;
+    int normalSamples = 0;
+    Vec3 worstNormalPos{};
+    {
+        const std::vector<TrackCell>& cells = track.Cells();
+        const size_t stride = std::max<size_t>(1, cells.size() / 3000);
+        for (size_t i = 0; i < cells.size(); i += stride) {
+            const TrackCell& cell = cells[i];
+            if (cell.material < 0) continue;
+            for (int q = 0; q < 4; ++q) {
+                const float d = (q < 2) ? cell.d0 : cell.d1;
+                const Vec3 c = track.PositionAt(cell.corridor, d);
+                const Vec3 r =
+                    Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(cell.corridor, d)));
+                const float lateral = Dot(cell.corner[q] - c, r);
+                const float latSign = (q == 0 || q == 2) ? 1.f : -1.f;
+                const Vec3 want = analyticNormal(cell.corridor, d, lateral, latSign);
+                const Vec3 given = Normalize(track.CellCornerNormal(cell, q));
+                const float cosA = Clampf(Dot(given, want), -1.f, 1.f);
+                ++normalSamples;
+                const float deg = std::acos(cosA) * kRadToDeg;
+                if (deg > worstNormalDeg) {
+                    worstNormalDeg = deg;
+                    worstNormalPos = cell.corner[q];
+                }
+            }
+        }
+    }
+
+    // G-03 接触面不许有台阶。沿每条走廊每 1 m 打一条密探针，量两件事：
+    //   (1) r = 碰撞面 − 解析面 的**跳变**。三角化本身是解析面的分段线性插值，r
+    //       在格内缓慢变化（弦高），只有在接缝处才会跳——合并平板的 2.5 mm 台阶
+    //       就是 r 的跳变。
+    //   (2) 坡度超出量 = 碰撞面坡度 − 解析面坡度。设计预算 0.05%（55 m/s 时垂向
+    //       速度 0.017 m/s，低于可感知阈值）。
+    float maxOffsetJump = 0.f;
+    float maxSlopeExcess = 0.f;
+    int rideProbes = 0;
+    int rideGaps = 0;
+    {
+        constexpr float kProbeStep = 1.f;
+        constexpr int kLines = 5;
+        for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+            const TrackCorridor& corridor = track.CorridorAt(ci);
+            for (int line = 0; line < kLines; ++line) {
+                const float frac = -0.8f + 0.4f * static_cast<float>(line);
+                bool hasPrev = false;
+                float prevR = 0.f, prevCol = 0.f, prevAna = 0.f;
+                for (float d = 0.f; d <= corridor.length; d += kProbeStep) {
+                    const CrossProfile cp = track.BandsAt(ci, d);
+                    if (!cp.valid) {
+                        hasPrev = false;
+                        continue;
+                    }
+                    const float latMid = 0.5f * (cp.lateral[0] + cp.lateral[kBandBoundaryCount - 1]);
+                    const float latHalf =
+                        0.5f * (cp.lateral[kBandBoundaryCount - 1] - cp.lateral[0]);
+                    const ProfileHit ana = track.ProfileAt(ci, d, latMid + frac * latHalf);
+                    if (!ana.inside) {
+                        hasPrev = false;
+                        continue;
+                    }
+                    const Vec3 c = track.PositionAt(ci, d);
+                    const Vec3 r = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(ci, d)));
+                    const Vec3 origin{c.x + r.x * ana.lateral, ana.height + 4.f,
+                                      c.z + r.z * ana.lateral};
+                    const RayHit hit =
+                        world.Raycast(origin, {0.f, -1.f, 0.f}, 12.f, kInvalidBody);
+                    if (!hit.hit) {
+                        ++rideGaps;
+                        hasPrev = false;
+                        continue;
+                    }
+                    if (SurfaceFromTag(hit.userData) == SurfaceType::Wall) {
+                        hasPrev = false;
+                        continue;
+                    }
+                    if (hit.body == safetyPlane) {
+                        ++safetyHits;
+                        if (safetyReported < 6) {
+                            ++safetyReported;
+                            std::printf("[info] safety plane reach: probe ci=%d d=%.0f lat=%.2f "
+                                        "-> %.3f\n",
+                                        ci, d, ana.lateral, hit.point.y);
+                        }
+                        hasPrev = false;
+                        continue;
+                    }
+                    if (hit.point.y > ana.height + 1e-3f &&
+                        coveredAbove(origin, ana.height)) {
+                        hasPrev = false;
+                        continue;
+                    }
+                    ++rideProbes;
+                    const float col = hit.point.y;
+                    const float residual = col - ana.height;
+                    if (hasPrev) {
+                        maxOffsetJump = std::max(maxOffsetJump, std::fabs(residual - prevR));
+                        const float slopeCol = (col - prevCol) / kProbeStep;
+                        const float slopeAna = (ana.height - prevAna) / kProbeStep;
+                        maxSlopeExcess =
+                            std::max(maxSlopeExcess, std::fabs(slopeCol - slopeAna) * 100.f);
+                    }
+                    prevR = residual;
+                    prevCol = col;
+                    prevAna = ana.height;
+                    hasPrev = true;
+                }
+            }
+        }
+    }
+
     auto check = [&failures](bool ok, const char* what, float got, float want) {
         std::printf("[%s] %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", what, got, want);
         if (!ok) ++failures;
@@ -1488,6 +1741,31 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
           static_cast<float>(boundaryHoles), 0.f);
     std::printf("[info] surface class: %d narrow-band samples inherit the neighbour's class\n",
                 classUnresolvable);
+
+    // ---- 曲面重做 R0 门禁（docs/track-surface-rework.md §6）------------------
+    std::printf("[info] surface: %d vertex probes (%d miss, %d covered above), worst %.4f m at "
+                "%.1f/%.1f/%.1f\n",
+                vertexProbes, vertexMisses, vertexCovered, vertexError, worstVertex.x,
+                worstVertex.y, worstVertex.z);
+    std::printf("[info] surface: %d normal samples, worst %.3f deg at %.1f/%.1f/%.1f\n",
+                normalSamples, worstNormalDeg, worstNormalPos.x, worstNormalPos.y,
+                worstNormalPos.z);
+    std::printf("[info] ride: %d probes (%d no-surface, %d safety plane), worst offset jump %.4f m, "
+                "worst slope excess %.4f%% = %.3f m/s vertical at 250 km/h\n",
+                rideProbes, rideGaps, safetyHits, maxOffsetJump, maxSlopeExcess,
+                maxSlopeExcess * 0.01f * (250.f / 3.6f));
+    check(vertexMisses == 0, "surface: every render vertex has a collision surface",
+          static_cast<float>(vertexMisses), 0.f);
+    check(vertexError <= kFloatIdentity, "surface: collision passes through every render vertex",
+          vertexError, kFloatIdentity);
+    check(worstNormalDeg <= 0.1f, "surface: vertex normals match the analytic surface",
+          worstNormalDeg, 0.1f);
+    check(maxOffsetJump <= 0.0005f, "ride: the contact surface has no height steps", maxOffsetJump,
+          0.0005f);
+    check(maxSlopeExcess <= 0.05f, "ride: the contact surface has no slope steps", maxSlopeExcess,
+          0.05f);
+    check(safetyHits == 0, "ride: no probe ever reaches the safety plane",
+          static_cast<float>(safetyHits), 0.f);
     return failures;
 }
 

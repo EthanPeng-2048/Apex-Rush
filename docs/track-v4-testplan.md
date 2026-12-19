@@ -96,6 +96,36 @@ cmake --build build-tools --target mapconv mapimport -- -j 8
 无头看画面：`tools/shot_scene.py <scene.obj> <out.png> [--eye x,y,z --target x,y,z]`，
 先 `--dump-scene scene.obj --map <name>` 导出。细节见脚本里的两条坑（1/z 深度、顶点色插值）。
 
+### 1.2d v4-P8 曲面重做 R0 门禁（现在是**红基线**，绿了才算重做完）
+
+见 [track-surface-rework.md](track-surface-rework.md) §6。这五条量的是**设计值**，
+不是当前实现能做到的值：几何一致性类一律写 0，要变绿只能靠删掉合并平板、改成同源
+三角网格，不许放宽容差（[never-again.md](never-again.md) AP-03/AP-05）。
+
+| 门禁 | 期望 | 现状（两张图 × 三个后端全部一致） |
+|---|---|---|
+| `surface: every render vertex has a collision surface` | 0 缺陷 | 0（shanghai 有 112 个顶点被并排走廊盖住，已计数不隐藏） |
+| `surface: collision passes through every render vertex` | ≤0.1 mm（浮点地板） | test_circuit **7.0 mm**、shanghai **1454 mm** ← 后者是一个真漏洞 |
+| `surface: vertex normals match the analytic surface` | ≤0.1° | test_circuit **11.31°**、shanghai **30.83°** |
+| `ride: the contact surface has no height steps` | ≤0.5 mm | test_circuit **9.9 mm**、shanghai **12.2 mm** |
+| `ride: the contact surface has no slope steps` | ≤0.05% | test_circuit **0.986%**、shanghai **1.225%** |
+| `ride: no probe ever reaches the safety plane` | 0 次 | test_circuit 0、shanghai **1** |
+
+几个可以直读的量：
+
+- `ride:` 那行会把坡度超出量换算成 **250 km/h 下的垂向速度阶跃**：现状 **0.684 / 0.851 m/s**，
+  而设计阈值 0.05% 只对应 **0.035 m/s**。这就是"开上去颠好几下"的物理量。
+- shanghai 那处 1454 mm 的顶点偏差：射线从该渲染顶点往下 12 m，**直接穿到安全平面**
+  （−1.658 m，`class=2`），说明那里确实没有碰撞面。三个后端、两条独立探针（顶点探针
+  与 1 m 密探针）都指向同一个坐标 374.4/957.0 —— 与用户报的"轮胎一会在地面一会悬空"
+  是同一个缺陷。
+- **G-05（300 km/h 穿透）与 G-06（每 100 m 的颠簸峰计数）推迟到 R3**：它们要真实轮子
+  碰撞体的接触点，用射线悬挂测等于测正在删除的那个机制。G-03 的坡度超出量就是 G-06
+  的等效量（已换算成 m/s），R3 落地后换成整车垂向加速度的峰计数。
+
+这五条现在是 `[FAIL]`：`--drive-test` 在 R0–R2 期间**预期是红的**，绿的只有这五行以外的
+其余门禁。R1 之后前四条应当逐个转绿，G-04（安全平面）随 R1 转绿，R3 再补 G-05/G-06。
+
 ### 1.3 v4 P2 标线 / 地形外延 / 唯一表面函数（本轮新增）
 
 | 门禁 | 看什么 | 本轮实测 |
