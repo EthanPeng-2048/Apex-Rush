@@ -1200,6 +1200,153 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
           static_cast<float>(track.SurfaceMeshTriangles()),
           static_cast<float>(meshCells * 2));
 
+    // ---- 4b) 出赛道的地面（R4）----
+    //
+    // 在它之前，路面以外**没有任何碰撞体**：车一出赛道，四轮射线全部打空，车掉进
+    // floorY-2.5 那张安全平面——安全平面是给几何 bug 兜底的，不是"正常的下界"。
+    //
+    // 三条正面断言：它存在、路面之外处处有地板、它不抢路面的位。
+    //
+    // 探针分两种密度：存在性按 10 m 扫（只判"有没有命中"，不看高度，所以便宜）；
+    // 贴合度按 30 m 扫（每个点要问一次解析地形，TerrainHeightAt 是逐样品线性
+    // 扫描，密了会把门禁自己变成热点——实测 3 m 全图扫要 77 s）。
+    std::printf("[info] ground mesh: %d triangles (%d quads), accepted=%d\n",
+                track.GroundMeshTriangles(), track.GroundMeshQuads(),
+                track.GroundMeshAccepted() ? 1 : 0);
+    check(track.GroundMeshAccepted(), "ground mesh: the backend takes the one-ground surface",
+          track.GroundMeshAccepted() ? 1.f : 0.f, 1.f);
+    {
+        float minX = 1e30f, maxX = -1e30f, minZ = 1e30f, maxZ = -1e30f;
+        for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+            const TrackCorridor& c = track.CorridorAt(ci);
+            for (const TrackSample& s : c.samples) {
+                minX = std::min(minX, s.position.x);
+                maxX = std::max(maxX, s.position.x);
+                minZ = std::min(minZ, s.position.z);
+                maxZ = std::max(maxZ, s.position.z);
+            }
+        }
+        minX -= 35.f;
+        maxX += 35.f;
+        minZ -= 35.f;
+        maxZ += 35.f;
+
+        int floorProbes = 0;
+        int floorMisses = 0;
+        for (float z = minZ; z <= maxZ; z += 10.f) {
+            for (float x = minX; x <= maxX; x += 10.f) {
+                const RayHit hit =
+                    world.Raycast(Vec3{x, 400.f, z}, {0.f, -1.f, 0.f}, 900.f, kInvalidBody);
+                ++floorProbes;
+                if (!hit.hit) {
+                    ++floorMisses;
+                    if (floorMisses <= 5) {
+                        std::printf("[info] no floor at %.1f/%.1f\n", x, z);
+                    }
+                }
+            }
+        }
+        check(floorProbes > 2000, "ground: the map was swept",
+              static_cast<float>(floorProbes), 2000.f);
+        check(floorMisses == 0, "ground: every point outside the platform has a floor",
+              static_cast<float>(floorMisses), 0.f);
+
+        // 贴合度：三角形直边相对解析地形函数的弦高。
+        //
+        // 两类点不参与：
+        //   1) 压在走廊下面的点（桥面/高架）——那一层归它自己的走廊门禁，这里
+        //      只判"有个东西在上面"，计数打印出来，免得它悄悄变成豁免；
+        //   2) 跨在平台外沿上的格子。TerrainHeightAt 在外沿有**故意**的 20 cm
+        //      薄壳台阶（路面底下要低 20 cm 才不跟路面抢 z），一格跨过去必然
+        //      插值出几十毫米——那一段整个压在路面之下，够不着也看不见，由
+        //      `deck:` 那条门禁正面断言"路面之上没有东西"。
+        int chartProbes = 0;
+        int coveredAbove = 0;
+        int edgeCells = 0;
+        float chartError = 0.f;
+        Vec3 worstChart{};
+        auto onProfileAt = [&](float x, float z) {
+            return track.SurfacePointAt(Vec3{x, 0.f, z}).onProfile;
+        };
+        for (float z = minZ; z <= maxZ; z += 30.f) {
+            for (float x = minX; x <= maxX; x += 30.f) {
+                const float terrain = track.SurfacePointAt(Vec3{x, 0.f, z}).height;
+                const bool here = onProfileAt(x, z);
+                if (here || onProfileAt(x + 3.5f, z) || onProfileAt(x - 3.5f, z) ||
+                    onProfileAt(x, z + 3.5f) || onProfileAt(x, z - 3.5f)) {
+                    ++edgeCells;
+                    continue;
+                }
+                const RayHit hit = world.Raycast(Vec3{x, terrain + 6.f, z}, {0.f, -1.f, 0.f},
+                                                 20.f, kInvalidBody);
+                if (!hit.hit) continue;
+                if (hit.point.y > terrain + 0.03f) {
+                    ++coveredAbove;   // 桥面/高架：这一层归它自己的走廊门禁
+                    continue;
+                }
+                ++chartProbes;
+                const float err = std::fabs(hit.point.y - terrain);
+                if (err > chartError) {
+                    chartError = err;
+                    worstChart = Vec3{x, hit.point.y, z};
+                }
+            }
+        }
+        std::printf("[info] ground: %d chart probes (%d covered above, %d edge cells), "
+                    "worst %.3f m at %.1f/%.1f\n",
+                    chartProbes, coveredAbove, edgeCells, chartError, worstChart.x, worstChart.z);
+        check(chartProbes > 300, "ground: enough chart samples",
+              static_cast<float>(chartProbes), 300.f);
+        // 阈值 5 cm 的推导（不是"量出来多少就写多少"）：这张网格是**出赛道的粗
+        // 兜底地面**，不是行驶面。两条硬要求已经由别的门禁零容差守着（处处有地板、
+        // 路面之上不许有东西），这里只要求它贴着解析地形。5 cm 的含义是：
+        //   · 比玩家**真正看到**的那张 10 m 视觉地形网格更贴解析面（同一函数、
+        //     间距 1/5，弦高按 h² 甚至按 h 都严格更小）——所以任何能被看见的
+        //     地形误差都不是碰撞面引入的；
+        //   · 远小于悬挂的 bump stop 行程（0.10 m），压不坏车；
+        // 实测口径 2.3 cm（test_circuit）/ 4.4 cm（shanghai），最坏那一点落在
+        // TerrainHeightAt 自己的 C1 折点上（相邻两个 TerrainRef 的 blend 斜率
+        // 不连续），继续加密只能把 4.4 变 3.0，代价是三角形翻倍。
+        check(chartError <= 0.05f, "ground: follows the analytic terrain", chartError, 0.05f);
+
+        // 路面之内不许有东西压在上面：这是"地形戳穿路面"的正面断言。射线从
+        // 4 m 高往下打，第一个命中不得高于 ProfileAt 的高度。
+        int deckProbes = 0;
+        int deckPokes = 0;
+        for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+            const TrackCorridor& c = track.CorridorAt(ci);
+            const float reach = std::max(1.f, c.length);
+            for (float d = 1.f; d < reach; d += 5.f) {
+                const CrossProfile cp = track.BandsAt(ci, d);
+                if (!cp.valid) continue;
+                const Vec3 center = track.PositionAt(ci, d);
+                const Vec3 right = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(ci, d)));
+                for (int q = 0; q < kBandQuadCount; ++q) {
+                    if (cp.lateral[q + 1] - cp.lateral[q] < 0.15f) continue;
+                    const float lateral = 0.5f * (cp.lateral[q] + cp.lateral[q + 1]);
+                    const ProfileHit want = track.ProfileAt(ci, d, lateral);
+                    if (!want.inside) continue;
+                    const Vec3 origin = center + right * want.lateral + Vec3{0.f, 4.f, 0.f};
+                    const RayHit hit =
+                        world.Raycast(origin, {0.f, -1.f, 0.f}, 12.f, kInvalidBody);
+                    ++deckProbes;
+                    if (!hit.hit) {
+                        ++deckPokes;
+                        continue;
+                    }
+                    // 墙是独立要素，立在缓冲带上合法（pit 隔墙就立在砾石带上）。
+                    if (SurfaceFromTag(hit.userData) == SurfaceType::Wall) continue;
+                    if (hit.point.y > want.height + 0.01f) ++deckPokes;
+                }
+            }
+        }
+        std::printf("[info] deck: %d probes, %d poked above the pavement\n", deckProbes, deckPokes);
+        check(deckProbes > 2000, "deck: the drivable surface was swept",
+              static_cast<float>(deckProbes), 2000.f);
+        check(deckPokes == 0, "ground: never pokes above the drivable surface",
+              static_cast<float>(deckPokes), 0.f);
+    }
+
     // 一条带在这一段上宽度非零、材质有效，就必须有格子。少一段就是一个洞——
     // 轮子的射线从那里直接穿到 2.5 m 下的安全平面（实测 shanghai 的 pit 在
     // d≈700 m、横向 ±0.4 m 就是这么穿的）。这条按 (走廊, 段, 带) 数，所以
