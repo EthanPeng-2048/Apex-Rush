@@ -1439,18 +1439,23 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     int safetyHits = 0;
     int safetyReported = 0;
 
-    // (ci, d, lateral) → 世界点。剖面外不算（那里归地形门禁）。
+    // (ci, d, lateral) → 世界点。横向越界按剖面的钳制值给点（法线在外沿仍有定义），
+    // 只有这条走廊没有剖面时才算失败。
     auto surfaceAt = [&track](int ci, float d, float lateral, Vec3& out) {
         const ProfileHit h = track.ProfileAt(ci, d, lateral);
-        if (!h.inside) return false;
         const Vec3 c = track.PositionAt(ci, d);
         const Vec3 r = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(ci, d)));
         out = Vec3{c.x + r.x * h.lateral, h.height, c.z + r.z * h.lateral};
-        return true;
+        return LengthSq(r) > 0.5f;
     };
     // 解析法线：沿 u **中心差分**（同一个弧长处与哪一格无关，所以相邻格在共享角点
     // 上得到同一个法线——这正是"沿 u 不再有折痕"的定义）；沿横向**朝格内单侧差分**
     // （带边界上剖面本来就有折角，取两侧平均等于把作者写下的折角抹平）。
+    //
+    // 这条门禁与 Track::CellCornerNormal 的**输入路径不同**，所以它不是自证：
+    // 这里拿的是角点的**世界坐标**，先投影回 (ci, d, lateral) 再去查解析面；
+    // 实现那边是从带表 + 切片序号直接算出横向位置的。两边对不上就说明渲染器用
+    // 的法线不是这张曲面的法线。
     auto analyticNormal = [&](int ci, float d, float lateral, float latSign) {
         constexpr float kDu = 0.6f;
         constexpr float kDl = 0.05f;
@@ -1458,6 +1463,8 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
         if (!surfaceAt(ci, d, lateral, p) || !surfaceAt(ci, d - kDu, lateral, uBefore) ||
             !surfaceAt(ci, d + kDu, lateral, uAfter) ||
             !surfaceAt(ci, d, lateral + latSign * kDl, side)) {
+            // 横向越界时 surfaceAt 已经按剖面钳制过（inside=false 但值有效），所以
+            // 走到这里只可能是这条走廊根本没有剖面。
             return Vec3{0.f, 1.f, 0.f};
         }
         Vec3 n = Cross(side - p, uAfter - uBefore);
@@ -1616,6 +1623,7 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
         constexpr float kHalfSpan = 0.005f;
         constexpr int kLines = 5;
         for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+            const TrackCorridor& corridor = track.CorridorAt(ci);
             std::vector<float> seams;
             for (const TrackCell& cell : track.Cells()) {
                 if (cell.corridor == ci) seams.push_back(cell.d1);
@@ -1624,6 +1632,10 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
             std::sort(seams.begin(), seams.end());
             seams.erase(std::unique(seams.begin(), seams.end()), seams.end());
             for (const float seam : seams) {
+                // 走廊的**末端**不是格缝：那里只有一侧有格子，向外 5 mm 已经是
+                // 走廊外面（开放走廊的尽头就是路的尽头）。闭环走廊没有这一条，
+                // 它的 d=length 会回卷到 d=0，两侧都有面。
+                if (!corridor.closed && seam >= corridor.length - 1e-3f) continue;
                 const CrossProfile cp = track.BandsAt(ci, seam);
                 if (!cp.valid) continue;
                 const float latMid = 0.5f * (cp.lateral[0] + cp.lateral[kBandBoundaryCount - 1]);
