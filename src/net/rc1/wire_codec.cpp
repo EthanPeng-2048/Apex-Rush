@@ -262,7 +262,6 @@ void PutRules(Writer& w, const RulesPacket& r) {
     w.u8(r.tcLevel);
     w.u8(r.escLevel);
     w.u8(r.steerLevel);
-    w.u8(r.physicsEngine);
     w.u8(r.snapshotHz);
     w.u8(r.roster.count);
     for (std::uint8_t i = 0; i < r.roster.count && i < kMaxCars; ++i) {
@@ -283,7 +282,6 @@ RulesPacket GetRules(Reader& r) {
     out.tcLevel = r.u8();
     out.escLevel = r.u8();
     out.steerLevel = r.u8();
-    out.physicsEngine = r.u8();
     out.snapshotHz = r.u8();
     out.roster.count = r.u8();
     if (out.roster.count > kMaxCars) return out;

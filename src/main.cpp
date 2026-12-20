@@ -4042,10 +4042,7 @@ int RunDriveTestBody(Config& config) {
 // never reach. Wall-clock paced (the worker ticks at real 60 Hz), so guards
 // are timeouts rather than frame counts.
 int RunThreadedSmokeTest(Config& config) {
-    // 这条测的是线程管线，不是后端：钉一个能跑的就行。原来是 qu3e，但 R1 起
-    // 行驶面是三角网格，qu3e 没有网格支持（缺功能就直接踢出去，AP-07），
-    // 钉在它上面等于让"线程正常"这个结论依赖一个被移除的后端。
-    config.SetString("physics", "engine", "rpc");
+    // 这条测的是线程管线，不是后端；后端只剩 RPC，所以这里只需要钉步频。
     config.SetString("physics", "hz", "240");
     config.SetString("assists", "steer", "full");
     config.SetString("assists", "esc", "full");
@@ -5237,11 +5234,15 @@ int main(int argc, char** argv) {
     // default falls inside a Windows excluded UDP range (Hyper-V/WSL shift
     // these ranges; bind then fails with WSA error 0).
     int gamePort = 0;
+    // --version: print the release string and exit.
+    bool showVersion = false;
     // --player <name>: explicit identity for LAN play and automation. Highest
     // priority name source (see Game::ChosenPlayerName).
     const char* playerName = nullptr;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--player") == 0 && i + 1 < argc) {
+        if (std::strcmp(argv[i], "--version") == 0) {
+            showVersion = true;
+        } else if (std::strcmp(argv[i], "--player") == 0 && i + 1 < argc) {
             playerName = argv[++i];
         } else if (std::strcmp(argv[i], "--net-selftest") == 0) {
             netSelfTest = true;
@@ -5302,6 +5303,13 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Answers before anything is loaded: a release binary has to be able to say
+    // what it is without assets, a window or a config file.
+    if (showVersion) {
+        std::printf("apex-rush %s (rush-engine %s)\n", APEX_VERSION_STRING, rush::VersionString());
+        return 0;
+    }
+
     // Test/automation mode: never read or write config.rushconf. Tests pin
     // their environment in memory; the user's settings must survive untouched
     // (a settings/race-setup Save from a test would leak automation overrides
@@ -5312,6 +5320,7 @@ int main(int argc, char** argv) {
 
     Config config;
     config.Load(DataPath("config.rushconf"));
+    std::printf("apex-rush %s\n", APEX_VERSION_STRING);
     // Prove the rush-engine link is live (static libs drop unreferenced TUs).
     std::printf("rush-engine %s\n", rush::VersionString());
     // All CLI automation paths (tests, screenshots, scene dumps) skip the menu.
@@ -5323,9 +5332,17 @@ int main(int argc, char** argv) {
     if (!mapOverride.empty()) config.SetString("race", "map", mapOverride);
     if (netAuto) config.SetString("net", "autostart_race", "true");
     if (gamePort > 0 && gamePort < 65535) {
-        config.SetString("net", "game_port", std::to_string(gamePort));
-        config.SetString("net", "discovery_port",
-                         std::to_string(gamePort + net::kGamePortSpan));
+        // Two blocks have to fit above the requested base; half a layout is
+        // worse than the default one.
+        if (gamePort + 2 * net::kGamePortSpan > 65535) {
+            std::fprintf(stderr, "[net] --game-port %d leaves no room for the discovery "
+                                 "block (needs %d ports), keeping the default layout\n",
+                         gamePort, 2 * net::kGamePortSpan);
+        } else {
+            config.SetString("net", "game_port", std::to_string(gamePort));
+            config.SetString("net", "discovery_port",
+                             std::to_string(gamePort + net::kGamePortSpan));
+        }
     }
 
     // JobSystem width: deterministic serial for drive-test; native parallel

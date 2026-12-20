@@ -23,7 +23,7 @@
 
 > **必须先读的度量教训**：上一轮报的"射线 0.53 µs/条、-77%"是在**动态盒从未进入动态射线索引**的前提下测出来的（`RegisterBoxProxy` 只转发静态盒），那段时间所有射线对车辆**失明**。修掉之后同场景是 **1.19 µs/条**。凡"某阶段突然变便宜"的结论，先问一句"它是不是少做了事"（§1.7.1）。
 
-**已落地**（本轮，已在本仓库代码里，`--drive-test` 三后端 0 failures）：岛池按实际用量分配（3.2 GB → 3.1 MB）、动态体对接触预算（堆积峰值 68 680 → 9 146 接触）、Baumgarte 修正量钳制 0.2 m、线/角速度硬上限、AABB margin 0.5 → 0.2 m、求解迭代随子步率收缩（480 Hz 用 8 次而非 16 次）。合计效果见 §1.4。
+**已落地**（本轮，已在本仓库代码里，`--drive-test` 三后端 0 failures；v2.0.0 加注：后端只剩 RPC，判据是单后端 0 failures）：岛池按实际用量分配（3.2 GB → 3.1 MB）、动态体对接触预算（堆积峰值 68 680 → 9 146 接触）、Baumgarte 修正量钳制 0.2 m、线/角速度硬上限、AABB margin 0.5 → 0.2 m、求解迭代随子步率收缩（480 Hz 用 8 次而非 16 次）。合计效果见 §1.4。
 
 ---
 
@@ -606,7 +606,7 @@ float back = static_cast<float>(q) / kInvStep - kQuantRange;   // 解包
 4. `[[assume]]` / `[[likely]]` 铺到 `Query` / `rpcBoxtoBox` / 求解内层。
 5. 把 `rpcScene::Stats` 接到 `--bench` 输出（现在只有 pileup 用例读它）。
 
-**验收**：`--drive-test` 三后端 0 failures；`--bench 120 480 rpc` 的 world ≤ 1.10 ms，vehicle ≤ 1.40 ms。
+**验收**：`--drive-test` 0 failures（当时三后端）；`--bench 120 480 rpc` 的 world ≤ 1.10 ms，vehicle ≤ 1.40 ms。
 
 ### P1（3~5 天，结构性，收益最大）
 
@@ -623,7 +623,7 @@ float back = static_cast<float>(q) / kInvStep - kQuantRange;   // 解包
 11. §3.6 soft constraint + relaxation（保留 PGS 作 A/B 开关）。
 12. §3.7 岛/接触图分层 + 自适应迭代 + 图着色。
 
-**验收**：480 Hz/120 车每帧 ≤ 8 ms（60 fps 有余量）；三后端 drive-test 全绿；`physics-upgrade.md` §8 手感项全项重跑。
+**验收**：480 Hz/120 车每帧 ≤ 8 ms（60 fps 有余量）；drive-test 全绿；`physics-upgrade.md` §8 手感项全项重跑。
 
 ---
 
@@ -634,7 +634,7 @@ float back = static_cast<float>(q) / kInvStep - kQuantRange;   // 解包
 - **报均值 + 1% low**：`--bench` 已输出帧/步的 1% low；只看均值会漏掉堆积尖峰。
 - **四类场景固定**：空旷巡航（无接触）、车群混战（稀疏接触）、堆积（密集接触）、对撞（高速单次）。
 - **硬件计数**：需要时用 WPR/ETW 采 IPC、L1/L2/LLC miss、branch miss；判断"是延迟还是带宽"用 miss per instruction。
-- **回归门槛**：`--drive-test` 三后端 0 failures（确定性档 `JobSystem::Configure(0)`）；`rpc-pileup` 不退步；`--bench` 同场景不劣化 >5%。
+- **回归门槛**：`--drive-test` 0 failures（确定性档 `JobSystem::Configure(0)`）；`rpc-pileup` 不退步；`--bench` 同场景不劣化 >5%。
 - **确定性**：任何换算法（尤其 §3.4/§3.5）都要先用"逐位一致"验证路径正确，再允许数值差异；`drive-test` 的断言是可复现基线。
 
 ---

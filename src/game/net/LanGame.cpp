@@ -249,6 +249,12 @@ void Game::LanStartHost(std::uint16_t roomCode) {
     if (!netDiscovery_) netDiscovery_ = MakeDiscovery();
     netSession_ = net::rc1::CreateHost(rc1Config_, *netTransport_, *netDiscovery_,
                                        /*initialStep=*/0);
+    if (!netSession_ || netSession_->State() == net::rc1::SessionState::Closed) {
+        // Every candidate port refused: better a visible error than a lobby
+        // nobody can join.
+        LanStop("COULD NOT OPEN A UDP PORT");
+        return;
+    }
     netRole_ = NetRole::Host;
     const net::DiscoveryStatus disco =
         netDiscovery_ ? netDiscovery_->Status() : net::DiscoveryStatus{};
@@ -364,7 +370,7 @@ void Game::LanTick() {
         // Host local sim: apply other seats' latest authority into the fleet
         // (collision with our car uses the same isomorphic bodies as clients).
         LanApplyHostLatestToRc1();
-        if (now - netLogMs_ >= 1000) {
+        if (now - netLogMs_ >= 1000 && config_.GetBool("net", "verbose", false)) {
             netLogMs_ = now;
             const net::PeerStats st = netSession_->LocalStats();
             std::printf("[net/rc1] host t=%.0fs phase=%d cars=%d session=%d step=%u lobby=%u\n",
@@ -388,7 +394,7 @@ void Game::LanTick() {
             netLocalSample_ = sample;
         }
     }
-    if (now - netLogMs_ >= 1000) {
+    if (now - netLogMs_ >= 1000 && config_.GetBool("net", "verbose", false)) {
         netLogMs_ = now;
         const net::PeerStats st = netSession_->LocalStats();
         const VehicleState& own =
@@ -713,18 +719,22 @@ void Game::LanLeaveToMenu() {
 void Game::UpdateLan() {
     if (lanMessageTimer_ > 0.f) lanMessageTimer_ -= renderer_.FrameTime();
 
-    // Discovery polling and room filtering are state work, not screen work.
+    // Discovery is pumped in every LAN screen, not just the room browser: the
+    // host announces from the lobby and a client keeps answering while it types
+    // a room code, and `Advertise()` only arms a timer that `Poll` fires.
+    const std::uint64_t now = NowMs();
+    if (netDiscovery_) netDiscovery_->Poll(now);
+
+    // Room filtering is screen work.
     if (lanUi_ == LanUi::RoomList) {
         const std::uint16_t code = LanRoomCode();
         // One query is one point of failure: a dropped datagram - or a host
         // whose reply crosses a filtered link - leaves the browser empty
         // forever. While the player is looking, ask once a second.
-        const std::uint64_t now = NowMs();
         if (netDiscovery_ && now >= lanQueryNextMs_) {
             lanQueryNextMs_ = now + kQueryIntervalMs;
             netDiscovery_->SendQuery(code);
         }
-        if (netDiscovery_) netDiscovery_->Poll(now);
         const std::span<const net::RoomInfo> rooms =
             netDiscovery_ ? netDiscovery_->Rooms() : std::span<const net::RoomInfo>{};
         lanRooms_.clear();

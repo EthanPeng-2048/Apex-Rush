@@ -285,6 +285,12 @@ private:
                 }
             }
         }
+        if (!id.valid()) {
+            // Every seat id is taken. Registering the sentinel would put a
+            // garbage peer in Peers() and every broadcast would aim at it.
+            enet_peer_disconnect_now(peer, 0);
+            return id;
+        }
         ids_[peer] = id;
         peers_.emplace_back(peer, id);
         peerIds_.push_back(id);

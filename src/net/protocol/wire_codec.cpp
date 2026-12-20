@@ -269,7 +269,6 @@ void WriteRules(Writer& w, const RulesPacket& r) {
     w.u8(r.tcLevel);
     w.u8(r.escLevel);
     w.u8(r.steerLevel);
-    w.u8(r.physicsEngine);
     w.u8(r.snapshotHz);
     // Roster: fixed kMaxCars records (25 B each) so Rules keeps one size no
     // matter how many are seated and the decoder needs no length trust.
@@ -292,7 +291,6 @@ RulesPacket ReadRules(Reader& r) {
     p.tcLevel = r.u8();
     p.escLevel = r.u8();
     p.steerLevel = r.u8();
-    p.physicsEngine = r.u8();
     p.snapshotHz = r.u8();
     p.roster.count = r.u8();
     for (int i = 0; i < kMaxCars; ++i) {

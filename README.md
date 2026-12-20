@@ -42,6 +42,10 @@ cmake --build --preset web-single
 `cmake/patch_raylib.cmake` 完成，Windows / Linux 共用）。
 
 ```bash
+# 外发用（静态 libstdc++/libgcc：目标机不会报 GLIBCXX_x.y.z not found）
+CC=clang-24 CXX=clang++-24 cmake --preset release-linux-static-avx2
+cmake --build --preset release-linux-static-avx2    # → build-linux-static-avx2/apex-rush
+
 sudo apt install clang lld ninja-build cmake git pkg-config \
     libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
     libgl1-mesa-dev                 # Vulkan 后端另加 libvulkan-dev
@@ -54,6 +58,9 @@ ctest --preset release-linux             # rpc-* 物理测试，无需显示器
 ./build-linux/apex-rush --net-selftest   # v4 网络自检
 ```
 
+- 静态运行时在 Linux 上表示 `-static-libstdc++ -static-libgcc`（preset
+  `release-linux-static` / `release-linux-static-avx2`）。libc / X11 / OpenGL 仍是动态：
+  全静态二进制没法 dlopen 目标机真正装着的 GL 驱动。
 - `linux` presets 不写死编译器，取 `CC` / `CXX`（缺省即系统 `cc` / `c++`）；
   装了多版本 clang 时用 `CC=clang-24 CXX=clang++-24`。
 - **raylib 源码种子**：配置期优先用 `.deps/raylib-src/`，否则用仓库根
@@ -64,9 +71,9 @@ ctest --preset release-linux             # rpc-* 物理测试，无需显示器
   `-DAPEX_THIN_LTO=OFF` 可强制关闭。
 - raylib 内嵌的 GLFW 默认只编 X11 后端（Wayland 会话走 XWayland）；需要原生
   Wayland 时加 `-DAPEX_GLFW_WAYLAND=ON`（另需 wayland/xkbcommon 开发包）。
-- `--drive-test` 会开窗口，Linux 上需要 X11/Wayland 显示，无头机器用
-  `xvfb-run ./build-linux/apex-rush --drive-test`。`rpc-*` 测试、
-  `--rc1-selftest`、`--net-selftest` 不需要。
+- `--drive-test`、`--net-selftest`、`--rc1-selftest` 与 `rpc-*` 测试都是无头的
+  （`--drive-test` 跑在 `NullBackend` 上），Linux 上不需要 X11/Wayland。只有
+  `--shot` / `--menu` / `--settings` 这类截图路径要真实窗口。
 - `web-single` 的最后一步打包仍用 PowerShell（要把多 MB 的 `.data` 做 base64），
   该 preset 需要 `pwsh`；普通桌面构建不需要。
 
@@ -111,7 +118,7 @@ Apex Rush Online/
 │   └── ...
 ├── rush-engine/             # L2 引擎子模块（C++20 named modules）
 │   ├── modules/             # rush.engine.{core,physics,render,input,events,job,runtime}
-│   ├── src/                 # 实现（含 IPhysicsWorld 三后端适配、input 线程）
+│   ├── src/                 # 实现（含 IPhysicsWorld 的 RPC 实现、input 线程）
 │   └── third_party/         # L1 扁平：exstl · kvrec · rush-physics-core
 ├── third_party/enet/        # 局域网可靠 UDP
 ├── tools/                   # mapconv / mapimport、赛道/模型生成脚本
@@ -138,7 +145,10 @@ Apex Rush Online/
 | `--drive-test` | 无头回归：物理稳定性 + 赛道 + 联机回滚，失败则非 0 退出 |
 | `--bench [cars]` | 分段计时（默认 100 车），对照异步引擎性能 |
 | `--map <name>` | 门禁/截图换地图（`assets/maps/<name>.rushmap`） |
-| `--jitter-probe` | 已摘除（历史调试）；当前走快照速度外推渲染 |
+| `--version` | 打印版本（`apex-rush 2.0.0 (rush-engine 0.1.0)`）后退出，不需要窗口/资源 |
+| `--ui-selftest` / `--net-selftest` / `--rc1-selftest` | 无头自检（UI / 网络 v4 / 网络 RC1），失败非 0 退出 |
+| `--shot <png>` `--menu` `--settings` `--dump-scene <obj>` | 截图 / 场景导出（QA 视觉） |
+| `--game-port <n>` `--net-host <code>` `--net-join <code> [ip] [port]` `--player <name>` | 联机自动化 |
 
 联机端口是**端口段**：游戏 `51230..51237`、发现 `51238..51245`，同一台机器开两个实例互不干扰；
 Windows 的动态保留段随开机重掷，整段被占时自动退到固定回退段（`39780` / `39788` 起），公告里写的是

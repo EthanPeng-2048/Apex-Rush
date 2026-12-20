@@ -87,9 +87,9 @@
 - `LobbyUpdate`（3 + 20·N）：`count u8` + 每项 `peerId u8, slot u8, name char[16], color u8, ready u8`
 - `RaceStart`（219 B）：`startHostTick u32` · `countdownCs u16` · `rules`（见 §4.1）
 
-### 4.1 `rules`（211 B）
+### 4.1 `rules`（210 B；v2.0.0 起，`physicsEngine` 已删，协议版本 v4=3 / RC1=0x12）
 
-`laps u8` · `carCount u8` · `damage u8` · `seasonBits u8`（bit0 DRS / bit1 active aero / bit2 overtake / bit3 ERS）· `absLevel u8` · `tcLevel u8` · `escLevel u8` · `steerLevel u8` · `physicsEngine u8` · `snapshotHz u8` · **花名册**：`rosterCount u8` + 定长 `kMaxCars=8` 条 `playerId u64, seat u8, name char[16]`（共 8×25 = 200 B，未用席位写 0，解码侧不信任长度字段）。
+`laps u8` · `carCount u8` · `damage u8` · `seasonBits u8`（bit0 DRS / bit1 active aero / bit2 overtake / bit3 ERS）· `absLevel u8` · `tcLevel u8` · `escLevel u8` · `steerLevel u8` · `snapshotHz u8`（v2.0.0 删掉了 `physicsEngine`：后端只剩一个，字段没人读，却每帧对外宣告一个已删除的后端） · **花名册**：`rosterCount u8` + 定长 `kMaxCars=8` 条 `playerId u64, seat u8, name char[16]`（共 8×25 = 200 B，未用席位写 0，解码侧不信任长度字段）。
 
 ### 4.2 身份与座位
 

@@ -33,7 +33,7 @@ enum class NetError : std::uint8_t {
     DuplicatePeer,
 };
 
-constexpr std::uint8_t kProtocolVersion = 2;
+constexpr std::uint8_t kProtocolVersion = 3;   // 3: rules block lost `physicsEngine`
 constexpr std::size_t kMaxDatagram = 1200;   // < ENet MTU: never fragment
 constexpr int kMaxCars = 8;
 constexpr std::size_t kNameBytes = kPlayerNameBytes;
@@ -118,7 +118,6 @@ struct RulesPacket {
     std::uint8_t tcLevel = 0;
     std::uint8_t escLevel = 0;
     std::uint8_t steerLevel = 0;
-    std::uint8_t physicsEngine = 0;  // 0 qu3e, 1 nudge, 2 rpc
     std::uint8_t snapshotHz = 30;
     Roster roster{};
 };
@@ -319,6 +318,7 @@ constexpr std::uint16_t kGamePortSpan = 8;
 constexpr std::uint16_t kDiscoveryPortDefault = kGamePortDefault + kGamePortSpan;
 constexpr std::uint16_t kGamePortFallback = 39780;
 constexpr std::uint16_t kDiscoveryPortFallback = kGamePortFallback + kGamePortSpan;
+
 constexpr std::uint8_t kDiscoAnnounce = 1;
 constexpr std::uint8_t kDiscoQuery = 2;
 
@@ -334,6 +334,19 @@ constexpr std::uint16_t kDiscoveryPortSpan = 8;
 // announce; the broadcast fan-out over the range is the fallback for networks
 // that filter group traffic.
 constexpr char kDiscoveryMulticastGroup[] = "239.255.72.31";
+
+// The layout is a contract, not a comment: kDiscoveryPortDefault is derived by
+// int arithmetic narrowed to uint16_t, so raising the game base without moving
+// discovery would silently wrap it onto a low port.
+static_assert(static_cast<int>(kGamePortDefault) + 2 * kGamePortSpan <= 65535,
+              "the game port blocks must not wrap past 65535");
+static_assert(static_cast<int>(kDiscoveryPortDefault) + 2 * kDiscoveryPortSpan <= 65535,
+              "the discovery port blocks must not wrap past 65535");
+static_assert(kDiscoveryPortDefault >= kGamePortDefault + kGamePortSpan,
+              "discovery must start after the game block, or the two services fight "
+              "over the same UDP port on one machine");
+static_assert(kDiscoveryPortFallback >= kGamePortFallback + kGamePortSpan,
+              "the fallback blocks must not overlap either");
 
 struct AnnouncePacket {
     std::uint16_t roomCode = 0;

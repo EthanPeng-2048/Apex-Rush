@@ -316,7 +316,7 @@ Update(raw, dt):
 
 ## 6. 验收
 
-- 三物理后端 `--drive-test` 全部通过（零 failures）。
+- 三物理后端 `--drive-test` 全部通过（零 failures）。（v2.0.0 加注：后端只剩 RPC，判据是单后端 0 failures。）
 - `--bench` 百车分段计时可跑通（性能不退化量级内）。
 - WASM 冒烟可启动。
 - `Vehicle` 不再直接 include L1；组件经 `IPhysicsWorld`/CarContext 与车解耦。

@@ -429,7 +429,7 @@ Jolt/PhysX 源码核对（F-06——本轮的设计依据是"球心到三角形�
 加仓内已有的力律，**没有**抄它们的实现，所以那份核对债仍然欠着，不能写成已核对）。
 
 
-### R4 出赛道地面 + 后端收口 —— **地面已落地；后端收口待做**
+### R4 出赛道地面 + 后端收口 —— **全部已落地（2026-12）**
 
 - 改：地面网格体覆盖全图地面（§3.5）；安全平面降级（§3.6）。
 - 删：qu3e / nudge 及其门禁矩阵（§4.2）。
@@ -470,7 +470,7 @@ Jolt/PhysX 源码核对（F-06——本轮的设计依据是"球心到三角形�
 
 | ID | 项 | 优先级 | 状态 |
 |---|---|---|---|
-| A-01 | 删合并平板与全部补偿常量（`kSlabBulge`/`kSlabSeamIntrusion`/`padX`/`extraX`） | P0 | **已做**（R1b：`collision.cpp` 410 行 → 217 行） |
+| A-01 | 删合并平板与全部补偿常量（`kSlabBulge`/`kSlabSeamIntrusion`/`padX`/`extraX`） | P0 | **已做**（R1b：`collision.cpp` 从 410 行删到 217 行，后续并入地面网格后为 297 行） |
 | A-02 | 删 `slab:` 三条预算门禁；`section: no holes on the band boundaries` 改为恒 0 | P0 | **已做**（`slab:` 三条删除，换成 `surface mesh:` 三条正面断言） |
 | A-03 | 删 `section: physics surface class` 的"窄带豁免"分支 | P0 | **已做**（窄带现在有自己的三角形，不需要豁免） |
 | A-04 | RPC 增加**静态三角网格体**（方案 c）：BVH 构建 + 射线-三角 + 球/盒-三角窄相 + 专用 pair 通道 | P0 | **已做**（`collision/rpcTriMesh.{h,cpp}` 约 620 行 + 场景侧每材质一条代理盒；**球/圆柱窄相留给 R3**） |
@@ -491,7 +491,7 @@ Jolt/PhysX 源码核对（F-06——本轮的设计依据是"球心到三角形�
 |---|---|---|---|
 | B-01 | 移除 qu3e 适配器 + 目录 | P1 | **已做**（R4） |
 | B-02 | 移除 nudge 适配器 + 目录 | P1 | **已做**（R4） |
-| B-03 | `--engine` / 三后端矩阵 / bench backend 参数退役 | P1 | **已做**（R4；连带 `[physics] engine` 配置项与设置菜单 PHYSICS ENGINE 行） |
+| B-03 | `--engine` / 三后端矩阵 / bench backend 参数退役 | P1 | **已做**（R4；连带 `[physics] engine` 配置项与设置菜单 PHYSICS ENGINE 行。v2.0.0 审查又抓到 `RunThreadedSmokeTest` 还在往配置里写 `[physics] engine`，已删） |
 | B-04 | `architecture.md` §5、`physics-upgrade.md` §0.2、`track-v4-testplan.md` §0 的"三后端"条文作废 | P2 | **已做**（R4；`track-v4.md` 的历史实测加注保留） |
 
 ### C. 本轮（v4-P7）已落地的改动——保留，但要跟着重做复核
@@ -530,7 +530,7 @@ Jolt/PhysX 源码核对（F-06——本轮的设计依据是"球心到三角形�
 
 | ID | 项 | 优先级 | 状态 |
 |---|---|---|---|
-| F-01 | ~~**默认游戏端口 51232 落在 Windows 保留段里**~~ → **已修**，见下条 F-01R（本机 `netsh int ipv4 show excludedportrange protocol=udp` = 51174–51273），`EnetTransport::Listen` 只试这一个端口就失败 → **这台机器上主持不了联机**。修法：`Listen` 在 `[port, port+15]` 里找第一个能绑的，并把实际绑到的端口回给会话层（`ad.gamePort` 要用它）。`--net-selftest` 的 4 条 enet 失败是这一条的同一根因（它写死 51232） | P1 | 未做 |
+| F-01 | **默认游戏端口 51232 落在 Windows 保留段里**（本机 `netsh int ipv4 show excludedportrange protocol=udp` = 51174–51273）→ **已修**，见下条 F-01R；原条目保留不改写（本机 `netsh int ipv4 show excludedportrange protocol=udp` = 51174–51273），`EnetTransport::Listen` 只试这一个端口就失败 → **这台机器上主持不了联机**。修法：`Listen` 在 `[port, port+15]` 里找第一个能绑的，并把实际绑到的端口回给会话层（`ad.gamePort` 要用它）。`--net-selftest` 的 4 条 enet 失败是这一条的同一根因（它写死 51232） | P1 | 未做 |
 | F-02 | ~~`--net-selftest` 的 3 条 discovery 失败与本机组播回环有关，应报 SKIP~~ → **诊断被推翻，已修**：3 条失败不是组播回环，而是 F-01 的同一根因。两个发现 socket 都报 `(range busy, ephemeral)`，落在 53680/53681 这种临时端口上，而广播扇出仍然打向 51231–51238——谁也收不到谁。详见 F-01R | P2 | **已修** |
 | F-03 | `rpc_impl.cpp` 里的 `// TEMP probe` 射线计时（`RpcRaycastProbeAdd` / `Qu3eRaycastProbe`）只为 `--bench` 服务，注释写着"remove with the probe"。删 qu3e 时一起清掉 | P2 | **已做**（R4：`raycast_probe.{h,cpp}` 删除，两处计时与 `leafTests` 计数一并清掉） |
 | F-04 | `third_party/qu3e/math/q3Mat3.inl:53` 有一条 `-Wnontrivial-memcall`。它是 B-01 要删的代码，**不修**——修它等于给判死的路径续命（AP-07） | — | **已随 B-01 消失**（整个目录删除，警告不再存在） |
@@ -539,6 +539,12 @@ Jolt/PhysX 源码核对（F-06——本轮的设计依据是"球心到三角形�
 | F-07 | 探针把 vehicle 段从 0.0594 抬到 0.1421 ms/step（8 车 / 240 Hz）：每车每子步 8 次 BVH 下降 + 8 次 broadphase 盒查询。`step` 本身没变（0.1242 → 0.1244），所以贵的是"每帧一次的车载计算"，不是求解器。可优化点：网格已给出深接触时跳过盒查询；按车缓存"附近有哪些网格" | P2 | 未做（已测，未到痛点） |
 | F-08 | `rpcTriMesh::SphereContact` 的 `kDeepContact = 1.5 m` 是硬悬崖：球心沉到面下超过 1.5 m 就彻底没有接触，四轮同时读成腾空。1.5 m 是悬挂行程（0.27 m）的 5 倍、离安全平面（2.5 m 之下）还有 1 m，所以越界时安全平面盒接得住；但这是一条**没有断言看着**的边界。真要做干净，应该在探针里区分"没找到"与"埋在下面太深"（后者的正确响应是位置级修正，不是更大的力） | P2 | 未做 |
 | F-01R | **F-01 的正式修法（2026-12，v2.0.0）**：端口不再是常量，而是「端口段 + 回退段」。游戏端口 `51230..51237`，发现端口 `51238..51245`（原来是 51231，与游戏段在加上 span 后会重叠——顺手补了一条门禁 `game and discovery blocks never overlap`）；两段都在 Windows 动态保留段被整段关掉时退到 `39780..39787` / `39788..39795`。**关键是回退段必须是对手可计算的**：原来的回退是"临时端口"，等于每个实例绑一个别人猜不到的端口、广播还打向没人监听的固定段，现象与"没人在开局"完全一样。`ITransport` 新增 `BoundPort()`，`Listen` 改成收候选端口表（策略留在会话层，传输层只做机械部分）；v4 会话与 rc1 主机都用它把**真正绑到的端口**写进 ANNOUNCE。`--game-port` 连带的发现端口改成 `+kGamePortSpan`。门禁：`ports come from the plan`、`neither instance settles for an ephemeral port`、`the bound port comes from the plan`、`a second host moves to the next free port`、`the announcement carries the port the host bound` | P1 | **已做**（`--net-selftest` 从 7 FAILURE 到 OK） |
-| F-09 | 握手包里还带着 `physicsEngine` 字段（`src/net/protocol/wire.h`，默认 0 = qu3e），全仓无人赋值也无人读：每个客户端都在宣告一个已删除的后端。删字段要改线格式 + 抬协议版本号，属于独立的一轮 | P2 | 未做 |
-| F-10 | `docs/online/roadmap.md` 的 rollback 验收要求"三后端各跑一遍"（§`rollback[*]`），与现在的单后端不符；历史文档，加注比改写合适 | P2 | 未做 |
+| F-09 | 握手包里还带着 `physicsEngine` 字段（默认 0 = qu3e），全仓无人赋值也无人读：每个客户端都在宣告一个已删除的后端 | P2 | **已做**（v2.0.0：字段从 `RulesPacket` 删除，v4 `kProtocolVersion` 2→3、RC1 `kProtoVer` 0x11→0x12；`rules` 211→210 B，`welcome` 269→268 B、`raceStart` 219→218 B 的字节数门禁同步改并写明推导（这是线格式变更，不是放宽）。旧版本对端现在会被版本检查干净拒掉） |
+| F-10 | `docs/online/roadmap.md` 的 rollback 验收要求"三后端各跑一遍"（§`rollback[*]`），与现在的单后端不符；历史文档，加注比改写合适 | P2 | **已做**（v2.0.0：加注作废） |
+| F-11 | **探针的"实心半空间"假设**：`rpcTriMesh::SphereContact` 把每个三角形当成向下延伸的实心体，所以**球心上方**的平面会被读成"球沉到了面下"。查询原本向上探 1.5 m，于是一座 1.4 m 高的桥面/隧道顶会赢过下方的路面，读成四轮到底。v2.0.0 把向上探的余量收到 `kMaxSink = 0.5 m`（两倍悬挂行程），越过就判"不是这张面"。**余项**：低于车身高度（约 1 m）的顶棚仍会被当成地面；真要区分得引入"面朝上/朝下"的几何上下文，属多层道路立项 | P2 | **已收口（0.5 m）** |
+| F-12 | **阻尼上限的量纲**：`damperCap = k * 0.30f`，`k` 是 N/m，0.30 当作米来读即"压 0.30 m 的弹簧力"，量纲自洽；上限值是否合适是**调车问题**，不是缺陷。审查报告称"量纲错误"经核实不成立，不改（改它等于在没有对应门禁的情况下重调悬挂） | — | 明确不做 |
+| F-13 | `CompressionLimit()` 0.27 m > `suspensionRestLength` 0.16 m，行程比杆全伸长还长，压缩量超过 0.16 m 时 `suspensionLength` 为负（轮子被画到轮心之上）。只在重砸路肩/落地时出现，`--drive-test` 的 `suspension:` 与 `ride:` 门禁都够不到那段。改 `restLength` 会动静态高度与 `kStaticSuspension = 0.112` 这组已入文档的数，属单独一轮 | P2 | 未做 |
+| F-14 | 探针两球在胎宽上 ±0.15 m，球半径 0.33 m ⇒ 横向够到 0.48 m，轮子旁边 0.33 m 的路肩/板上沿不用接触就能"爬上去"；且支撑力施加在 `contact.point`（可偏离轮柱 0.15 m）会在倾斜/压肩时注入横滚力矩。前者是"两球当 28 cm 胎宽"的既定取舍（A-05 的接触面片才能干净解决），后者是施加点选择 | P2 | 未做（设计取舍，见 A-05） |
+| F-15 | `rpcTriMesh::SphereContact` 的足迹判定只认"球心投影落在三角形内 ±2 cm"，所以球体压过 90° 台阶棱边（悬出可达 0.31 m）时报 miss，轮子在路缘/平台边缘会提前腾空；法线也只有面法线（棱边接触被量化成三角形法线）。**两项都是刻意的**：换成标准的"球心到三角形最近点"会在相邻三角形边上给出斜法线噪声，正是 R3 要消掉的东西。要做得干净需要接触面片（A-05） | P2 | 明确不做（见 A-05） |
+| F-16 | 探针此前把**车身盒**（另一辆车）的 `userData` 当表面类读：那个字段在车身盒上是 part 标签（+1），part 1/2 正好解码成 Grass/Gravel，于是轮子压在别人前翼上会拿到 0.55/0.30 的抓地。v2.0.0 与射线/接触通路一样用 `meshMaterial >= 0` 区分代理盒，非代理盒不上报表面类 | P2 | **已修** |
 

@@ -221,14 +221,14 @@ void TestPeekAndIsolation() {
     auto msg = PeekMsg(std::span<const std::byte>(buf.data(), n ? *n : 0));
     Check(msg.has_value() && *msg == Msg::Bye, "Peek Bye");
 
-    // v4 Input starts with protoVer=2; RC1 must reject it.
-    buf[0] = std::byte{2};
+    // v4 Input starts with the live v4 protoVer; RC1 must reject it.
+    buf[0] = std::byte{apex::net::kProtocolVersion};
     buf[1] = std::byte{0x10};
     msg = PeekMsg(std::span<const std::byte>(buf.data(), 2));
     Check(!msg.has_value(), "v4 bytes not accepted as RC1");
 
-    // RC1 must not decode as v4 either (v4 checks kProtocolVersion==2).
-    Check(kProtoVer != 2, "RC1 protoVer distinct from v4");
+    // RC1 must not decode as v4 either (v4 requires kProtocolVersion exactly).
+    Check(kProtoVer != apex::net::kProtocolVersion, "RC1 protoVer distinct from v4");
 }
 
 void TestHandshakeAndEpoch() {

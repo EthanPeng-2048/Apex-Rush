@@ -75,7 +75,7 @@ CS2 对照：服务器权威 / 客户端预测自身移动 / 其他玩家插值 
 
 `appliedInputSeq` 的产出链是单一真值：客户端的序号由会话在 `SubmitLocalInput` 时盖章（`LocalInputSeq()`），主机把**本 tick 真正喂给该车**的序号随 `HostWorld` 一起带出（`LanApplyRemoteInputs` → `LanBuildHostWorld` → `appliedSeq[seat]`），快照按收件人各填各的。**不要**再引入第二套计数器或旁路写入口。
 
-**位姿往返必须是恒等**：`IPhysicsWorld::GetTransform` 返回的是刚体**原点**，`SetTransform` 收的是**质心**（qu3e/rpc 的约定），适配层负责用 `R * localCenter` 折算。少了这一步，每次 `RestoreState` 都会把车顶掉十几厘米——和"没重放"叠加起来就是画面高频抖动。
+**位姿往返必须是恒等**：`IPhysicsWorld::GetTransform` 返回的是刚体**原点**，`SetTransform` 收的是**质心**（引擎侧约定；当时写的是 qu3e/rpc，现在只有 rpc），适配层负责用 `R * localCenter` 折算。少了这一步，每次 `RestoreState` 都会把车顶掉十几厘米——和"没重放"叠加起来就是画面高频抖动。
 
 这是 CS2 的"重放未确认指令"，唯一的本作特化是状态恢复需要 M0 的 `SaveState/RestoreState`（`Vehicle::Reset` 会清零胎耗/ERS/损伤，不能当回滚用）。状态块只带得走位姿/速度/轮胎积分器，发动机、变速箱、悬架、输入平滑的内部状态沿用当前预测值——回滚因此是"近似"而非逐位复现，残差由第 4 步的平滑吸收。
 

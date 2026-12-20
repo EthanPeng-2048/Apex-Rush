@@ -367,7 +367,7 @@ drs.keys = keyboard.f
 |------|------|------|
 | **P0 骨架** | `modules/input.cppm`：`KeyCode`/`RawFrame`/`InputState`/`Gesture`/`Registration`/`InputRegistry`/`InputEvent`/`IInputSource`/`NullInputSource`/`InputSystem`；`PumpOnce` 手势机 | 已实施（`rush-engine/src/input/input_system.cpp`） |
 | **P1 线程** | `InputSystem::Start/Stop` 独立线程；WASM/drive-test 走 `PumpOnce`；`RaylibInputSource` | 已实施（`rush-engine/src/input/raylib_source.cpp`；交互主循环 `inputSystem.Start()`） |
-| **P2 等价迁移** | `Game::Init` 调 `RegisterGameInput`；`UpdatePlayerInput` 改为 `Consume(rawInput_)`；render 删除 `IInput`/`InputState`/`Poll`；测试 `ScriptedInput` 辅助 | 已实施；`--drive-test` 全过（三物理后端 + threaded smoke） |
+| **P2 等价迁移** | `Game::Init` 调 `RegisterGameInput`；`UpdatePlayerInput` 改为 `Consume(rawInput_)`；render 删除 `IInput`/`InputState`/`Poll`；测试 `ScriptedInput` 辅助 | 已实施；`--drive-test` 全过（当时三个后端 + threaded smoke；后端现只剩 RPC） |
 | **P3 配置** | `InputRegistry::ApplyOverrides(config_, "input")`，`[input] <name>.keys = "w,up"` 换键，保留手势/scale；非法键名 `Result` 错误 | 已实施；单测覆盖合法/非法 rebind |
 | **P4 可选** | 手柄 `DeviceKind::Gamepad`；设置页键位 UI | 未实施（扩展点已留：`BindingSpec` 支持 `axisIndex`/游戏柄键） |
 

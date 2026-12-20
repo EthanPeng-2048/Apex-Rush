@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(ApexRushOnline CXX C)
+project(ApexRushOnline VERSION 2.0.0 LANGUAGES CXX C)
 
 # C++23: rush-engine / exstl need std::expected (and named modules).
 set(CMAKE_CXX_STANDARD 23)
@@ -191,6 +191,7 @@ add_executable(apex-rush
 )
 
 target_include_directories(apex-rush PRIVATE src third_party/miniaudio)
+target_compile_definitions(apex-rush PRIVATE APEX_VERSION_STRING="${PROJECT_VERSION}")
 target_link_libraries(apex-rush PRIVATE raylib enet rush::engine)
 
 # miniaudio is a ~4 MB single-header TU; the audio mixer needs no -O3 and the

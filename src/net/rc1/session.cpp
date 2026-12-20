@@ -90,6 +90,10 @@ public:
 
     void Tick(std::uint64_t nowMs) override {
         nowMs_ = nowMs;
+        // Advertise() only *arms* the announce; the datagrams leave from Poll.
+        // Without this the host is invisible unless someone else happens to
+        // pump discovery, which is exactly what never happened in the lobby.
+        discovery_.Poll(nowMs);
         if (cfg_.roomCode != 0 && nowMs - lastAdvertiseMs_ >= 1000) {
             lastAdvertiseMs_ = nowMs;
             (void)discovery_.Advertise(MakeAnnounce(PhaseFromState()));
@@ -674,7 +678,15 @@ public:
         if (cfg_.playerId == kInvalidPlayerId) {
             cfg_.playerId = MakePlayerId(cfg_.playerName);
         }
-        (void)transport_.Connect(host_);
+        if (!transport_.Connect(host_)) {
+            // Local and immediate: do not dress it up as a timeout.
+            SessionEvent e;
+            e.kind = SessionEventKind::HostGone;
+            events_.push_back(e);
+            state_ = SessionState::Closed;
+            joinedAtMs_ = 0;
+            return;
+        }
         state_ = SessionState::Joining;
         joinedAtMs_ = 0;
     }

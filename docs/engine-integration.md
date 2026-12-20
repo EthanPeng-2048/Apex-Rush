@@ -1,6 +1,10 @@
 # 引擎接入 + 多速率异步子引擎架构（目标）
 
 状态：**S1 已实施（2026-11-23，三后端 drive-test 0 failures + bench 无退化）；S2–S6 待实现**。行为以代码与本文档为准。
+
+> **v2.0.0 加注**：文中的"三后端"是当时的状态记录。物理后端现在只有 RPC（qu3e / nudge 已按
+> [track-surface-rework.md](track-surface-rework.md) §4 删除），凡是"三后端都跑一遍"的验收口径
+> 一律读成"单后端 0 failures"。
 关联：[car-refactor.md](car-refactor.md)（车辆组件化，已实施）· [architecture.md](architecture.md)（系统分层）· [perf-async-engine.md](perf-async-engine.md)（异步运行时现状）。
 
 ---
@@ -129,7 +133,7 @@ rpm = ω 动态积分                        // 转速是力平衡结果，不�
 
 ## 6. 物理子引擎
 
-- **现状**：`IPhysicsWorld::Step`（qu3e）**必须串行**，且后端非线程安全。今天物理核作为串行子任务在池上跑。
+- **现状**：`IPhysicsWorld::Step`（当时是 qu3e，现在只有 RPC）**必须串行**。今天物理核作为串行子任务在池上跑。
 - **远期**：物理并行 = **结构并行**（岛/空间分区，参考 Jolt/Bullet 多线程求解器），**不是**"每个部件并发 ApplyForce"。到那一步再改后端/自己拆岛；接口层现在留好边界（`IPhysicsWorld` 已是抽象，可换并行后端）。
 - 车体/悬挂/轮胎仍走 physics 后端；它们与引擎的耦合经第 5 节契约，不并发碰 world。
 
@@ -177,6 +181,8 @@ rpm = ω 动态积分                        // 转速是力平衡结果，不�
 **AI 适配**：刚性传动使刹车效率 ~77-80%（前刹须连带减速传动惯量），AI 弯速预算 0.95→0.90（`Game.cpp` AI 速度目标）。
 
 **验证**：drive-test 三后端 0 failures（起步/极速/换挡/高速点刹/倒车/刹车/AI 走廊全过）、threaded-smoke 0 failures、bench 16 车 qu3e 1.909s（≈基准 1.9s 无退化）。WASM 冒烟未跑（本机未配置 EMSDK）。
+
+> v2.0.0 加注：上面的数字属于三后端时代；现行判据是单后端（RPC）`--drive-test` 0 failures。
 
 ---
 

@@ -24,7 +24,7 @@ using net::Roster;
 using net::RulesPacket;
 
 // Distinct from v4 kProtocolVersion so a v4 client never speaks RC1 by accident.
-constexpr std::uint8_t kProtoVer = 0x11;
+constexpr std::uint8_t kProtoVer = 0x12;   // 0x12: rules block lost `physicsEngine`
 constexpr std::size_t kMaxDatagram = 1200;
 constexpr int kMaxCars = net::kMaxCars;
 

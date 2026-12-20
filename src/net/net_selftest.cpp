@@ -183,7 +183,9 @@ void TestCodec() {
     welcome.rules.roster.entries[1].seat = 1;
     welcome.rules.roster.entries[1].name = "CLIENT";
     if (const auto n = EncodeWelcome(welcome, buf)) {
-        Check(*n == 269, "welcome encodes to 269 B (rules carry the roster)");
+        // rules = 10 B fixed + roster 200 B = 210 B (v3 dropped physicsEngine);
+        // welcome = 55 header + 210 rules + 3 name/map bytes -> 268.
+        Check(*n == 268, "welcome encodes to 268 B (rules carry the roster)");
         const auto back = DecodeWelcome(std::span<const std::byte>(buf.data(), *n));
         Check(back.has_value() && back->slot == 3 && back->rules.laps == 5 &&
                   back->mapName == "test_circuit",
@@ -204,7 +206,7 @@ void TestCodec() {
     start.countdownCs = 350;
     start.rules = welcome.rules;
     if (const auto n = EncodeRaceStart(start, buf)) {
-        Check(*n == 219, "race start encodes to 219 B");
+        Check(*n == 218, "race start encodes to 218 B");
         const auto back = DecodeRaceStart(std::span<const std::byte>(buf.data(), *n));
         Check(back.has_value() && back->startHostTick == 42 &&
                   back->rules.roster.entries[0].name == "HOST",
