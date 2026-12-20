@@ -371,7 +371,7 @@ Game::RaceBuildConfig Game::MakeRaceBuildConfig() {
     RaceBuildConfig cfg;
     cfg.mapName = mapName_;
     cfg.fixedDt = fixedDt_;
-    cfg.engine = config_.GetString("physics", "engine", "qu3e");
+
     cfg.carCount = std::clamp(config_.GetInt("race", "cars", 4), 1, 120);
     // LAN roles override the grid: RC1 spawns the full roster on every machine
     // (isomorphic dynamics); localSeat only marks the player's car.
@@ -434,11 +434,9 @@ void Game::FillHostRules(net::RulesPacket& rules) const {
         std::clamp(config_.GetInt("net", "snapshot_hz", 30), 10, 60));
 }
 
-// Build the selected collision backend: qu3e | nudge | rpc (Rush Physics Core).
-static std::unique_ptr<IPhysicsWorld> MakePhysicsWorld(const std::string& engine, float stepDt) {
-    if (engine == "nudge") return std::make_unique<NudgeWorld>();
-    if (engine == "rpc") return std::make_unique<RushPhysicsCore>(stepDt);
-    return std::make_unique<Qu3eWorld>(stepDt);
+// The one collision backend (docs/track-surface-rework.md §4.1).
+static std::unique_ptr<IPhysicsWorld> MakePhysicsWorld(float stepDt) {
+    return std::make_unique<RushPhysicsCore>(stepDt);
 }
 
 void Game::SpawnRacers() { SpawnRacersInto(racers_, track_, *world_, MakeRaceBuildConfig()); }
@@ -479,8 +477,8 @@ void Game::StartRace() {
     hostTick_ = 0;
     localTick_ = 0;
     netCarCount_ = netCarCount_ > 0 ? netCarCount_ : 1;
-    // Swap collision backends in-game via [physics] engine (qu3e | nudge | rpc).
-    world_ = MakePhysicsWorld(config_.GetString("physics", "engine", "qu3e"), fixedDt_);
+    // The collision backend is not a choice any more (docs/track-surface-rework.md §4.1).
+    world_ = MakePhysicsWorld(fixedDt_);
     world_->SetGravity({0.f, -9.81f, 0.f});
     BuildWorld();
     SpawnRacers();
@@ -502,7 +500,7 @@ void Game::BeginRaceLoad() {
     loadDone_.store(false, std::memory_order_release);
     loadThread_ = std::thread([this, cfg] {
         auto built = std::make_unique<RaceBuildResult>();
-        built->world = MakePhysicsWorld(cfg.engine, cfg.fixedDt);
+        built->world = MakePhysicsWorld(cfg.fixedDt);
         built->world->SetGravity({0.f, -9.81f, 0.f});
         if (loadCancelled_.load(std::memory_order_acquire)) {
             loadDone_.store(true, std::memory_order_release);
@@ -1647,7 +1645,7 @@ void Game::BuildSettingsScreen() {
         {"quality", "QUALITY"},
         {"fps", "FPS LIMIT"},
         {"physics_hz", "PHYSICS RATE"},
-        {"physics_engine", "PHYSICS ENGINE"},
+
         {"volume", "SOUND VOLUME"},
         {"audio_backend", "AUDIO BACKEND"},
         {"back", "BACK"},
@@ -1686,7 +1684,6 @@ void Game::RefreshSettingsValues() {
         video_.shadows ? "HIGH" : "LOW",
         video_.fpsLimit > 0 ? std::to_string(video_.fpsLimit) : "UNCAPPED",
         std::to_string(physicsHz) + " HZ",
-        MapDisplayName(config_.GetString("physics", "engine", "qu3e")),
         std::to_string(config_.GetInt("audio", "volume", 80)),
         MapDisplayName(config_.GetString("audio", "backend", "auto")),
         "",
@@ -1820,22 +1817,6 @@ void Game::ApplySettingStep(const std::string& id, int step) {
         idx = CyclePreset(idx, kPhysicsPresetCount, step);
         fixedDt_ = 1.f / static_cast<float>(kPhysicsPresets[idx]);
         config_.SetString("physics", "hz", std::to_string(kPhysicsPresets[idx]));
-        return;
-    }
-    if (id == "physics_engine") {
-        // Collision backend swap (qu3e | nudge | rpc) — rebuilt on next race.
-        static const char* kEngines[3] = {"qu3e", "nudge", "rpc"};
-        const std::string cur = config_.GetString("physics", "engine", "qu3e");
-        int idx = 0;
-        for (int i = 0; i < 3; ++i) {
-            if (cur == kEngines[i]) idx = i;
-        }
-        if (step != 0) {
-            idx = (idx + (step > 0 ? 1 : 2)) % 3;
-        } else {
-            idx = (idx + 1) % 3;
-        }
-        config_.SetString("physics", "engine", kEngines[idx]);
         return;
     }
     if (id == "volume") {

@@ -91,7 +91,7 @@ public:
     static constexpr int kLanLobbyRows = 2;
     // Global settings rows: season + feature gates, assists, video/physics,
     // audio + BACK.
-    static constexpr int kSettingsRowCount = 17;
+    static constexpr int kSettingsRowCount = 16;
 
     Game(IRenderer& renderer, InputSystem& input, Config& config, IAudio* audio = nullptr);
     ~Game();
@@ -236,8 +236,6 @@ private:
     struct RaceBuildConfig {
         std::string mapName;
         float fixedDt = 1.f / 240.f;
-        // [physics] engine: "qu3e" | "nudge" | "rpc" (Rush Physics Core).
-        std::string engine = "qu3e";
         int carCount = 4;
         // LAN grid: the frozen roster (empty offline). When set, cars are built
         // from seats instead of `carCount` synthetic AI entries, and `lanClient`

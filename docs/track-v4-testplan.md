@@ -18,25 +18,14 @@ cmake --build build-tools --target mapconv mapimport -- -j 8
 .\build-tools\tools\mapconv\mapconv.exe assets\maps\test_circuit  assets\maps\test_circuit.rushmap
 .\build-tools\tools\mapconv\mapconv.exe assets\maps\shanghai_p0   assets\maps\shanghai_p0.rushmap
 
-# 六个组合：两张图 × 三个后端
-.\build\apex-rush.exe --drive-test --engine rpc
-.\build\apex-rush.exe --drive-test --engine rpc    --map shanghai_p0
-.\build\apex-rush.exe --drive-test --engine qu3e
-.\build\apex-rush.exe --drive-test --engine qu3e   --map shanghai_p0
-.\build\apex-rush.exe --drive-test --engine nudge
-.\build\apex-rush.exe --drive-test --engine nudge  --map shanghai_p0
+# 两个组合：两张图（后端只剩 RPC，--engine 已随 qu3e/nudge 一起删除）
+.\build\apex-rush.exe --drive-test
+.\build\apex-rush.exe --drive-test --map shanghai_p0
 ```
 
-判据：六次都出现 `drive-test: OK (0 failures)` 与 `threaded-smoke: OK (0 failures)`。
-`--drive-test` 里唯一"只有 RPC 有意义"的是圈速/漂移类的性能数字；**门禁本身三个后端
-都要绿**（qu3e 是参考实现、nudge 是引擎内窄相，两者待 RPC 成熟后下线）。
+判据：两次都出现 `drive-test: OK (0 failures)` 与 `threaded-smoke: OK (0 failures)`。
 
-> **即将作废（2026-12 决定）**：后端只保留 RPC，`qu3e`/`nudge` 一次性移除（[never-again.md](never-again.md) AP-07、
-> [track-surface-rework.md](track-surface-rework.md) §4）。本节删到只剩两条 RPC 命令后，"六组合"这句话
-> 一起删。在同一轮里，路面/碰撞/接触的几何要重做成一份（同文 §3），门禁 G-01…G-06 会取代
-> `section: no holes on the band boundaries`、`crease:` 和整个 `slab:` 段。
-
-本机墙钟（参考）：rpc 3.5 / 2.8 s，qu3e 12.5 / 12.7 s，nudge 82 / 89 s。
+本机墙钟（参考，Release + 240 Hz）：约 15 s / 11 s（含新的门禁与地面网格构建）。
 
 ---
 
@@ -284,10 +273,6 @@ New-Item -ItemType Directory -Force "$env:TEMP\imported" | Out-Null
 [ ] master 子模块指针 = 366ef1f；git status 干净
 [ ] rpc   × test_circuit           OK
 [ ] rpc   × shanghai_p0            OK
-[ ] qu3e  × test_circuit           OK
-[ ] qu3e  × shanghai_p0            OK
-[ ] nudge × test_circuit           OK
-[ ] nudge × shanghai_p0            OK
 [ ] mapconv --verify 两张图        OK
 [ ] mapconv --preview 两张图       细分着色行出现（6 / 24 片）
 [ ] 人工 §2.1 (7 项)

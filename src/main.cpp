@@ -12,7 +12,6 @@
 #include <unordered_map>
 
 #include <rush/rush.h>
-#include "physics/raycast_probe.h"  // TEMP probe — remove with the perf work
 
 import rush.engine.core;
 import rush.engine.job;
@@ -31,12 +30,9 @@ namespace {
 
 using namespace apex;
 
-// Swap the collision backend under test ([physics] engine).
-std::unique_ptr<IPhysicsWorld> MakeWorld(const char* engine) {
-    if (engine && std::strcmp(engine, "nudge") == 0) return std::make_unique<NudgeWorld>();
-    if (engine && std::strcmp(engine, "rpc") == 0) return std::make_unique<RushPhysicsCore>();
-    return std::make_unique<Qu3eWorld>();
-}
+// The one collision backend (docs/track-surface-rework.md §4.1). Every gate and
+// every scripted scene below runs on it; there is no backend matrix any more.
+std::unique_ptr<IPhysicsWorld> MakeWorld() { return std::make_unique<RushPhysicsCore>(); }
 
 // Scripted test input: NullInputSource + InputSystem wired for headless
 // tests. set() translates a semantic InputState (legacy field set) into the
@@ -618,7 +614,7 @@ int RunMenuRealKeysTest() {
 // DRS stays open through speed and steering changes while in the zone, and
 // leaving the zone closes it and resets the latch so re-entry starts
 // closed. Regression for "DRS opens anywhere" and "re-entry auto-opens".
-int RunDrsZoneTest(const char* engine) {
+int RunDrsZoneTest() {
     NullBackend backend;
     ScriptedInput testInput;
     if (!backend.Init(1280, 720, "drs-zone-test")) {
@@ -630,7 +626,6 @@ int RunDrsZoneTest(const char* engine) {
     config.Load(DataPath("config.rushconf"));
     config.SetString("race", "cars", "1");  // player only — no AI traffic
     config.SetString("race", "autostart", "true");
-    config.SetString("physics", "engine", engine);
     config.SetString("assists", "steer", "full");
     config.SetString("assists", "esc", "full");
     config.SetString("assists", "tc", "sport");
@@ -746,7 +741,7 @@ int RunDrsZoneTest(const char* engine) {
 // AI autopilot regression: all four cars AI-driven must stay inside the track
 // corridor (no wall planting) and make real progress. The player car runs the
 // same AI via [race] autopilot.
-int RunAITest(const char* engine) {
+int RunAITest() {
     NullBackend backend;
     ScriptedInput testInput;
     if (!backend.Init(1280, 720, "ai-test")) {
@@ -759,7 +754,6 @@ int RunAITest(const char* engine) {
     config.SetString("race", "cars", "4");
     config.SetString("race", "autostart", "true");
     config.SetString("race", "autopilot", "true");
-    config.SetString("physics", "engine", engine);
     // Pin the autopilot player car's assists so the AI regression stays
     // deterministic regardless of the player's difficulty settings (AI cars
     // themselves run fixed assists and never read these).
@@ -827,7 +821,7 @@ int RunAITest(const char* engine) {
 // AI difficulty isolation: player assist settings must not leak into AI
 // cars. Regression for "AI spins at assists-off difficulty" — with every
 // player assist off the AI must still run its fixed aids and keep racing.
-int RunAIDifficultyIsolationTest(const char* engine) {
+int RunAIDifficultyIsolationTest() {
     NullBackend backend;
     ScriptedInput testInput;
     if (!backend.Init(1280, 720, "ai-diff-test")) {
@@ -839,7 +833,6 @@ int RunAIDifficultyIsolationTest(const char* engine) {
     config.Load(DataPath("config.rushconf"));
     config.SetString("race", "cars", "2");
     config.SetString("race", "autostart", "true");
-    config.SetString("physics", "engine", engine);
     config.SetString("assists", "steer", "off");
     config.SetString("assists", "esc", "off");
     config.SetString("assists", "tc", "off");
@@ -2898,7 +2891,7 @@ int RunWallCrashTest(IPhysicsWorld& world) {
 // single box and reports -1, which the vehicle maps via the coordinate
 // regions. Also verifies the damage mapping prefers the tag, and that the
 // sidepod collateral rule survives the tag path.
-int RunPartCollisionTest(IPhysicsWorld& world, const char* engine) {
+int RunPartCollisionTest(IPhysicsWorld& world) {
     int failures = 0;
     auto check = [&failures](bool ok, const char* what, float got, float want) {
         std::printf("[%s] parts: %s (got %.2f, target %.2f)\n", ok ? "PASS" : "FAIL", what, got,
@@ -2952,16 +2945,9 @@ int RunPartCollisionTest(IPhysicsWorld& world, const char* engine) {
             if (part == static_cast<int>(CarPart::FrontWing)) ++wingTags;
             if (part == -1) ++untagged;
         }
-        if (std::strcmp(engine, "nudge") == 0) {
-            check(wingTags == 0, "nudge reports no part tags", static_cast<float>(wingTags), 0.f);
-            check(untagged > 0, "nudge single-box contact is untagged (-1)",
-                  static_cast<float>(untagged), 1.f);
-        } else {
-            check(wingTags > 0, "front-wing box tagged in contact",
-                  static_cast<float>(wingTags), 1.f);
-            check(untagged > 0, "untagged main box reports -1", static_cast<float>(untagged),
-                  1.f);
-        }
+        check(wingTags > 0, "front-wing box tagged in contact", static_cast<float>(wingTags),
+              1.f);
+        check(untagged > 0, "untagged main box reports -1", static_cast<float>(untagged), 1.f);
         (void)world.DestroyBody(carB);
     }
 
@@ -3368,8 +3354,7 @@ int RunGridResetTest(Config& base) {
     return failures;
 }
 
-int RunDriveTestForEngine(Config& config, const char* engine) {
-    config.SetString("physics", "engine", engine);
+int RunDriveTestBody(Config& config) {
     // Pin the simulation environment: user config (assists / hz / season)
     // must not change scripted-input assertions between machines or runs.
     config.SetString("physics", "hz", "240");
@@ -3557,73 +3542,73 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
     //    RunFlatStabilityTest. (The circuit loop is too tight to reach racing
     //    speed without hitting the barriers.)
     {
-        std::unique_ptr<IPhysicsWorld> flatWorld = MakeWorld(engine);
+        std::unique_ptr<IPhysicsWorld> flatWorld = MakeWorld();
         failures += RunFlatStabilityTest(*flatWorld);
     }
 
     // 5b) Wall slam must hurt (damage calibration / normal sign).
     {
-        std::unique_ptr<IPhysicsWorld> crashWorld = MakeWorld(engine);
+        std::unique_ptr<IPhysicsWorld> crashWorld = MakeWorld();
         failures += RunWallCrashTest(*crashWorld);
     }
 
     // 5b2) Per-part collision boxes: tags, fallback and damage mapping.
     {
-        std::unique_ptr<IPhysicsWorld> partsWorld = MakeWorld(engine);
-        failures += RunPartCollisionTest(*partsWorld, engine);
+        std::unique_ptr<IPhysicsWorld> partsWorld = MakeWorld();
+        failures += RunPartCollisionTest(*partsWorld);
     }
 
     // 5c) Season gates: classic DRS and 2026 aero/override never leak.
     {
-        std::unique_ptr<IPhysicsWorld> seasonWorld = MakeWorld(engine);
+        std::unique_ptr<IPhysicsWorld> seasonWorld = MakeWorld();
         failures += RunSeasonGateTest(*seasonWorld);
     }
 
     // 5d) Contact friction + raycast surface mu (native / compat paths).
     {
-        std::unique_ptr<IPhysicsWorld> frictionWorld = MakeWorld(engine);
+        std::unique_ptr<IPhysicsWorld> frictionWorld = MakeWorld();
         failures += RunFrictionRaycastTest(*frictionWorld);
     }
 
     // 5e) Suspension travel limit + buried-ray contract.
     {
-        std::unique_ptr<IPhysicsWorld> limitWorld = MakeWorld(engine);
+        std::unique_ptr<IPhysicsWorld> limitWorld = MakeWorld();
         failures += RunSuspensionLimitTest(*limitWorld);
     }
 
     // 5f) 断面连续性：碰撞面必须就是剖面求值出来的那个面。
     {
-        std::unique_ptr<IPhysicsWorld> sectionWorld = MakeWorld(engine);
+        std::unique_ptr<IPhysicsWorld> sectionWorld = MakeWorld();
         failures += RunTrackSectionTest(*sectionWorld, config);
     }
 
     // 5f2) 参数场：带边界/参数连续性/墙要素（v4 三条结构保证）。
     {
-        std::unique_ptr<IPhysicsWorld> profileWorld = MakeWorld(engine);
+        std::unique_ptr<IPhysicsWorld> profileWorld = MakeWorld();
         failures += RunProfileFieldTest(*profileWorld, config);
     }
 
     // 5g) pit 走廊：可驶入、进度归属、限速区归属。
     {
-        std::unique_ptr<IPhysicsWorld> pitWorld = MakeWorld(engine);
+        std::unique_ptr<IPhysicsWorld> pitWorld = MakeWorld();
         failures += RunPitCorridorTest(*pitWorld, config);
     }
 
     // 5h) 多层走廊：桥下/桥上互不干扰。
     {
-        std::unique_ptr<IPhysicsWorld> stackWorld = MakeWorld(engine);
+        std::unique_ptr<IPhysicsWorld> stackWorld = MakeWorld();
         failures += RunCorridorStackTest(*stackWorld);
     }
 
     // 5j) 地形不得穿透路面（真机上表现为路肩上一圈绿色三角齿）。
     {
-        std::unique_ptr<IPhysicsWorld> terrainWorld = MakeWorld(engine);
+        std::unique_ptr<IPhysicsWorld> terrainWorld = MakeWorld();
         failures += RunTerrainCoverTest(*terrainWorld, config);
     }
 
     // 5i) 三角形绕序：水平面必须朝上（真机背面剔除的唯一 headless 代理）。
     {
-        std::unique_ptr<IPhysicsWorld> windingWorld = MakeWorld(engine);
+        std::unique_ptr<IPhysicsWorld> windingWorld = MakeWorld();
         failures += RunTrackWindingTest(*windingWorld);
     }
 
@@ -3633,18 +3618,18 @@ int RunDriveTestForEngine(Config& config, const char* engine) {
     failures += RunMenuRealKeysTest();
 
     // 6b) DRS zone semantics: map-marked zones, latch reset on exit.
-    failures += RunDrsZoneTest(engine);
+    failures += RunDrsZoneTest();
 
     // 7) AI autopilot: no wall planting, real progress.
-    failures += RunAITest(engine);
+    failures += RunAITest();
 
     // 8) AI cars ignore player difficulty assists (never spin at assists-off).
-    failures += RunAIDifficultyIsolationTest(engine);
+    failures += RunAIDifficultyIsolationTest();
 
     // 9) Grid identity: one box per seat, restart included.
     failures += RunGridResetTest(config);
 
-    std::printf("drive-test[%s]: %s (%d failures)\n", engine,
+    std::printf("drive-test: %s (%d failures)\n",
                 failures == 0 ? "OK" : "FAILED", failures);
     backend.Shutdown();
     return failures;
@@ -4120,22 +4105,20 @@ int RunParamsDigestTest() {
 // hard-snaps R while viewOff keeps the drawn pose continuous.
 // ---------------------------------------------------------------------------
 
-static std::unique_ptr<IPhysicsWorld> MakeTestWorld(const char* engine, float stepDt) {
-    if (std::strcmp(engine, "nudge") == 0) return std::make_unique<NudgeWorld>();
-    if (std::strcmp(engine, "rpc") == 0) return std::make_unique<RushPhysicsCore>(stepDt);
-    return std::make_unique<Qu3eWorld>(stepDt);
+static std::unique_ptr<IPhysicsWorld> MakeTestWorld(float stepDt) {
+    return std::make_unique<RushPhysicsCore>(stepDt);
 }
 
-int RunRc1RemoteTestForEngine(const char* engine) {
+int RunRc1RemoteTest() {
     int failures = 0;
-    auto check = [&failures, engine](bool ok, const char* what, float got, float want) {
-        std::printf("[%s] rc1remote[%s]: %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL",
-                    engine, what, got, want);
+    auto check = [&failures](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] rc1remote: %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", what,
+                    got, want);
         if (!ok) ++failures;
     };
 
     constexpr float dt = 1.f / 240.f;
-    auto world = MakeTestWorld(engine, dt);
+    auto world = MakeTestWorld(dt);
     if (!world) return 1;
     world->SetGravity({0.f, -9.81f, 0.f});
 
@@ -4274,18 +4257,18 @@ int RunRc1RemoteTestForEngine(const char* engine) {
 // only looks at the final position of a single snapshot.
 // ---------------------------------------------------------------------------
 
-int RunRollbackTestForEngine(const char* engine) {
+int RunRollbackTest() {
     int failures = 0;
-    auto check = [&failures, engine](bool ok, const char* what, float got, float want) {
-        std::printf("[%s] rollback[%s]: %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", engine,
-                    what, got, want);
+    auto check = [&failures](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] rollback: %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", what, got,
+                    want);
         if (!ok) ++failures;
     };
 
     constexpr float dt = 1.f / 240.f;
-    std::unique_ptr<IPhysicsWorld> world = MakeTestWorld(engine, dt);
+    std::unique_ptr<IPhysicsWorld> world = MakeTestWorld(dt);
     if (!world) {
-        std::printf("[FAIL] rollback[%s]: world\n", engine);
+        std::printf("[FAIL] rollback: world\n");
         return 1;
     }
     world->SetGravity({0.f, -9.81f, 0.f});
@@ -4436,7 +4419,7 @@ int RunRollbackTestForEngine(const char* engine) {
     return failures;
 }
 
-int RunDriveTest(Config& config, const char* onlyEngine) {
+int RunDriveTest(Config& config) {
     int failures = 0;
     std::printf("=== input recognizers ===\n");
     failures += RunInputTest();
@@ -4448,19 +4431,14 @@ int RunDriveTest(Config& config, const char* onlyEngine) {
     failures += RunTireAlignTest();
     std::printf("=== aero stability ===\n");
     failures += RunAeroTest();
-    // 门禁只跑 RPC（docs/track-surface-rework.md §4.1，用户裁定）。qu3e / nudge
-    // 的适配器与目录在 R4 里删除；R1 起行驶面是一张三角网格，而这两个后端没有
-    // 网格支持——留它们跑门禁只会得到"车底下没有地面"这种必然失败，看不出任何
-    // 真实回归。
-    for (const char* engine : {"rpc"}) {
-        if (onlyEngine && std::strcmp(onlyEngine, engine) != 0) continue;
-        std::printf("=== physics backend: %s ===\n", engine);
+    // 只有 RPC 一个后端（docs/track-surface-rework.md §4.1，用户裁定）。
+    {
         const auto start = std::chrono::steady_clock::now();
-        failures += RunDriveTestForEngine(config, engine);
-        failures += RunRollbackTestForEngine(engine);
-        failures += RunRc1RemoteTestForEngine(engine);
+        failures += RunDriveTestBody(config);
+        failures += RunRollbackTest();
+        failures += RunRc1RemoteTest();
         const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
-        std::printf("drive-test[%s] wall time: %.2f s\n", engine, elapsed.count());
+        std::printf("drive-test wall time: %.2f s\n", elapsed.count());
     }
     std::printf("=== threaded sim smoke ===\n");
     failures += RunThreadedSmokeTest(config);
@@ -4470,12 +4448,11 @@ int RunDriveTest(Config& config, const char* onlyEngine) {
     return failures == 0 ? 0 : 1;
 }
 
-// `apex-rush --bench [cars]`: headless performance snapshot of one physics
-// backend. Autopilot grid, fixed assist pins, N seconds of racing after the
-// countdown. Prints per-frame section means so the async-engine refactor can
-// be compared against this baseline byte-for-byte on the same workload.
-int RunBench(Config& config, int cars, const char* engine, double raceSeconds, int hz) {
-    config.SetString("physics", "engine", engine);
+// `apex-rush --bench [cars]`: headless performance snapshot. Autopilot grid,
+// fixed assist pins, N seconds of racing after the countdown. Prints per-frame
+// section means so a change can be compared against the previous run
+// byte-for-byte on the same workload.
+int RunBench(Config& config, int cars, double raceSeconds, int hz) {
     config.SetString("race", "cars", std::to_string(cars));
     if (hz > 0) config.SetString("physics", "hz", std::to_string(hz));
     config.SetString("race", "autostart", "true");
@@ -4536,13 +4513,13 @@ int RunBench(Config& config, int cars, const char* engine, double raceSeconds, i
 
     std::printf("bench racers=%zu\n", game.Racers().size());
     std::printf(
-        "bench[%s] cars=%d frames=%ld physSteps=%ld wall=%.3fs\n"
+        "bench cars=%d frames=%ld physSteps=%ld wall=%.3fs\n"
         "  per-frame ms:  update=%.3f  ai=%.3f  race=%.3f\n"
         "  per-step  ms:  vehicle=%.4f  step=%.4f  contact=%.4f\n"
         "  1%% low:        frame=%.3f ms (%.1f fps)  step=%.4f ms  vehicle=%.4f ms\n"
         "  sim-share:     ai=%.1f%%  vehicle=%.1f%%  step=%.1f%%  contact=%.1f%%  race=%.1f%%\n"
         "  throughput:    %.1f steps/s wall, %.1f frames/s wall\n",
-        engine, cars, s.frames, s.physSteps, wall.count(),
+        cars, s.frames, s.physSteps, wall.count(),
         1e3 * s.updateSec / n, 1e3 * s.aiSec / n, 1e3 * s.raceSec / n,
         1e3 * s.vehicleSec / steps, 1e3 * s.stepSec / steps, 1e3 * s.contactSec / steps,
         frame1Low, frame1Low > 0.0 ? 1000.0 / frame1Low : 0.0, step1Low,
@@ -4587,20 +4564,6 @@ int RunBench(Config& config, int cars, const char* engine, double raceSeconds, i
                     stage.peak.newContacts, stage.peak.deferredPairs);
     }
 
-    // TEMP probe: per-backend raycast cost (remove with the probe).
-    const auto rp = apex::RpcRaycastProbe();
-    if (rp.calls > 0) {
-        std::printf("  raycast[rpc]:  calls=%llu  avg=%.3fus  leaf/ray=%.2f  nodes/ray=%.1f\n",
-                    static_cast<unsigned long long>(rp.calls), rp.micros / rp.calls,
-                    static_cast<double>(rp.leafTests) / rp.calls,
-                    static_cast<double>(rp.nodeVisits) / rp.calls);
-    }
-    const auto qp = apex::Qu3eRaycastProbe();
-    if (qp.calls > 0) {
-        std::printf("  raycast[qu3e]: calls=%llu  avg=%.3fus  leaf/ray=%.2f\n",
-                    static_cast<unsigned long long>(qp.calls), qp.micros / qp.calls,
-                    static_cast<double>(qp.leafTests) / qp.calls);
-    }
     return 0;
 }
 
@@ -4742,8 +4705,7 @@ int RunUiSelfTest() {
 // the whole grid into one spot at speed (what a mid-pack pile-up does) and
 // reports frame cost plus any body that went non-finite or ran away, so
 // "several cars collide" stays measurable and regression-testable.
-int RunStress(Config& config, int cars, int hz, double seconds, const char* engine) {
-    config.SetString("physics", "engine", engine);
+int RunStress(Config& config, int cars, int hz, double seconds) {
     config.SetString("physics", "hz", std::to_string(hz));
     config.SetString("race", "cars", std::to_string(cars));
     config.SetString("race", "autostart", "true");
@@ -4811,7 +4773,7 @@ int RunStress(Config& config, int cars, int hz, double seconds, const char* engi
         return frameTimes[k];
     };
 
-    std::printf("stress[%s] cars=%d hz=%d frames=%ld physSteps=%ld wall=%.3fs\n", engine, cars, hz,
+    std::printf("stress cars=%d hz=%d frames=%ld physSteps=%ld wall=%.3fs\n", cars, hz,
                 s.frames, s.physSteps, wall);
     std::printf("  frame ms: mean=%.2f p50=%.2f p99=%.2f max=%.2f   (%.1f fps wall)\n",
                 1e3 * s.updateSec / n, pct(0.50), pct(0.99), pct(1.0), n / wall);
@@ -4855,16 +4817,10 @@ int main(int argc, char** argv) {
     bool bench = false;
     int benchCars = 16;
     int benchHz = 0;  // 0 = use the configured rate
-    const char* benchEngine = nullptr;  // null = all backends
-    // --engine <qu3e|nudge|rpc>: 只跑这一个物理后端。null = 全部。
-    // RPC 是性能口径与规模门禁的唯一参考后端（qu3e/nudge 待 RPC 成熟后移除），
-    // 迭代时用 --engine rpc 换掉三后端全跑。
-    const char* cliEngine = nullptr;
     bool stress = false;
     int stressCars = 120;
     int stressHz = 480;
     double stressSeconds = 20.0;
-    const char* stressEngine = "rpc";
     bool netSelfTest = false;
     bool rc1SelfTest = false;
     int discoProbeSeconds = -1;
@@ -4912,8 +4868,6 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') netJoinPort = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--map") == 0 && i + 1 < argc) {
             mapOverride = argv[++i];
-        } else if (std::strcmp(argv[i], "--engine") == 0 && i + 1 < argc) {
-            cliEngine = argv[++i];
         } else if (std::strcmp(argv[i], "--drive-test") == 0) {
             driveTest = true;
         } else if (std::strcmp(argv[i], "--stress") == 0) {
@@ -4925,9 +4879,6 @@ int main(int argc, char** argv) {
             }
             if (i + 1 < argc && argv[i + 1][0] != '-' && std::atof(argv[i + 1]) > 0.0) {
                 stressSeconds = std::atof(argv[++i]);
-            }
-            if (i + 1 < argc && argv[i + 1][0] != '-') {
-                stressEngine = argv[++i];
             }
         } else if (std::strcmp(argv[i], "--shot") == 0 && i + 1 < argc) {
             shotPath = argv[++i];
@@ -4947,19 +4898,8 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 benchHz = std::max(60, std::atoi(argv[++i]));
             }
-            if (i + 1 < argc && argv[i + 1][0] != '-') {
-                benchEngine = argv[++i];
-            }
         }
     }
-
-    if (cliEngine && std::strcmp(cliEngine, "qu3e") != 0 &&
-        std::strcmp(cliEngine, "nudge") != 0 &&
-        std::strcmp(cliEngine, "rpc") != 0) {
-        std::printf("unknown --engine '%s' (want qu3e|nudge|rpc)\n", cliEngine);
-        return 1;
-    }
-    if (cliEngine && !benchEngine) benchEngine = cliEngine;
 
     // Test/automation mode: never read or write config.rushconf. Tests pin
     // their environment in memory; the user's settings must survive untouched
@@ -5003,7 +4943,7 @@ int main(int argc, char** argv) {
     }
     if (driveTest) {
         rush::JobSystem::Get().Configure(0);
-        return RunDriveTest(config, cliEngine);
+        return RunDriveTest(config);
     }
 #if defined(__EMSCRIPTEN__)
     rush::JobSystem::Get().Configure(0);
@@ -5017,19 +4957,11 @@ int main(int argc, char** argv) {
 
     if (bench) {
         // Local config only — never Save, same rule as the test paths.
-        int rc = 0;
-        if (benchEngine) {
-            rc |= RunBench(config, benchCars, benchEngine, 10.0, benchHz);
-        } else {
-            for (const char* engine : {"qu3e", "nudge", "rpc"}) {
-                rc |= RunBench(config, benchCars, engine, 10.0, benchHz);
-            }
-        }
-        return rc;
+        return RunBench(config, benchCars, 10.0, benchHz);
     }
 
     if (stress) {
-        return RunStress(config, stressCars, stressHz, stressSeconds, stressEngine);
+        return RunStress(config, stressCars, stressHz, stressSeconds);
     }
 
     if (dumpPath) {

@@ -174,13 +174,33 @@
 
 ## 4. 物理后端策略
 
-### 4.1 只保留 RPC
+### 4.1 只保留 RPC —— **已落地（2026-12）**
 
 用户裁定：**不要动 qu3e 和 nudge；缺功能就直接把它们踢出去。**
 
-- 从今天起：`--engine` 只剩 `rpc`；`--drive-test` 只跑 RPC 一遍（矩阵从 3×2 变 1×2）。
-- 性能口径、门禁、文档一律不再提"三后端"。`docs/architecture.md` §5、`physics-upgrade.md`
-  §0.2 里"三后端适配"的条文同步作废（见 §8 总账 B-19）。
+落地清单（比原计划多删了两样，都是同一件事的残余）：
+
+| 删掉的东西 | 位置 |
+|---|---|
+| `Qu3eWorld` / `NudgeWorld` 两个适配器类 | `modules/physics.cppm` |
+| `qu3e_impl.cpp` / `nudge_impl.cpp` / `nudge_unity.c` | `src/physics/` |
+| `third_party/qu3e/**` / `third_party/nudge/**` | 子模块树（约 1.2 万行） |
+| CMake：`add_subdirectory(third_party/qu3e)`、`nudge` target、两个源文件、`PUBLIC ... qu3e nudge` | `rush-engine/CMakeLists.txt` |
+| `--engine` CLI、三后端矩阵、bench/stress 的 backend 参数 | `src/main.cpp` |
+| `[physics] engine` 配置项 + 设置菜单里的 **PHYSICS ENGINE** 行（少一行，`kSettingsRowCount` 17→16） | `src/Game.cpp`、`Game.h` |
+| `raycast_probe.{h,cpp}`（`RpcRaycastProbeAdd` / `Qu3eRaycastProbe`，只为 `--bench` 服务） | `src/physics/`、`rpc_impl.cpp` |
+| `--drive-test` 的"测试世界按后端构造"（`MakeWorld(engine)` / `MakeTestWorld(engine, dt)`） | `src/main.cpp` |
+
+**为什么连 `[physics] engine` 和设置里那一行也要删**：留一个只能选一个值的选项，界面会撒谎
+（用户以为换得了），配置会漂（老配置里写着 `qu3e`，代码里没有这个后端）。删掉是让"没有选择"
+这件事显式化。
+
+`IPhysicsWorld` 保留：L2 `Vehicle` 只认它，换实现仍然不用碰玩法代码。删的是**为不存在的实现
+写的兼容分支**，不是接口。
+
+性能口径、门禁、文档从此一律不再提"三后端"。`architecture.md` §5、`physics-upgrade.md` §0.2、
+`track-v4-testplan.md` §0 的条文已在同一轮改掉；`track-v4.md` 里的"三后端 0 failures"是历史
+实测，加注保留不改写。
 
 ### 4.2 移除清单（一次性，不留兼容分支）
 
@@ -345,9 +365,9 @@ G-06 每 100 m 垂向加速度孤立峰 = 0）再动代码；在没有真机驾�
 |---|---|---|
 | 出赛道地面碰撞网格 | **已做** | 高度全读 `TerrainHeightAt`（与视觉地形同一个函数），2 m 采样，覆盖走廊包围盒 + 40 m；新增三条门禁：处处有地板 0 miss、贴解析地形 ≤5 cm（实测 2.3/3.5 cm）、路面之上 0 poke |
 | 地形查询桶索引 | **已做**（本项的前置） | `TerrainHeightAt` 原来每次全扫 5000 条 `terrainRefs_`，35 万个顶点要 70 s；桶索引把候选压到几十条，墙钟回到 13.8 s |
-| `--drive-test` 只跑 RPC | **已做** | 门禁矩阵收口到 `for (const char* engine : {"rpc"})`，`RunThreadedSmokeTest` 也钉 rpc |
-| 删 qu3e / nudge | **未做** | 纯机械但要动 `physics.cppm` 两个类声明、3 个 impl 文件、`third_party/qu3e|nudge`、CMake、`--engine`、bench 参数与文档条文。**本轮主动不做**：它不影响任何门禁，而在同一轮里既做功能又做大删除会把"构建失败"和"行为回归"混在一起，违反"每轮一个可回滚的改动"。已排在下一轮第一项（§8 B-01…B-04） |
-| `--bench` 口径重定档 | **未做** | 同上，跟删后端一起做 |
+| `--drive-test` 只跑 RPC | **已做** | `--engine` 已删，`RunDriveTest` 只调一次 `RunDriveTestBody` + `RunRollbackTest` + `RunRc1RemoteTest`；`RunThreadedSmokeTest` 也钉 rpc |
+| 删 qu3e / nudge | **已做**（2026-12，下一轮首项） | 代码 / 目录 / CMake / CLI / 配置项 / 设置菜单行 / raycast probe 全部删除，清单见 §4.1。删完两图 `--drive-test` 仍 0 failures、四个 rpc 单测 exit=0、`--ui-selftest` OK |
+| `--bench` 口径重定档 | **已做** | 8 车（Release，240 Hz）：`step` 0.1242 ms、`vehicle` 0.0594 ms、`sync` 0.0458 ms、`narrow` 0.0700 ms、1% low step 0.2620 ms、3424 steps/s。口径变化：不再有"每个后端各跑一遍"，也没有 `raycast:` 探针行（探针已删）；`cells=` 现在是 1050625（地面网格的整图代理盒把静态射线网格推到 1024 格/轴的上限），见 §8 F-05 |
 
 
 ---
@@ -387,16 +407,16 @@ G-06 每 100 m 垂向加速度孤立峰 = 0）再动代码；在没有真机驾�
 | A-13 | **开放走廊末样品不落在 length 上**：pit 出口的 `length` 是 700.5 m，末样品在 699.46 m，最后 1.04 m 的格子根本不存在，而 `ProfileAt`/`PositionAt` 在该区间照常给答案——**解析面有、碰撞面没有**，射线直穿安全平面。三条门禁同时指向它 | P0 | **已修**（根因在引擎重采样，不是内容：`Resample` 补末样品到 `length`）。`section: collision matches ProfileAt` 1.6075 → 0.001 m，`seat` 类与 `ride:` 同步转绿 |
 
 | A-10 | 联机：轮子/接触与快照、回滚、远端代理的一致性核对 | P1 | 未做 |
-| A-11 | `--bench` 性能口径重定档（去掉静态体数量后重新测） | P1 | 未做 |
+| A-11 | `--bench` 性能口径重定档（去掉静态体数量后重新测） | P1 | **已做**（R4：8 车 step 0.1242 ms / vehicle 0.0594 ms；探针行删除） |
 
 ### B. 物理后端收口
 
 | ID | 项 | 优先级 | 状态 |
 |---|---|---|---|
-| B-01 | 移除 qu3e 适配器 + 目录 | P1 | 未做 |
-| B-02 | 移除 nudge 适配器 + 目录 | P1 | 未做 |
-| B-03 | `--engine` / 三后端矩阵 / bench backend 参数退役 | P1 | 未做 |
-| B-04 | `architecture.md` §5、`physics-upgrade.md` §0.2、`track-v4-testplan.md` §0 的"三后端"条文作废 | P2 | 未做 |
+| B-01 | 移除 qu3e 适配器 + 目录 | P1 | **已做**（R4） |
+| B-02 | 移除 nudge 适配器 + 目录 | P1 | **已做**（R4） |
+| B-03 | `--engine` / 三后端矩阵 / bench backend 参数退役 | P1 | **已做**（R4；连带 `[physics] engine` 配置项与设置菜单 PHYSICS ENGINE 行） |
+| B-04 | `architecture.md` §5、`physics-upgrade.md` §0.2、`track-v4-testplan.md` §0 的"三后端"条文作废 | P2 | **已做**（R4；`track-v4.md` 的历史实测加注保留） |
 
 ### C. 本轮（v4-P7）已落地的改动——保留，但要跟着重做复核
 
@@ -436,6 +456,7 @@ G-06 每 100 m 垂向加速度孤立峰 = 0）再动代码；在没有真机驾�
 |---|---|---|---|
 | F-01 | **默认游戏端口 51232 落在 Windows 保留段里**（本机 `netsh int ipv4 show excludedportrange protocol=udp` = 51174–51273），`EnetTransport::Listen` 只试这一个端口就失败 → **这台机器上主持不了联机**。修法：`Listen` 在 `[port, port+15]` 里找第一个能绑的，并把实际绑到的端口回给会话层（`ad.gamePort` 要用它）。`--net-selftest` 的 4 条 enet 失败是这一条的同一根因（它写死 51232） | P1 | 未做 |
 | F-02 | `--net-selftest` 的 3 条 discovery 失败（announce/searcher/one-row）与本机组播回环有关：Python 侧 `IP_ADD_MEMBERSHIP` 能成功，但 lo 上的回环投递没到。测试应把"平台不支持组播回环"报成 SKIP 而不是 FAIL，并保留广播/回环单播通路作为判据 | P2 | 未做 |
-| F-03 | `rpc_impl.cpp` 里的 `// TEMP probe` 射线计时（`RpcRaycastProbeAdd` / `Qu3eRaycastProbe`）只为 `--bench` 服务，注释写着"remove with the probe"。删 qu3e 时一起清掉 | P2 | 未做 |
-| F-04 | `third_party/qu3e/math/q3Mat3.inl:53` 有一条 `-Wnontrivial-memcall`。它是 B-01 要删的代码，**不修**——修它等于给判死的路径续命（AP-07） | — | 明确不做 |
+| F-03 | `rpc_impl.cpp` 里的 `// TEMP probe` 射线计时（`RpcRaycastProbeAdd` / `Qu3eRaycastProbe`）只为 `--bench` 服务，注释写着"remove with the probe"。删 qu3e 时一起清掉 | P2 | **已做**（R4：`raycast_probe.{h,cpp}` 删除，两处计时与 `leafTests` 计数一并清掉） |
+| F-04 | `third_party/qu3e/math/q3Mat3.inl:53` 有一条 `-Wnontrivial-memcall`。它是 B-01 要删的代码，**不修**——修它等于给判死的路径续命（AP-07） | — | **已随 B-01 消失**（整个目录删除，警告不再存在） |
+| F-05 | 出赛道地面网格的代理盒是**整图大小**，把静态射线网格推到 1024 格/轴的上限：`cells=1050625`，`m_cellStart` 约 4 MB。不是缺陷（上限本来就是防这个），但地图超过 ~4 km 时应该把代理盒拆块而不是整图一个盒 | P2 | 未做（已知，未到痛点） |
 

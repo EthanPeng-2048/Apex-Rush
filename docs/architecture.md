@@ -23,11 +23,11 @@
 └───────┬──────────────────┬──────────────────┬───────────────┘
         │                  │                  │
 ┌───────▼──────┐  ┌────────▼────────┐  ┌──────▼──────────────┐
-│ 物理后端 ×3  │  │ 存储 / 工具链    │  │ 并行与运行时         │
-│ qu3e         │  │ kvrec(.rushmap/ │  │ exstl ThreadPool    │
-│ nudge        │  │  .rushconf)     │  │ JobSystem           │
-│ rush-physics │  │ mapconv (tools) │  │ SnapshotTripleBuffer│
-│ -core (rpc*) │  │                 │  │ SimThread · InputThread│
+│ 物理后端 ×1  │  │ 存储 / 工具链    │  │ 并行与运行时         │
+│ rush-physics │  │ kvrec(.rushmap/ │  │ exstl ThreadPool    │
+│ -core (rpc*) │  │  .rushconf)     │  │ JobSystem           │
+│              │  │ mapconv (tools) │  │ SnapshotTripleBuffer│
+│              │  │                 │  │ SimThread · InputThread│
 └──────────────┘  └─────────────────┘  └─────────────────────┘
 ```
 
@@ -44,7 +44,7 @@
 | `rush-engine/src/` | L2 实现 | `vehicle_impl` · `*_impl` 适配 · `collision_bus` · `input_*` |
 | `rush-engine/third_party/exstl` | L1 | `Result` + ThreadPool |
 | `rush-engine/third_party/kvrec` | L1 | 二进制 KV 记录（地图/配置） |
-| `rush-engine/third_party/{qu3e,nudge,rush-physics-core}` | L1 | 碰撞内核；**无车体** |
+| `rush-engine/third_party/rush-physics-core` | L1 | 碰撞内核；**无车体** |
 | `third_party/enet` | L3 依赖 | 主机权威 UDP |
 | `tools/mapconv` | 工具 | CSV 目录 → `*.rushmap`（Release 不构建） |
 
@@ -78,27 +78,29 @@
 
 ---
 
-## 5. 物理后端（可插拔）
+## 5. 物理后端（历史上可插拔，现只有一个）
 
-> **策略已变更（2026-12）**：后端只保留 **RPC**。`qu3e` 与 `nudge` 不再维护、不再补功能，
-> 按 [track-surface-rework.md](track-surface-rework.md) §4 一次性移除（nudge 虽有凸多面体能力
-> 但性能不可用）。下表是现行代码，作为移除前的现状快照；新增特性只写 RPC 路径。
+> **已落地（2026-12）**：后端只剩 **RPC**。`qu3e` 与 `nudge` 已按
+> [track-surface-rework.md](track-surface-rework.md) §4 一次性删除——代码、`third_party` 目录、
+> CMake target、`--engine` CLI、`[physics] engine` 配置项、bench 的 backend 参数、
+> 设置菜单里的 PHYSICS ENGINE 行全部没有了。原因不是"少维护一个库"，而是
+> **没有一个三后端矩阵能测出几何缺陷**：R0 的三张门禁在三个后端上报完全相同的数字
+> （它们测的是几何，不是求解器），而 R1 起行驶面是三角网格，qu3e/nudge 根本没有网格支持。
+> `IPhysicsWorld` 仍是抽象接口（L2 `Vehicle` 只认它），所以换实现依旧不用碰玩法代码；
+> 但**不再为不存在的实现写兼容分支**。
+>
 > 涉及几何/碰撞/接触/渲染的设计必须先过 [never-again.md](never-again.md) 的禁则。
 
 | 后端 | CMake / 类型 | 角色 |
 |------|----------------|------|
-| **qu3e**（默认） | `Qu3eWorld` | 轻量 OBB 刚体；bench / 实机默认 —— **待移除** |
-| **nudge** | `NudgeWorld` | 功能超集试用；实测远慢于 qu3e，非默认 —— **待移除** |
-| **RPC** | `RushPhysicsCore` → `rush-physics-core`（`rpc*`） | qu3e first-party fork，深度碰撞定制 —— **唯一保留** |
-
-配置切换：`[physics] engine = qu3e | nudge | rpc`。
+| **RPC** | `RushPhysicsCore` → `rush-physics-core`（`rpc*`） | qu3e first-party fork，深度碰撞定制 —— **唯一实现** |
 
 **硬边界**：
 
 - L1 **只拥有碰撞**（broadphase、窄相、岛、顺序冲量、raycast）。
 - **车体永不下沉**进任何 L1 库（见 `rush-physics-core/vehicle/README.md`）。
 - `rush::Result` / `EX_FAIL` 只活在 L2 适配层；L1 保持 `bool`/`assert`/空返回。
-- 符号前缀 `rpc*` 保持，便于与 stock qu3e 并链。
+- 符号前缀 `rpc*` 保持，便于与 stock qu3e 并链（也是这个 fork 的出身证明）。
 
 RPC 重构进度与基准见 [rpc-refactor.md](rpc-refactor.md)。
 
@@ -156,7 +158,7 @@ ctest：`drive-test` 调用 `apex-rush --drive-test`（超时 900 s）。
 |------|------|
 | 车体是否进物理引擎 | **否**（2026-11-22 裁定）；L1 只碰撞 |
 | 地图/配置格式 | KVRec，扩展名 `.rushmap` / `.rushconf` |
-| 默认物理后端 | qu3e；RPC/nudge 可切换 |
+| 默认物理后端 | 只有 RPC（qu3e/nudge 已删除，见 §5） |
 | 渲染 | Raylib 低模路线；菜单与比赛渲染路径经引擎 render 模块 |
 | 输入 | **独立 input 线程**；模块自注册事件名+手势+多键；**纯事件无回调**（设计见 [input.md](input.md)） |
 | 分发 | 单 EXE + 可选同级配置；局域网自包含 |

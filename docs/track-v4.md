@@ -5,6 +5,10 @@ P5（真机反馈补丁轮：护栏顶面绕序、维修区入口）已交付。
 收尾按 [§9](#9-分期) 的条件推后。
 关联：[architecture.md](architecture.md) · [track-v3.md](track-v3.md)（历史） · 验收：[track-v4-testplan.md](track-v4-testplan.md) · 门禁：[§7](#7-门禁) · 交付记录：[§11](#11-交付记录p0--p1--p2--p3--p4--p5)
 
+> **阅读须知（2026-12）**：本文档里的"三后端 0 failures"是**当时的历史记录**。后端现在只剩 RPC
+> （qu3e/nudge 已删除，[track-surface-rework.md](track-surface-rework.md) §4）；那些数字不再有
+> 对应的代码路径，但也不改写——它们是当时的实测。
+
 v3 的**断面表 + 每折点引用 + 一个样品混合**整套机制被删除，不做运行时兼容，只留一次性
 `mapconv --upgrade`（[§5](#5-与-v3-数据的关系)）。
 

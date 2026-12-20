@@ -1,6 +1,8 @@
 # 车辆物理升级设计（差速器 · 悬挂几何/防倾杆 · 气动侧向力 · 部件碰撞盒）
 
-状态：**T1–T5 全部实施（2026-11-23，三后端 drive-test 0 failures）；§10 性能优化执行中**。
+状态：**T1–T5 全部实施（2026-11-23）；§10 性能优化执行中**。　【2026-12 注】本文写作时的"三后端"
+条款（§0.2 三后端兼容、各节 `qu3e`/`nudge` 对比）**已作废**：后端只剩 RPC，qu3e/nudge 已删除
+（[track-surface-rework.md](track-surface-rework.md) §4.。功能口径仍然有效，路径只剩一条。
 关联：[car-refactor.md](car-refactor.md)（车辆组件化，已实施）· [engine-integration.md](engine-integration.md)（引擎/传动，已实施）· [architecture.md](architecture.md)（系统分层）· [rpc-refactor.md](rpc-refactor.md)（RPC 后端）。
 
 ---
@@ -20,9 +22,11 @@
 
 ### 0.2 设计原则（延续既有铁律）
 
-- **分层不动**：L2 `Vehicle` 永不直接碰 L1 碰撞内核，只经 `IPhysicsWorld`；本次对 L1 的扩展（§4）走接口层，三后端适配。
+- **分层不动**：L2 `Vehicle` 永不直接碰 L1 碰撞内核，只经 `IPhysicsWorld`；本次对 L1 的扩展（§4）走接口层。（原"三后端适配"已作废，见文首注。）
 - **组件化延续**：新物理全部按 `Params + State + Step` 形状落进现有组件（Differential 新组件、Suspension/AeroKit 扩展），改车/换部件只动 Params。
-- **三后端兼容**：qu3e（当前默认）与 rpc 原生支持新能力；nudge（Unity 移植，单盒无标签）走**兼容回退路径**，`--drive-test` 三后端必须 0 failures。
+- ~~**三后端兼容**~~（**作废 2026-12**）：当时要求 qu3e/rpc 原生支持、nudge 走兼容回退，三后端
+  `--drive-test` 全部 0 failures。现在只剩 RPC，这条要求的实际价值被证明是**负的**：三个后端
+  在几何门禁上报相同的数字，反而让人以为"矩阵绿了=几何对了"。
 - **确定性**：所有新随机/时序敏感逻辑保持无随机或种子化；`JobSystem::Configure(0)` 下 drive-test 可复现。
 - **数值预算**：单子步只增加标量/少量矢量运算，bench 百车分段不劣化（量级内）。
 
