@@ -24,7 +24,7 @@ cmake --preset debug-tools
 cmake --build --preset debug-tools
 
 # 门禁 / 基准
-build\apex-rush.exe --drive-test    # 三物理后端 0 failures
+build\apex-rush.exe --drive-test    # 物理/赛道回归，0 failures 才算过
 build\apex-rush.exe --bench 100     # 百车分段计时
 
 # Web / WASM（先 source emsdk_env）
@@ -135,10 +135,14 @@ Apex Rush Online/
 | 参数 | 说明 |
 |------|------|
 | （无） | 正常启动菜单 |
-| `--drive-test` | 无头回归：三后端 flat 稳定性 + 赛道，失败则非 0 退出 |
+| `--drive-test` | 无头回归：物理稳定性 + 赛道 + 联机回滚，失败则非 0 退出 |
 | `--bench [cars]` | 分段计时（默认 100 车），对照异步引擎性能 |
 | `--map <name>` | 门禁/截图换地图（`assets/maps/<name>.rushmap`） |
 | `--jitter-probe` | 已摘除（历史调试）；当前走快照速度外推渲染 |
+
+联机端口是**端口段**：游戏 `51230..51237`、发现 `51238..51245`，同一台机器开两个实例互不干扰；
+Windows 的动态保留段随开机重掷，整段被占时自动退到固定回退段（`39780` / `39788` 起），公告里写的是
+真正绑到的端口，启动日志会打 `[net] udp 51230 taken or closed, bound 39780 instead`。
 
 物理后端只有一个：Rush Physics Core（`rpc*`，本仓 tree 内的第一方 fork）。`IPhysicsWorld` 仍是抽象接口，但**不再为不存在的实现写兼容分支**——qu3e 与 nudge 已按 [docs/track-surface-rework.md](docs/track-surface-rework.md) §4 整体删除。
 
@@ -149,7 +153,7 @@ Apex Rush Online/
 | 文档 | 状态 | 内容 |
 |------|------|------|
 | [docs/track-v4.md](docs/track-v4.md) | 现行 | 赛道与地图模型 v4：参数场 + 固定带表 + 单一横断面几何（P0 已交付） |
-| [docs/architecture.md](docs/architecture.md) | 现行 | 系统分层、模块、异步运行时、三物理后端 |
+| [docs/architecture.md](docs/architecture.md) | 现行 | 系统分层、模块、异步运行时、物理后端 |
 | [docs/input.md](docs/input.md) | 已实施 | 统一输入：input 线程、注册表、纯事件总线（无回调） |
 | [docs/rpc-refactor.md](docs/rpc-refactor.md) | P0+P1 已实施；P2 设计稿 | Rush Physics Core 重构与性能 |
 | [docs/rpc-optimization.md](docs/rpc-optimization.md) | 现行方案 | RPC 内核深度优化：算法 / 硬件 / 现代 C++ 三层清单与路线图 |

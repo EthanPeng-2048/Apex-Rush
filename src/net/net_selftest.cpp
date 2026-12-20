@@ -473,7 +473,9 @@ void TestRealSockets() {
     NetConfig hostCfg;
     hostCfg.playerName = "HOST";
     hostCfg.roomCode = 4321;
-    hostCfg.gamePort = 51232;
+    // The shipped default, deliberately: a host that only works when handed a
+    // hand-picked free port is the bug this test exists for.
+    hostCfg.gamePort = kGamePortDefault;
     hostCfg.buildSig = 0x1234ABCD;
     hostCfg.mapHash = 0x55667788;
     hostCfg.mapName = "test_circuit";
@@ -482,9 +484,19 @@ void TestRealSockets() {
     clientCfg.playerName = "CLIENT";
 
     auto host = CreateHostSession(hostCfg, *hostTransport, *hostDiscovery);
+    Check(host->State() != SessionState::Closed, "host session started on the default port");
+    const std::uint16_t hostPort = hostTransport->BoundPort();
+    Check(hostPort != 0, "host bound a port");
+    if (hostPort == 0) return;   // nothing below can say anything useful
+    const std::vector<std::uint16_t> plan =
+        PortCandidates(kGamePortDefault, kGamePortSpan, kGamePortFallback);
+    Check(std::find(plan.begin(), plan.end(), hostPort) != plan.end(),
+          "the bound port comes from the plan");
+    // The client dials what the host bound: on a machine whose preferred block
+    // is closed that is not the configured port at all.
     Endpoint ep;
     ep.ipv4 = 0x7F000001u;
-    ep.port = hostCfg.gamePort;
+    ep.port = hostPort;
     auto client = CreateClientSession(clientCfg, *clientTransport, *clientDiscovery, ep);
 
     std::uint64_t now = 1000;
@@ -540,6 +552,15 @@ void TestRealSockets() {
         snapSeen = snap && snap->carCount == 2 && snap->hasSelf && snap->appliedInputSeq == 5;
     }
     Check(snapSeen, "snapshot + self block over real UDP");
+
+    // Two instances on one machine: the second must not be blocked by the first.
+    // That is the whole reason the game port is a block rather than a constant.
+    auto hostTransport2 = MakeEnetTransport();
+    auto hostDiscovery2 = MakeNullDiscovery();
+    auto host2 = CreateHostSession(hostCfg, *hostTransport2, *hostDiscovery2);
+    const std::uint16_t port2 = hostTransport2->BoundPort();
+    Check(host2->State() != SessionState::Closed, "a second host starts too");
+    Check(port2 != 0 && port2 != hostPort, "a second host moves to the next free port");
 }
 
 void TestDiscoveryPlan() {
@@ -555,6 +576,30 @@ void TestDiscoveryPlan() {
     // A range that would wrap past 65535 stops there instead of wrapping onto
     // low ports nobody is listening on.
     Check(PortCandidates(65534, 4).size() == 2, "port range clamps at 65535");
+
+    // Two blocks: the configured one first, then the fallback. A peer has to be
+    // able to compute the second block, which is exactly why the fallback is
+    // not an ephemeral port.
+    const std::vector<std::uint16_t> two = PortCandidates(51231, 3, 40000);
+    Check(two.size() == 6, "plan covers both blocks");
+    Check(two[2] == 51233 && two[3] == 40000, "fallback block follows the preferred one");
+    Check(PortCandidates(51231, 3, 51232).size() == 4, "overlapping blocks collapse");
+    Check(PortCandidates(51231, 3, 0).size() == 3, "zero fallback means one block");
+
+    // Shipped layout: the two services must never fight over a port. Raising the
+    // game port to a block (two instances on one machine) is what makes this
+    // check matter - with bases one apart it would hand the same port to both.
+    const std::vector<std::uint16_t> gamePlan =
+        PortCandidates(kGamePortDefault, kGamePortSpan, kGamePortFallback);
+    const std::vector<std::uint16_t> discoPlan =
+        PortCandidates(kDiscoveryPortDefault, kDiscoveryPortSpan, kDiscoveryPortFallback);
+    bool overlap = false;
+    for (const std::uint16_t port : gamePlan) {
+        overlap = overlap || std::find(discoPlan.begin(), discoPlan.end(), port) != discoPlan.end();
+    }
+    Check(!overlap, "game and discovery blocks never overlap");
+    Check(gamePlan.size() == 2 * kGamePortSpan, "the game tries two full blocks");
+    Check(discoPlan.size() == 2 * kDiscoveryPortSpan, "discovery tries two full blocks");
 
     // Targets: zero dropped, duplicates collapsed, one entry per datagram.
     const std::uint32_t raw[] = {0xFFFFFFFFu, 0xC0A801FFu, 0xC0A801FFu, 0, 0x7F000001u,
@@ -582,11 +627,19 @@ void TestRealDiscovery() {
     Check(searcher->BeginSearch().has_value(), "searcher discovery socket");
     Check(host->Status().boundPort != 0, "host bound a port");
     Check(searcher->Status().boundPort != 0, "searcher bound a port");
-    const auto inRange = [](const DiscoveryStatus& s) {
-        return s.fallbackPort || (s.boundPort >= kDiscoveryPortDefault &&
-                                  s.boundPort < kDiscoveryPortDefault + kDiscoveryPortSpan);
+    const auto inBlock = [](std::uint16_t port, std::uint16_t base, std::uint16_t span) {
+        return port >= base && port < base + span;
     };
-    Check(inRange(host->Status()) && inRange(searcher->Status()), "ports come from the range");
+    const auto inRange = [&](const DiscoveryStatus& s) {
+        return inBlock(s.boundPort, kDiscoveryPortDefault, kDiscoveryPortSpan) ||
+               inBlock(s.boundPort, kDiscoveryPortFallback, kDiscoveryPortSpan);
+    };
+    Check(inRange(host->Status()) && inRange(searcher->Status()), "ports come from the plan");
+    // Enough of the primary block closed that the fallback is what makes this
+    // machine work: settling for an ephemeral port would leave both instances
+    // fanning out to ports nobody owns, which reads as "nobody is hosting".
+    Check(!host->Status().ephemeral && !searcher->Status().ephemeral,
+          "neither instance settles for an ephemeral port");
 
     AnnouncePacket ad;
     ad.roomCode = 4321;
@@ -627,6 +680,57 @@ void TestRealDiscovery() {
 
 }  // namespace
 
+// The chain a player depends on: the host binds a port, the announcement carries
+// *that* port, a searcher sees the room pointing at it. Advertising the
+// configured port instead would send every client to a port nobody holds
+// whenever the preferred block was closed - and a join that times out looks
+// like anything but "the port was reserved by the OS".
+void TestAnnounceCarriesBoundPort() {
+    using namespace apex::net;
+    std::printf("[announced port]\n");
+
+    auto transport = MakeEnetTransport();
+    auto hostDisco = MakeUdpDiscovery(kDiscoveryPortDefault);
+    auto searcher = MakeUdpDiscovery(kDiscoveryPortDefault);
+    if (!transport || !hostDisco || !searcher) {
+        std::printf("  SKIP no sockets\n");
+        return;
+    }
+    Check(hostDisco->BeginSearch().has_value(), "host discovery socket");
+    Check(searcher->BeginSearch().has_value(), "searcher discovery socket");
+
+    NetConfig cfg;
+    cfg.playerName = "PORT-HOST";
+    cfg.roomCode = 8642;
+    cfg.buildSig = 0x0BADF00D;
+    cfg.mapName = "test_circuit";
+    auto host = CreateHostSession(cfg, *transport, *hostDisco);
+    Check(host->State() != SessionState::Closed, "host session started");
+    const std::uint16_t bound = transport->BoundPort();
+    Check(bound != 0, "host bound a port");
+
+    using clock = std::chrono::steady_clock;
+    const auto start = clock::now();
+    std::uint16_t advertised = 0;
+    while (advertised == 0 &&
+           std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - start).count() <
+               4000) {
+        const auto now = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(clock::now().time_since_epoch())
+                .count());
+        host->Tick(now);
+        searcher->Poll(now);
+        for (const RoomInfo& room : searcher->Rooms()) {
+            if (room.announce.roomCode != cfg.roomCode) continue;
+            advertised = room.host.port;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    Check(advertised != 0, "a searcher sees the room");
+    Check(advertised == bound, "the announcement carries the port the host bound");
+    hostDisco->StopAdvertising();
+}
+
 namespace apex {
 
 int RunNetSelfTest() {
@@ -634,6 +738,7 @@ int RunNetSelfTest() {
     TestCodec();
     TestDiscoveryPlan();
     TestRealDiscovery();
+    TestAnnounceCarriesBoundPort();
     TestIdentityAndSeats();
     TestSessions();
     TestRealSockets();
@@ -657,7 +762,8 @@ int RunDiscoveryProbe(int seconds, int roomCode) {
     const DiscoveryStatus opened = disco->Status();
     std::printf("probe: bound udp %u%s, multicast %s, range %u-%u\n",
                 static_cast<unsigned>(opened.boundPort),
-                opened.fallbackPort ? " (range busy, ephemeral)" : "",
+                opened.ephemeral ? " (both blocks closed, ephemeral)"
+                                 : (opened.fallbackBlock ? " (fallback block)" : ""),
                 opened.multicast ? "joined" : "off",
                 static_cast<unsigned>(kDiscoveryPortDefault),
                 static_cast<unsigned>(kDiscoveryPortDefault + kDiscoveryPortSpan - 1));

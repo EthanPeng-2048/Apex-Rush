@@ -654,9 +654,9 @@ Client:
 | `enable` | true | |
 | `player_name` | "" | |
 | `room_code` | 0 | |
-| `game_port` | 51230 | |
-| `discovery_port` | 51231 | |
-| `discovery_port_span` | 8 | |
+| `game_port` | 51230 | 起 8 个端口；整段不可用时退到 39780 起的同宽段（ADR-07b） |
+| `discovery_port` | 51238 | 起 8 个端口；整段不可用时退到 39788 起的同宽段（ADR-07b） |
+| `discovery_port_span` | 8 | 两个段共用这个宽度 |
 | `discovery_multicast` | true | |
 | `max_players` | 8 | |
 | `net_hz` | 120 | 上行=转发统一频率 |

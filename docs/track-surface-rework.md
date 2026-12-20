@@ -530,14 +530,15 @@ Jolt/PhysX 源码核对（F-06——本轮的设计依据是"球心到三角形�
 
 | ID | 项 | 优先级 | 状态 |
 |---|---|---|---|
-| F-01 | **默认游戏端口 51232 落在 Windows 保留段里**（本机 `netsh int ipv4 show excludedportrange protocol=udp` = 51174–51273），`EnetTransport::Listen` 只试这一个端口就失败 → **这台机器上主持不了联机**。修法：`Listen` 在 `[port, port+15]` 里找第一个能绑的，并把实际绑到的端口回给会话层（`ad.gamePort` 要用它）。`--net-selftest` 的 4 条 enet 失败是这一条的同一根因（它写死 51232） | P1 | 未做 |
-| F-02 | `--net-selftest` 的 3 条 discovery 失败（announce/searcher/one-row）与本机组播回环有关：Python 侧 `IP_ADD_MEMBERSHIP` 能成功，但 lo 上的回环投递没到。测试应把"平台不支持组播回环"报成 SKIP 而不是 FAIL，并保留广播/回环单播通路作为判据 | P2 | 未做 |
+| F-01 | ~~**默认游戏端口 51232 落在 Windows 保留段里**~~ → **已修**，见下条 F-01R（本机 `netsh int ipv4 show excludedportrange protocol=udp` = 51174–51273），`EnetTransport::Listen` 只试这一个端口就失败 → **这台机器上主持不了联机**。修法：`Listen` 在 `[port, port+15]` 里找第一个能绑的，并把实际绑到的端口回给会话层（`ad.gamePort` 要用它）。`--net-selftest` 的 4 条 enet 失败是这一条的同一根因（它写死 51232） | P1 | 未做 |
+| F-02 | ~~`--net-selftest` 的 3 条 discovery 失败与本机组播回环有关，应报 SKIP~~ → **诊断被推翻，已修**：3 条失败不是组播回环，而是 F-01 的同一根因。两个发现 socket 都报 `(range busy, ephemeral)`，落在 53680/53681 这种临时端口上，而广播扇出仍然打向 51231–51238——谁也收不到谁。详见 F-01R | P2 | **已修** |
 | F-03 | `rpc_impl.cpp` 里的 `// TEMP probe` 射线计时（`RpcRaycastProbeAdd` / `Qu3eRaycastProbe`）只为 `--bench` 服务，注释写着"remove with the probe"。删 qu3e 时一起清掉 | P2 | **已做**（R4：`raycast_probe.{h,cpp}` 删除，两处计时与 `leafTests` 计数一并清掉） |
 | F-04 | `third_party/qu3e/math/q3Mat3.inl:53` 有一条 `-Wnontrivial-memcall`。它是 B-01 要删的代码，**不修**——修它等于给判死的路径续命（AP-07） | — | **已随 B-01 消失**（整个目录删除，警告不再存在） |
 | F-05 | 出赛道地面网格的代理盒是**整图大小**，把静态射线网格推到 1024 格/轴的上限：cells=1050625，m_cellStart 约 4 MB。不是缺陷（上限本来就是防这个），但地图超过 ~4 km 时应该把代理盒拆块而不是整图一个盒 | P2 | 未做（已知，未到痛点） |
 | F-06 | §5「参考实现与文献」的源码核对**一直没做**（Jolt `VehicleCollisionTesterCastSphere/Cylinder`、PhysX `SuspensionSweeps`、Bullet `btRaycastVehicle` 的取舍细节）。R3 的设计依据是"球心到三角形平面的有符号距离 + 足迹判定"加仓内已有力律，**没有**抄它们的实现，所以 §5 不许写成已核对 | P2 | 未做 |
 | F-07 | 探针把 vehicle 段从 0.0594 抬到 0.1421 ms/step（8 车 / 240 Hz）：每车每子步 8 次 BVH 下降 + 8 次 broadphase 盒查询。`step` 本身没变（0.1242 → 0.1244），所以贵的是"每帧一次的车载计算"，不是求解器。可优化点：网格已给出深接触时跳过盒查询；按车缓存"附近有哪些网格" | P2 | 未做（已测，未到痛点） |
 | F-08 | `rpcTriMesh::SphereContact` 的 `kDeepContact = 1.5 m` 是硬悬崖：球心沉到面下超过 1.5 m 就彻底没有接触，四轮同时读成腾空。1.5 m 是悬挂行程（0.27 m）的 5 倍、离安全平面（2.5 m 之下）还有 1 m，所以越界时安全平面盒接得住；但这是一条**没有断言看着**的边界。真要做干净，应该在探针里区分"没找到"与"埋在下面太深"（后者的正确响应是位置级修正，不是更大的力） | P2 | 未做 |
+| F-01R | **F-01 的正式修法（2026-12，v2.0.0）**：端口不再是常量，而是「端口段 + 回退段」。游戏端口 `51230..51237`，发现端口 `51238..51245`（原来是 51231，与游戏段在加上 span 后会重叠——顺手补了一条门禁 `game and discovery blocks never overlap`）；两段都在 Windows 动态保留段被整段关掉时退到 `39780..39787` / `39788..39795`。**关键是回退段必须是对手可计算的**：原来的回退是"临时端口"，等于每个实例绑一个别人猜不到的端口、广播还打向没人监听的固定段，现象与"没人在开局"完全一样。`ITransport` 新增 `BoundPort()`，`Listen` 改成收候选端口表（策略留在会话层，传输层只做机械部分）；v4 会话与 rc1 主机都用它把**真正绑到的端口**写进 ANNOUNCE。`--game-port` 连带的发现端口改成 `+kGamePortSpan`。门禁：`ports come from the plan`、`neither instance settles for an ephemeral port`、`the bound port comes from the plan`、`a second host moves to the next free port`、`the announcement carries the port the host bound` | P1 | **已做**（`--net-selftest` 从 7 FAILURE 到 OK） |
 | F-09 | 握手包里还带着 `physicsEngine` 字段（`src/net/protocol/wire.h`，默认 0 = qu3e），全仓无人赋值也无人读：每个客户端都在宣告一个已删除的后端。删字段要改线格式 + 抬协议版本号，属于独立的一轮 | P2 | 未做 |
 | F-10 | `docs/online/roadmap.md` 的 rollback 验收要求"三后端各跑一遍"（§`rollback[*]`），与现在的单后端不符；历史文档，加注比改写合适 | P2 | 未做 |
 

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "net/discovery_plan.h"
 #include "net/identity.h"
 
 namespace apex::net::rc1 {
@@ -50,48 +51,48 @@ public:
         rules_ = cfg_.rules;
         rules_.roster.count = 1;
         rules_.roster.entries[0] = {cfg_.playerId, 0, cfg_.playerName};
-        if (const auto listen = transport_.Listen({0, cfg_.gamePort}, cfg_.maxPlayers);
+        // The configured port is a preference: the block can be busy (another
+        // instance) or closed outright (an OS-reserved range), and a host that
+        // announced a port it does not hold would send every client to a dead
+        // address.
+        const std::vector<std::uint16_t> ports =
+            PortCandidates(cfg_.gamePort, kGamePortSpan, kGamePortFallback);
+        if (const auto listen = transport_.Listen(ports, cfg_.maxPlayers);
             !listen.has_value()) {
-            std::fprintf(stderr, "[net/rc1] Listen(port=%u) failed\n",
-                         static_cast<unsigned>(cfg_.gamePort));
+            std::fprintf(stderr, "[net/rc1] Listen(%zu candidate ports from %u) failed\n",
+                         ports.size(), static_cast<unsigned>(cfg_.gamePort));
             state_ = SessionState::Closed;
             return;
         }
-        if (cfg_.roomCode != 0) {
-            AnnouncePacket ad;
-            ad.roomCode = cfg_.roomCode;
-            ad.gamePort = cfg_.gamePort;
-            ad.protocolVersion = kProtoVer;
-            ad.buildSig = cfg_.buildSig;
-            ad.mapHash = cfg_.mapHash;
-            ad.mapName = cfg_.mapName;
-            ad.hostName = cfg_.playerName;
-            ad.players = static_cast<std::uint8_t>(seatCount_);
-            ad.maxPlayers = static_cast<std::uint8_t>(cfg_.maxPlayers);
-            ad.phase = static_cast<std::uint8_t>(Phase::Lobby);
-            ad.playerId = cfg_.playerId;
-            (void)discovery_.Advertise(ad);
-        }
+        boundPort_ = transport_.BoundPort();
+        if (boundPort_ == 0) boundPort_ = cfg_.gamePort;   // transports without sockets
+        if (cfg_.roomCode != 0) (void)discovery_.Advertise(MakeAnnounce(Phase::Lobby));
         state_ = SessionState::Advertising;
+    }
+
+    // One place builds the announcement, so the port in it can never drift from
+    // the port the socket holds.
+    AnnouncePacket MakeAnnounce(Phase phase) const {
+        AnnouncePacket ad;
+        ad.roomCode = cfg_.roomCode;
+        ad.gamePort = boundPort_;
+        ad.protocolVersion = kProtoVer;
+        ad.buildSig = cfg_.buildSig;
+        ad.mapHash = cfg_.mapHash;
+        ad.mapName = cfg_.mapName;
+        ad.hostName = cfg_.playerName;
+        ad.players = static_cast<std::uint8_t>(seatCount_);
+        ad.maxPlayers = static_cast<std::uint8_t>(cfg_.maxPlayers);
+        ad.phase = static_cast<std::uint8_t>(phase);
+        ad.playerId = cfg_.playerId;
+        return ad;
     }
 
     void Tick(std::uint64_t nowMs) override {
         nowMs_ = nowMs;
         if (cfg_.roomCode != 0 && nowMs - lastAdvertiseMs_ >= 1000) {
             lastAdvertiseMs_ = nowMs;
-            AnnouncePacket ad;
-            ad.roomCode = cfg_.roomCode;
-            ad.gamePort = cfg_.gamePort;
-            ad.protocolVersion = kProtoVer;
-            ad.buildSig = cfg_.buildSig;
-            ad.mapHash = cfg_.mapHash;
-            ad.mapName = cfg_.mapName;
-            ad.hostName = cfg_.playerName;
-            ad.players = static_cast<std::uint8_t>(seatCount_);
-            ad.maxPlayers = static_cast<std::uint8_t>(cfg_.maxPlayers);
-            ad.phase = static_cast<std::uint8_t>(PhaseFromState());
-            ad.playerId = cfg_.playerId;
-            (void)discovery_.Advertise(ad);
+            (void)discovery_.Advertise(MakeAnnounce(PhaseFromState()));
         }
         if (state_ == SessionState::Lobby && nowMs - lastLobbyMs_ >= kLobbyBroadcastMs) {
             lastLobbyMs_ = nowMs;
@@ -637,6 +638,7 @@ private:
     ITransport& transport_;
     IRoomDiscovery& discovery_;
     SessionState state_ = SessionState::Idle;
+    std::uint16_t boundPort_ = 0;   // what Listen() got; every announce carries it
     std::uint32_t hostStep_ = 0;
     std::uint32_t startStep_ = 0;
     std::uint32_t sessionId_ = 0xA11CEu;

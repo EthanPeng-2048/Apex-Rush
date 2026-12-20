@@ -29,7 +29,13 @@ struct RoomInfo {
 struct DiscoveryStatus {
     std::uint16_t boundPort = 0;    // 0 = no socket at all
     bool multicast = false;         // joined the rendezvous group
-    bool fallbackPort = false;      // the whole range was taken: ephemeral port
+    // Bound in the second block: every peer still fans out to it, so rooms are
+    // found normally - this is a diagnostic, not a degradation.
+    bool fallbackBlock = false;
+    // Both blocks were closed, so the OS picked an ephemeral port. A searcher
+    // can still hear query answers (the host replies to the port the query came
+    // from) but no announce or query ever reaches us unsolicited.
+    bool ephemeral = false;
     std::uint32_t sent = 0;         // datagrams handed to sendto()
     std::uint32_t received = 0;     // announcements accepted
     std::uint32_t sendFailures = 0;
@@ -40,6 +46,9 @@ struct DiscoveryStatus {
 // traffic is filtered outright.
 struct DiscoveryOptions {
     std::uint16_t portSpan = kDiscoveryPortSpan;
+    // Second block to try when the configured one is busy or closed. 0 disables
+    // it (one block only, as before v2.0.0).
+    std::uint16_t fallbackPort = kDiscoveryPortFallback;
     bool multicast = true;
 };
 

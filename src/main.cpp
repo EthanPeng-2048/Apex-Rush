@@ -5324,7 +5324,8 @@ int main(int argc, char** argv) {
     if (netAuto) config.SetString("net", "autostart_race", "true");
     if (gamePort > 0 && gamePort < 65535) {
         config.SetString("net", "game_port", std::to_string(gamePort));
-        config.SetString("net", "discovery_port", std::to_string(gamePort + 1));
+        config.SetString("net", "discovery_port",
+                         std::to_string(gamePort + net::kGamePortSpan));
     }
 
     // JobSystem width: deterministic serial for drive-test; native parallel

@@ -184,4 +184,4 @@ A1 满房 60 s 无掉线 · A2 `RaceEnd` 逐字段一致 · A3 带宽 ≤15 / �
 
 `player_name` · `room_code` · `input_hz`(60) · `snapshot_hz`(30) · `interp_buffer_ms`(40，自适应上限 150) · `history_ticks`(32) · `correction_tau_ms`(80，回滚校正的视觉平滑时间常数，0 = 直接吸附) · `max_players`(8) · `game_port`(51230) · `discovery_port`(51231) · `discovery_port_span`(8) · `discovery_multicast`(true) · `enable`(true)。吸附阈值固定为 >2 m 或 >15°（常量在 `src/game/net/NetCars.cpp`，不进配置——它只该在两种极端之间取值，没有可调的意义）。
 
-发现端口是一段而非一个：实例绑定 `discovery_port … discovery_port + discovery_port_span - 1` 里的首个空闲端口，主机把 `ANNOUNCE` 同时发到组播组（`239.255.72.31:discovery_port`）与每个网卡的子网广播/网卡地址上的段内全部端口。端口被占用、组播被过滤都不再等于"找不到房间"，真实端口与收发计数显示在房间列表上（见 ADR-07a）。`--net-disco-probe <秒> [房间码]` 可无窗口复现整条发现链路。
+发现端口（与游戏端口一样）是**两段**而非一个：实例绑定 `discovery_port … discovery_port + discovery_port_span - 1` 里的首个空闲端口，整段不可用时退到固定的回退段；主机把 `ANNOUNCE` 同时发到组播组（`239.255.72.31`，两个段的首端口各一次）与每个网卡的子网广播/网卡地址上的两段全部端口。端口被占用、整段被系统保留、组播被过滤都不再等于"找不到房间"，真实端口与收发计数显示在房间列表上（见 ADR-07a / ADR-07b）。`--net-disco-probe <秒> [房间码]` 可无窗口复现整条发现链路。

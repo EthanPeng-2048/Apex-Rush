@@ -24,6 +24,23 @@ inline std::vector<std::uint16_t> PortCandidates(std::uint16_t base, std::uint16
     return ports;
 }
 
+// Two blocks: the configured one, then a second fixed one. Windows re-rolls its
+// dynamically reserved UDP ranges at boot, and a range can close over any fixed
+// block - this dev box had 51174-51273 excluded, which swallowed the whole
+// default block. The fallback therefore has to stay *computable by the peer*:
+// an ephemeral port is not, because everybody keeps fanning out to the block
+// nobody could bind, and "the port was closed" then looks exactly like "nobody
+// is hosting". A zero fallback base means "no second block".
+inline std::vector<std::uint16_t> PortCandidates(std::uint16_t base, std::uint16_t span,
+                                                std::uint16_t fallbackBase) {
+    std::vector<std::uint16_t> ports = PortCandidates(base, span);
+    if (fallbackBase == 0) return ports;
+    for (const std::uint16_t port : PortCandidates(fallbackBase, span)) {
+        if (std::find(ports.begin(), ports.end(), port) == ports.end()) ports.push_back(port);
+    }
+    return ports;
+}
+
 // One entry per datagram to send. 255.255.255.255 alone is not enough: the
 // kernel only emits it on the default-route interface, so a box with Wi-Fi and
 // Ethernet subnets never reaches the other one. Every interface therefore

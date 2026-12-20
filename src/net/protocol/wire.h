@@ -306,10 +306,19 @@ struct RestartPacket {
 // --------------------------------------------------------------- discovery
 
 constexpr std::uint8_t kDiscoveryVersion = 1;
-// NOTE: keep these clear of Windows' Hyper-V/WSL dynamically reserved ranges
-// (45xxx-46xxx are commonly excluded there and bind() then fails silently).
-constexpr std::uint16_t kDiscoveryPortDefault = 51231;
+// Both services take a *block* of consecutive ports (two instances on one
+// machine must both be able to bind) and both keep a second base. Windows
+// re-rolls its dynamically reserved ranges at boot, so no fixed choice is safe:
+// the primary block here has been observed closed outright (51174-51273
+// excluded on a dev box), and bind() then fails without a useful error. The
+// fallback block sits below the default ephemeral range (49152+), where those
+// exclusions cluster; peers fan out to both, so a host that fell back is still
+// reachable and the port it advertises is always the port it bound.
 constexpr std::uint16_t kGamePortDefault = 51230;
+constexpr std::uint16_t kGamePortSpan = 8;
+constexpr std::uint16_t kDiscoveryPortDefault = kGamePortDefault + kGamePortSpan;
+constexpr std::uint16_t kGamePortFallback = 39780;
+constexpr std::uint16_t kDiscoveryPortFallback = kGamePortFallback + kGamePortSpan;
 constexpr std::uint8_t kDiscoAnnounce = 1;
 constexpr std::uint8_t kDiscoQuery = 2;
 

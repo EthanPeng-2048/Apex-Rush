@@ -148,8 +148,11 @@ M0 在子模块独立分支完成并先合入，再由游戏仓库更新指针�
 | `--net-seconds <n>` | n 秒后自动退出（联调） |
 | `--net-selftest` | 协议 + 会话 + 真 socket 自检 |
 
-`config.rushconf` 的 `[net]`：`player_name` · `game_port`(51230) · `discovery_port`(51231) ·
+`config.rushconf` 的 `[net]`：`player_name` · `game_port`(51230) · `discovery_port`(51238) ·
 `snapshot_hz`(30) · `input_hz`(60) · `interp_buffer_ms`(40) · `max_players`(8) · `autostart_race`。
 
-> 端口默认避开 Windows 动态保留段（45xxx–46xxx 段在装了 Hyper-V/WSL 的机器上 bind 会失败）。
-> 若端口冲突，改 `[net] game_port` / `discovery_port` 即可。
+> 两个端口都是**端口段**（各 8 个）：同一台机器开两个实例时各绑一个，不用改配置。Windows 的动态
+> 保留段随开机重掷，任何固定值都可能被整段占掉，所以每段还有一个固定的回退段（游戏 `39780`、
+> 发现 `39788`）；回退时公告里写的是真正绑到的端口，客户端照它连。
+> 站在什么端口上可以从启动日志看：`[net] udp 51230 taken or closed, bound 39780 instead`、
+> `[disco] udp 39788 (fallback block) ...`。

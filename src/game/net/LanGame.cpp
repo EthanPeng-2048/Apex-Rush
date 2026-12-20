@@ -254,7 +254,7 @@ void Game::LanStartHost(std::uint16_t roomCode) {
         netDiscovery_ ? netDiscovery_->Status() : net::DiscoveryStatus{};
     std::printf("[net/rc1] hosting room %04u on udp %u (discovery %u%s) as %s\n",
                 static_cast<unsigned>(rc1Config_.roomCode),
-                static_cast<unsigned>(rc1Config_.gamePort),
+                static_cast<unsigned>(netTransport_->BoundPort()),
                 static_cast<unsigned>(disco.boundPort),
                 disco.multicast ? "" : " broadcast-only", rc1Config_.playerName.c_str());
     netCarCount_ = 1;
@@ -752,6 +752,8 @@ void Game::UpdateLan() {
     const UiAction action = ui_.Update(screen, rawInput_);
 
     switch (lanUi_) {
+        case LanUi::NameEntry:
+            break;   // handled above: the text field runs on its own screen
         case LanUi::Root: {
             // ESC on the root screen has always left the LAN mode entirely.
             if (action.kind == UiActionKind::Back) {

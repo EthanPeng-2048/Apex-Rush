@@ -176,8 +176,10 @@ std::string DescribeAddress(std::uint32_t addr) {
 class UdpDiscovery final : public IRoomDiscovery {
 public:
     UdpDiscovery(std::uint16_t port, DiscoveryOptions opts)
-        : ports_(PortCandidates(port, opts.portSpan)),
-          rendezvousPort_(port),
+        : ports_(PortCandidates(port, opts.portSpan, opts.fallbackPort)),
+          primaryPort_(port),
+          fallbackPort_(opts.fallbackPort),
+          span_(opts.portSpan),
           group_(ParseIpv4(kDiscoveryMulticastGroup)),
           multicast_(opts.multicast && opts.portSpan > 0) {}
 
@@ -261,14 +263,18 @@ private:
             // for the group channel - that is what lets a second instance on
             // the same machine still hear every announcement.
             socket_ = OpenBound(port, false);
-            if (socket_ == kNoSocket && multicast_ && port == rendezvousPort_) {
+            if (socket_ == kNoSocket && multicast_ && IsRendezvous(port)) {
                 socket_ = OpenBound(port, true);
             }
             if (socket_ != kNoSocket) break;
         }
+        // Last resort: both blocks closed (each instance could legally be on a
+        // busy machine). An ephemeral port still lets a searcher receive query
+        // answers, so it beats no socket at all - but it must be reported,
+        // because nothing unsolicited can reach it.
         if (socket_ == kNoSocket) {
             socket_ = OpenBound(0, false);
-            status_.fallbackPort = socket_ != kNoSocket;
+            status_.ephemeral = socket_ != kNoSocket;
         }
         if (socket_ == kNoSocket) return false;
 
@@ -277,10 +283,11 @@ private:
         if (::getsockname(socket_, reinterpret_cast<sockaddr*>(&bound), &boundLen) == 0) {
             status_.boundPort = ntohs(bound.sin_port);
         }
-        // Membership only pays off on the rendezvous port: multicast is
-        // delivered per (group, port), so a socket that lost the race would
-        // join a group nobody sends to.
-        if (multicast_ && status_.boundPort == rendezvousPort_) {
+        status_.fallbackBlock = fallbackPort_ != 0 && status_.boundPort == fallbackPort_;
+        // Membership only pays off on a rendezvous port: multicast is delivered
+        // per (group, port), so a socket that lost the race would join a group
+        // nobody sends to. Each block's base is a rendezvous port.
+        if (multicast_ && IsRendezvous(status_.boundPort)) {
             status_.multicast = JoinMulticastGroup(socket_, group_);
             SetMulticastHops(socket_, 1);
         }
@@ -358,13 +365,22 @@ private:
         return std::binary_search(localAddrs_.begin(), localAddrs_.end(), addr);
     }
 
+    bool IsRendezvous(std::uint16_t port) const {
+        return port != 0 && (port == primaryPort_ || port == fallbackPort_);
+    }
+
     void SendEverywhere(const std::byte* data, std::size_t size) {
+        // One group datagram per block base: a listener that had to fall back
+        // joins the group on its own block's base port.
         if (multicast_) {
-            sockaddr_in to{};
-            to.sin_family = AF_INET;
-            to.sin_addr.s_addr = htonl(group_);
-            to.sin_port = htons(rendezvousPort_);
-            SendRaw(to, data, size);
+            for (const std::uint16_t port : {primaryPort_, fallbackPort_}) {
+                if (port == 0) continue;
+                sockaddr_in to{};
+                to.sin_family = AF_INET;
+                to.sin_addr.s_addr = htonl(group_);
+                to.sin_port = htons(port);
+                SendRaw(to, data, size);
+            }
         }
         for (const std::uint32_t addr : targets_) {
             for (const std::uint16_t port : ports_) {
@@ -447,16 +463,23 @@ private:
             used += static_cast<std::size_t>(written);
         }
         std::fprintf(stderr,
-                     "[disco] udp %u%s%s  ports %u-%u  fan-out: %s\n",
+                     "[disco] udp %u%s%s%s  ports %u-%u+%u-%u  fan-out: %s\n",
                      static_cast<unsigned>(status_.boundPort),
-                     status_.fallbackPort ? " (range busy, ephemeral)" : "",
+                     status_.fallbackBlock ? " (fallback block)" : "",
+                     status_.ephemeral ? " (both blocks closed, ephemeral)" : "",
                      status_.multicast ? "  mcast on" : "  mcast off",
-                     static_cast<unsigned>(ports_.empty() ? 0 : ports_.front()),
-                     static_cast<unsigned>(ports_.empty() ? 0 : ports_.back()), targets);
+                     static_cast<unsigned>(primaryPort_),
+                     static_cast<unsigned>(primaryPort_ + (span_ ? span_ - 1 : 0)),
+                     static_cast<unsigned>(fallbackPort_),
+                     static_cast<unsigned>(fallbackPort_ + (span_ ? span_ - 1 : 0)), targets);
     }
 
+    // Fan-out list (both blocks). The two bases are the rendezvous ports: the
+    // group is joined and addressed per port, so each block needs its own.
     std::vector<std::uint16_t> ports_;
-    std::uint16_t rendezvousPort_ = kDiscoveryPortDefault;
+    std::uint16_t primaryPort_ = kDiscoveryPortDefault;
+    std::uint16_t fallbackPort_ = kDiscoveryPortFallback;
+    std::uint16_t span_ = kDiscoveryPortSpan;
     std::uint32_t group_ = 0;
     bool multicast_ = true;
     NativeSocket socket_ = kNoSocket;

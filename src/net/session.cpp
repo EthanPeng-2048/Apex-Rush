@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstring>
 
+#include "net/discovery_plan.h"
 #include "net/roster.h"
 
 namespace apex::net {
@@ -41,15 +42,21 @@ public:
     ~HostSession() override { discovery_.StopAdvertising(); }
 
     void Start() {
-        Endpoint bind;
-        bind.port = cfg_.gamePort;
-        if (!transport_.Listen(bind, std::max(1, cfg_.maxPlayers - 1))) {
+        const std::vector<std::uint16_t> ports =
+            PortCandidates(cfg_.gamePort, kGamePortSpan, kGamePortFallback);
+        if (!transport_.Listen(ports, std::max(1, cfg_.maxPlayers - 1))) {
             state_ = SessionState::Closed;
             return;
         }
+        // The configured port is only a preference: the block can be busy
+        // (another instance) or closed outright (an OS-reserved range). Every
+        // announcement carries the port we really hold, because that is what
+        // clients dial.
+        boundPort_ = transport_.BoundPort();
+        if (boundPort_ == 0) boundPort_ = cfg_.gamePort;   // transports without sockets
         AnnouncePacket ad;
         ad.roomCode = cfg_.roomCode;
-        ad.gamePort = cfg_.gamePort;
+        ad.gamePort = boundPort_;
         ad.buildSig = cfg_.buildSig;
         ad.mapHash = cfg_.mapHash;
         ad.mapName = cfg_.mapName;
@@ -415,7 +422,7 @@ private:
         if (state_ == SessionState::Closed) return;
         AnnouncePacket ad;
         ad.roomCode = cfg_.roomCode;
-        ad.gamePort = cfg_.gamePort;
+        ad.gamePort = boundPort_;
         ad.buildSig = cfg_.buildSig;
         ad.mapHash = cfg_.mapHash;
         ad.mapName = cfg_.mapName;
@@ -436,6 +443,7 @@ private:
     HostWorld world_{};
     bool worldValid_ = false;
     std::uint8_t localSlot_ = 0;   // the host's own seat once the roster is frozen
+    std::uint16_t boundPort_ = 0;  // what Listen() actually got; announced to clients
     std::uint16_t snapSeq_ = 0;
     std::uint64_t lastSnapshotMs_ = 0;
     std::uint64_t lastTickMs_ = 0;

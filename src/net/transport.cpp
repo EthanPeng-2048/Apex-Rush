@@ -54,7 +54,7 @@ namespace {
 
 class NullTransport final : public ITransport {
 public:
-    std::expected<void, NetError> Listen(const Endpoint&, int) override {
+    std::expected<void, NetError> Listen(std::span<const std::uint16_t>, int) override {
         listening_ = true;
         return {};
     }
@@ -75,6 +75,7 @@ public:
     std::span<const PeerId> Peers() const override { return {}; }
     bool Listening() const override { return listening_; }
     bool Connected() const override { return connected_; }
+    std::uint16_t BoundPort() const override { return 0; }
 
 private:
     bool listening_ = false;
@@ -110,16 +111,34 @@ class EnetTransport final : public ITransport {
 public:
     ~EnetTransport() override { Close(); }
 
-    std::expected<void, NetError> Listen(const Endpoint& bind, int maxPeers) override {
+    std::expected<void, NetError> Listen(std::span<const std::uint16_t> ports,
+                                         int maxPeers) override {
         if (host_) return std::unexpected(NetError::NotReady);
-        ENetAddress addr{};
-        addr.host = ENET_HOST_ANY;
-        addr.port = bind.port;
-        host_ = enet_host_create(&addr, static_cast<size_t>(std::max(1, maxPeers)), 2, 0, 0);
+        if (ports.empty()) return std::unexpected(NetError::NotReady);
+        std::uint16_t bound = 0;
+        for (const std::uint16_t port : ports) {
+            ENetAddress addr{};
+            addr.host = ENET_HOST_ANY;
+            addr.port = port;
+            host_ = enet_host_create(&addr, static_cast<size_t>(std::max(1, maxPeers)), 2, 0, 0);
+            if (host_) {
+                bound = port;
+                break;
+            }
+        }
         if (!host_) {
-            std::fprintf(stderr, "[net] enet_host_create(port=%u, peers=%d) failed, err=%d\n",
-                         static_cast<unsigned>(addr.port), maxPeers, LastSocketError());
+            // Every candidate refused. A closed port is routine (another
+            // instance, or an OS-reserved range), so this is the only line worth
+            // printing - and Windows reports no socket error for a reserved
+            // port, which is exactly why the port block exists.
+            std::fprintf(stderr, "[net] no free port among %zu candidates %u..%u, peers=%d\n",
+                         ports.size(), static_cast<unsigned>(ports.front()),
+                         static_cast<unsigned>(ports.back()), maxPeers);
             return std::unexpected(NetError::NotReady);
+        }
+        if (bound != ports.front()) {
+            std::fprintf(stderr, "[net] udp %u taken or closed, bound %u instead\n",
+                         static_cast<unsigned>(ports.front()), static_cast<unsigned>(bound));
         }
         role_ = Role::Host;
         return {};
@@ -233,6 +252,13 @@ public:
     bool Listening() const override { return host_ != nullptr && role_ == Role::Host; }
     bool Connected() const override { return host_ != nullptr && role_ == Role::Client; }
 
+    // ENet fills host->address from getsockname(), so this is the port the
+    // socket really owns even when the bind asked for something else.
+    std::uint16_t BoundPort() const override {
+        if (!host_ || role_ != Role::Host) return 0;
+        return host_->address.port;
+    }
+
 private:
     enum class Role { None, Host, Client };
 
@@ -312,7 +338,7 @@ class LoopbackTransport final : public ITransport {
 public:
     LoopbackTransport(LoopbackNet& net, bool isHost) : net_(net), isHost_(isHost) {}
 
-    std::expected<void, NetError> Listen(const Endpoint&, int) override {
+    std::expected<void, NetError> Listen(std::span<const std::uint16_t>, int) override {
         listening_ = true;
         return {};
     }
@@ -377,6 +403,9 @@ public:
     std::span<const PeerId> Peers() const override { return peers_; }
     bool Listening() const override { return listening_; }
     bool Connected() const override { return connected_; }
+    // In-process link: there is no socket, so the session keeps using the
+    // configured port for its announcements.
+    std::uint16_t BoundPort() const override { return 0; }
 
 private:
     LoopbackNet& net_;

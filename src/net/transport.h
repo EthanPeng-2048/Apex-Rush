@@ -55,8 +55,13 @@ class ITransport {
 public:
     virtual ~ITransport() = default;
 
-    // Host role: accept up to `maxPeers` connections on `bind`.
-    virtual std::expected<void, NetError> Listen(const Endpoint& bind, int maxPeers) = 0;
+    // Host role: accept up to `maxPeers` connections, binding the first free
+    // port of `ports` (preference order, see net::PortCandidates). Which ports
+    // to try is policy and lives in the session layer; this call is the
+    // mechanical part, so a whole block can be closed by the OS without the
+    // host ending up on a port nobody can address.
+    virtual std::expected<void, NetError> Listen(std::span<const std::uint16_t> ports,
+                                                 int maxPeers) = 0;
     // Client role: connect to the host. Returns immediately; the connection
     // result arrives as a Connected/Disconnected event.
     virtual std::expected<void, NetError> Connect(const Endpoint& host) = 0;
@@ -76,6 +81,11 @@ public:
 
     virtual bool Listening() const = 0;
     virtual bool Connected() const = 0;
+
+    // Host: the port actually bound (0 when not listening). The announcement
+    // must carry this, not the configured port - the two differ whenever the
+    // configured block was busy or closed.
+    virtual std::uint16_t BoundPort() const = 0;
 };
 
 // --- factories ---------------------------------------------------------------
