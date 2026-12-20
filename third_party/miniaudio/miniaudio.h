@@ -40267,7 +40267,9 @@ static ma_result ma_device_init__webaudio(ma_device* pDevice, const ma_device_co
             /* The node processing callback. */
             device.scriptNode.onaudioprocess = function(e) {
                 if (device.intermediaryBufferView == null || device.intermediaryBufferView.length == 0) {
-                    device.intermediaryBufferView = new Float32Array(Module.HEAPF32.buffer, pIntermediaryBuffer, bufferSize * channels);
+                    /* Local change (Apex Rush): Module.HEAPF32 is no longer exported by current
+                       Emscripten; the module-scope HEAPF32 view is the same buffer. */
+                    device.intermediaryBufferView = new Float32Array(HEAPF32.buffer, pIntermediaryBuffer, bufferSize * channels);
                 }
 
                 /* Do the capture side first. */
@@ -40500,7 +40502,13 @@ static ma_result ma_context_init__webaudio(ma_context* pContext, const ma_contex
                         device.state === window.miniaudio.device_state.started) {
 
                         device.webaudio.resume().then(() => {
-                                Module._ma_device__on_notification_unlocked(device.pDevice);
+                                /* Local change (Apex Rush): this build does not export the C
+                                   symbol to JS, and the game does not consume device notifications
+                                   (it mixes in the data callback), so a missing export must not
+                                   throw on every click. */
+                                if (typeof Module._ma_device__on_notification_unlocked === "function") {
+                                    Module._ma_device__on_notification_unlocked(device.pDevice);
+                                }
                             },
                             (error) => {console.error("Failed to resume audiocontext", error);
                             });

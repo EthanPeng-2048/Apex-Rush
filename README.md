@@ -163,6 +163,7 @@ Windows 的动态保留段随开机重掷，整段被占时自动退到固定回
 | 文档 | 状态 | 内容 |
 |------|------|------|
 | [docs/track-v4.md](docs/track-v4.md) | 现行 | 赛道与地图模型 v4：参数场 + 固定带表 + 单一横断面几何（P0 已交付） |
+| [docs/release-v2.0.0.md](docs/release-v2.0.0.md) | 现行 | **v2.0.0 发行说明**：交付物、验证证据、构建/打包命令、已知欠账 |
 | [docs/architecture.md](docs/architecture.md) | 现行 | 系统分层、模块、异步运行时、物理后端 |
 | [docs/input.md](docs/input.md) | 已实施 | 统一输入：input 线程、注册表、纯事件总线（无回调） |
 | [docs/rpc-refactor.md](docs/rpc-refactor.md) | P0+P1 已实施；P2 设计稿 | Rush Physics Core 重构与性能 |

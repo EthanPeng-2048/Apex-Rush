@@ -198,8 +198,10 @@ target_link_libraries(apex-rush PRIVATE raylib enet rush::engine)
 # full optimization costs minutes of compile time.
 set_property(SOURCE src/audio/MiniaudioAudio.cpp APPEND PROPERTY COMPILE_OPTIONS
              "$<$<CXX_COMPILER_ID:Clang>:-O1>" "$<$<CXX_COMPILER_ID:MSVC>:/O1>"
-             # third-party header: 59170 compares INT32_MAX against an enum
-             "$<$<CXX_COMPILER_ID:Clang>:-Wno-tautological-constant-out-of-range-compare>")
+             # third-party header: 59170 compares INT32_MAX against an enum,
+             # 39649 uses Emscripten's now-deprecated version macros
+             "$<$<CXX_COMPILER_ID:Clang>:-Wno-tautological-constant-out-of-range-compare>"
+             "$<$<CXX_COMPILER_ID:Clang>:-Wno-deprecated-pragma>")
 
 # --- Developer tools (mapconv: CSV -> .rushmap) ------------------------------
 # OFF by default; debug-tools preset turns this on. Release never builds tools.
@@ -293,7 +295,7 @@ if(EMSCRIPTEN)
         -sALLOW_MEMORY_GROWTH=1
         -sFORCE_FILESYSTEM=1
         -sEXIT_RUNTIME=1
-        # nudge's solver runs on large stack frames (desktop gets /STACK:8388608);
+        # The physics solver runs on large stack frames (desktop gets /STACK:8388608);
         # the wasm default is 64 KB.
         -sSTACK_SIZE=8388608
         --shell-file ${raylib_SOURCE_DIR}/src/minshell.html
