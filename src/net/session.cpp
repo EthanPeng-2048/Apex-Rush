@@ -332,7 +332,14 @@ private:
         auto welcomeBytes =
             EncodeToBuffer([&](std::span<std::byte> b) { return EncodeWelcome(welcome, b); });
         if (!welcomeBytes.empty()) {
-            (void)transport_.Send(peer.id, Channel::Control, Delivery::Reliable, welcomeBytes);
+            if (const auto sent =
+                    transport_.Send(peer.id, Channel::Control, Delivery::Reliable, welcomeBytes);
+                !sent.has_value()) {
+                // The peer connected but cannot be answered: without this the
+                // client waits out its join timeout for no visible reason.
+                std::fprintf(stderr, "[net] welcome to peer %u failed (%zu bytes)\n",
+                             (unsigned)peer.id.value, welcomeBytes.size());
+            }
         }
 
         SessionEvent join;
@@ -461,7 +468,15 @@ public:
 
     void Start() {
         state_ = SessionState::Joining;
-        (void)transport_.Connect(host_);
+        if (!transport_.Connect(host_)) {
+            // No socket at all is immediate and local, so it must not look like
+            // the host went away after a timeout.
+            SessionEvent e;
+            e.kind = SessionEventKind::HostGone;
+            pending_.push_back(e);
+            state_ = SessionState::Closed;
+            return;
+        }
         joinMs_ = 0;
     }
 

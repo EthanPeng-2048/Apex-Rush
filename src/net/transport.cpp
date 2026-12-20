@@ -147,16 +147,24 @@ public:
     std::expected<void, NetError> Connect(const Endpoint& hostEp) override {
         if (host_) return std::unexpected(NetError::NotReady);
         host_ = enet_host_create(nullptr, 1, 2, 0, 0);
-        if (!host_) return std::unexpected(NetError::NotReady);
+        if (!host_) {
+            std::fprintf(stderr, "[net] client socket failed, err=%d\n", LastSocketError());
+            return std::unexpected(NetError::NotReady);
+        }
         ENetAddress addr{};
         // Endpoint.ipv4 is host byte order; ENetAddress.host is network order.
         addr.host = ENET_HOST_TO_NET_32(hostEp.ipv4);
         addr.port = hostEp.port;
         if (!enet_host_connect(host_, &addr, 2, 0)) {
+            std::fprintf(stderr, "[net] connect to %u.%u.%u.%u:%u refused locally\n",
+                         (hostEp.ipv4 >> 24) & 0xFFu, (hostEp.ipv4 >> 16) & 0xFFu,
+                         (hostEp.ipv4 >> 8) & 0xFFu, hostEp.ipv4 & 0xFFu,
+                         static_cast<unsigned>(hostEp.port));
             enet_host_destroy(host_);
             host_ = nullptr;
             return std::unexpected(NetError::NotReady);
         }
+        std::fprintf(stderr, "[net] dialling udp %u\n", static_cast<unsigned>(hostEp.port));
         role_ = Role::Client;
         return {};
     }
@@ -228,6 +236,7 @@ public:
                 enet_packet_destroy(ev.packet);
             }
         }
+        enet_host_flush(host_);
         return events_;
     }
 

@@ -500,6 +500,10 @@ void TestRealSockets() {
     auto client = CreateClientSession(clientCfg, *clientTransport, *clientDiscovery, ep);
 
     std::uint64_t now = 1000;
+    // One frame = one simulated 16 ms tick *and* one real millisecond. A loop
+    // that advances a fake clock without ever yielding is not a frame loop: it
+    // pumps 300 frames in 300 us, which proves the CPU is fast and nothing about
+    // whether the sockets ever moved a packet.
     const auto pump = [&](int frames) {
         for (int i = 0; i < frames; ++i) {
             now += 16;
@@ -507,6 +511,7 @@ void TestRealSockets() {
             client->Tick(now);
             (void)host->DrainEvents();
             (void)client->DrainEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     };
 

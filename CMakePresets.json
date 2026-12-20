@@ -43,6 +43,20 @@
       "cacheVariables": { "APEX_NATIVE_ARCH": "ON" }
     },
     {
+      "name": "release-linux-static",
+      "displayName": "Linux Release + static libstdc++/libgcc, x86-64 baseline",
+      "inherits": "release-linux",
+      "binaryDir": "${sourceDir}/build-linux-static",
+      "cacheVariables": { "APEX_STATIC_RUNTIME": "ON" }
+    },
+    {
+      "name": "release-linux-static-avx2",
+      "displayName": "Linux Release + static libstdc++/libgcc, x86-64-v3 baseline (AVX2+FMA)",
+      "inherits": "release-linux-static",
+      "binaryDir": "${sourceDir}/build-linux-static-avx2",
+      "cacheVariables": { "APEX_NATIVE_ARCH": "ON" }
+    },
+    {
       "name": "debug",
       "displayName": "Clang Debug",
       "inherits": "clang-base",
@@ -114,6 +128,12 @@
     { "name": "debug-tools", "configurePreset": "debug-tools", "jobs": 32 },
     { "name": "release-linux", "configurePreset": "release-linux", "jobs": 32 },
     { "name": "release-linux-avx2", "configurePreset": "release-linux-avx2", "jobs": 32 },
+    { "name": "release-linux-static", "configurePreset": "release-linux-static", "jobs": 32 },
+    {
+      "name": "release-linux-static-avx2",
+      "configurePreset": "release-linux-static-avx2",
+      "jobs": 32
+    },
     { "name": "web", "configurePreset": "web", "jobs": 32 },
     { "name": "web-single", "configurePreset": "web-single", "jobs": 32 }
   ],

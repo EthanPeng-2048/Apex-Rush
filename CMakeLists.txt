@@ -98,16 +98,24 @@ if(APEX_NATIVE_ARCH)
     endif()
 endif()
 
-# --- Static CRT (portable build) ---------------------------------------------
+# --- Static runtime (portable build) -----------------------------------------
 # The default build links the runtime dynamically, so the exe needs
 # MSVCP140.dll / VCRUNTIME140.dll from the VC++ redistributable - which is
 # missing on freshly installed machines. APEX_STATIC_RUNTIME links libcmt /
 # libcpmt instead, leaving only DLLs that Windows ships itself. Player-facing
-# builds use it (preset release-static). It must cover every target, raylib and
-# enet included: lld rejects mixed CRT flavors with LNK2038.
+# builds use it (presets release-static / release-static-avx2). It must cover
+# every target, raylib and enet included: lld rejects mixed CRT flavors with
+# LNK2038.
+#
+# On Linux the same switch means libstdc++ / libgcc, which is the difference
+# between "runs on any distro" and "GLIBCXX_3.4.32 not found" on anything older
+# than the build host. libc and X11/GL stay dynamic on purpose: a fully static
+# binary cannot dlopen the GL driver the host actually has.
 option(APEX_STATIC_RUNTIME "Link the C/C++ runtime statically (no VC++ redist on the target)" OFF)
 if(APEX_STATIC_RUNTIME AND WIN32 AND NOT EMSCRIPTEN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|MSVC")
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+elseif(APEX_STATIC_RUNTIME AND UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
+    add_link_options(-static-libstdc++ -static-libgcc)
 endif()
 
 # --- Third-party: raylib (render/input/window) -------------------------------
@@ -182,13 +190,15 @@ add_executable(apex-rush
     src/net/rc1/rc1_selftest.cpp
 )
 
-target_include_directories(apex-rush PRIVATE src third_party/miniaudio rush-engine/src)  # rush-engine/src: TEMP probe
+target_include_directories(apex-rush PRIVATE src third_party/miniaudio)
 target_link_libraries(apex-rush PRIVATE raylib enet rush::engine)
 
 # miniaudio is a ~4 MB single-header TU; the audio mixer needs no -O3 and the
 # full optimization costs minutes of compile time.
 set_property(SOURCE src/audio/MiniaudioAudio.cpp APPEND PROPERTY COMPILE_OPTIONS
-             "$<$<CXX_COMPILER_ID:Clang>:-O1>" "$<$<CXX_COMPILER_ID:MSVC>:/O1>")
+             "$<$<CXX_COMPILER_ID:Clang>:-O1>" "$<$<CXX_COMPILER_ID:MSVC>:/O1>"
+             # third-party header: 59170 compares INT32_MAX against an enum
+             "$<$<CXX_COMPILER_ID:Clang>:-Wno-tautological-constant-out-of-range-compare>")
 
 # --- Developer tools (mapconv: CSV -> .rushmap) ------------------------------
 # OFF by default; debug-tools preset turns this on. Release never builds tools.

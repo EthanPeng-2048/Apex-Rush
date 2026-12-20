@@ -24,4 +24,8 @@ target_include_directories(enet PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(WIN32)
     target_link_libraries(enet PUBLIC winmm ws2_32)
+    # This vendored copy still uses gethostbyname / inet_ntoa. They are
+    # deprecated, not broken, and every Windows build of them prints three
+    # warnings that bury the ones we can act on.
+    target_compile_definitions(enet PRIVATE _WINSOCK_DEPRECATED_NO_WARNINGS)
 endif()
