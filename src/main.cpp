@@ -1929,27 +1929,29 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
 // ---- 曲面重做 R3 门禁（docs/track-surface-rework.md §6）----------------------
 //
 // G-05「300 km/h 不断地面」与 G-06「每 100 m 的孤立垂向峰」量的是同一份东西：
-// **轮子沿走廊扫过去时踩到的那个高度**。两个要点：
-
+// **轮子沿走廊扫过去时踩到的接触面与解析面差了多少**。
+//
 // 1) 为什么量**残差**（接触面 − 解析面）而不是绝对高度。
-//    绝对高度里有两样合法的东西：真实的竖曲线（v²/R 的 1~2 g，持续几百个样本）
-//    和三角化的线性化（每跨一条三角形边界斜率变一次，直接二阶差分是十几 g、
-//    经悬挂滤波后 0.05 g）。把它们混进来，"是不是接缝"就没有分辨力了——
-//    实测就是被 0.5~0.6 g 的边角噪声顶在门槛上（11 个假峰）。
-//    残差里只剩"三角化相对解析面多给了什么"，接缝是残差**唯一**的脉冲来源：
-//    解析面是连续的（G-02 已证），弦高预算又只有 0.1 mm（ride: chord budget）。
-//    这不是放宽阈值，是换对了对象：门槛 0.5 g 在 240 Hz 下等价于 1.8 mm 的台阶，
-//    当年合并平板的 2.5 mm 台阶是 0.68 g，照样判得出来；而现在的实测残差
-//    0.03 mm = 0.01 g，余量 50 倍。
+//    绝对高度里有真实竖曲线（v²/R 的 1~2 g，持续几百个样本），直接量它，"是不是
+//    接缝"就没有分辨力了。残差里只剩"三角化相对解析面多给了什么"：解析面连续
+//    （G-02 已证）、弦高预算只有 0.1 mm（ride: chord budget），所以接缝是残差里
+//    **唯一**的脉冲来源。门槛 0.5 g 在 240 Hz 下等价于 1.8 mm 的台阶，当年合并平板
+//    的 2.5 mm 台阶是 0.68 g，判得出；现在的实测残差 0.03 mm = 0.01 g，余量 50 倍。
 //
 // 2) 为什么再套一层"角的地面输入 -> 车身垂向加速度"：轮子踩到台阶上时，人感觉到
 //    的是**车身**的加速度，不是轮子的。这层滤波用的是游戏自己的力律（弹簧 +
-//    bump stop + 单侧阻尼 + 阻尼上限），所以算出来的就是车会怎么动。
+//    bump stop + 单侧阻尼 + 阻尼上限 + 压缩量钳位），所以算出来的就是车会怎么动。
 //
-// 2) 判据里的"孤立"。一整段的高值是真弯道（竖曲线 v²/R），接缝才是 1~2 个样本
-//    的脉冲。所以计数只数**连续超阈值样本数 ≤ 3** 的峰。这条不靠实测标定，靠
-//    合成输入自证：2.5 mm 台阶（当年合并平板的缺陷）必须被判出来，400 m 半径的
-//    竖曲线（1.2 g、持续 1380 个样本）必须不被判出来。两半都绿，指标才算能用。
+// 3) 剔除"踩了别人的面"的样本，判据是**长度**不是大小。并排走廊（pit 入口贴着
+//    主赛道，实测高 9 mm）压在上面时，探针拿最深接触，踩的是别人那张面——但一条
+//    真实缺陷（2.5 mm 台阶）的残差和它落在同一个量级里，**按大小剔会把要检出的
+//    缺陷本身剔走**。区别在持续长度：另一位面是几十上百个样本，接缝是 1~几个。
+//    所以只有"连续 ≥ kOtherRun 个样本超 2 mm"才剔，且剔除比例另有断言看着。
+//    这条是生产级审查抓出来的：第一版按 |残差| > 2 mm 逐样本剔，判别力被自己的
+//    过滤器清零，而自证当时绕过了过滤器，所以没发现。
+//
+// 4) 自证必须走**同一条管线**：合成输入喂的是 scanLine（含剔除那一步），不是
+//    "先滤好再喂计数函数"。
 int RunRideSweepTest(IPhysicsWorld& world, const Config& config) {
     const std::string mapName = config.GetString("race", "map", "test_circuit");
     const MapData map = LoadMapData(DataPath("assets/maps"), mapName);
@@ -1971,8 +1973,8 @@ int RunRideSweepTest(IPhysicsWorld& world, const Config& config) {
         if (!ok) ++failures;
     };
 
-    // 一个角的力律。**故意用游戏自己的参数与同一套力律**（含 bump stop、单侧阻尼、
-    // 阻尼上限），所以这条门禁算出来的加速度就是车会怎么动，不是另造一个模型去猜。
+    // 一个角的力律：**游戏自己的参数与力律**（含 bump stop、单侧阻尼、阻尼上限、
+    // 压缩量钳到机械行程），所以这里的加速度就是车会怎么动，不是另造模型去猜。
     const SuspensionParams susp;
     const VehicleParams vparams;
     const float cornerMass = vparams.mass * 0.25f;
@@ -1989,7 +1991,8 @@ int RunRideSweepTest(IPhysicsWorld& world, const Config& config) {
         float vx = 0.f;
         float prevCompression = surface.front() - x;
         for (size_t i = 1; i < surface.size(); ++i) {
-            const float compression = surface[i] - x;
+            const float compression =
+                Clampf(surface[i] - x, 0.f, susp.CompressionLimit());   // 同 Suspension::Step
             const float rate = (compression - prevCompression) / dt;
             prevCompression = compression;
             float damper = damperC * rate;
@@ -2004,10 +2007,16 @@ int RunRideSweepTest(IPhysicsWorld& world, const Config& config) {
         return accel;
     };
 
-    // 孤立峰：连续超阈值的样本数 ≤ 3 才算"一个包"。接缝是 1~2 个样本的脉冲，
-    // 真弯道是几百上千个样本的持续高值。
-    auto countIsolated = [](const std::vector<float>& accel, float thighG,
-                            std::vector<size_t>* where) {
+    // 一段连续超阈值算**一个**脉冲，不看它有多长。
+    //
+    // 这里原来还要求"连续样本数 ≤ 3 才算包"（怕把真竖曲线数成颠簸）。加上残差
+    // 这个对象之后那条限制就多余而且有害了：真竖曲线、搓板、倾角都在**解析面**里，
+    // 相减时一起被减掉，残差里出现的任何高值只可能来自三角化本身。而"长度限制"
+    // 会把一条 1 m 宽的真实缺陷（≈3.5 个样本）漏掉——生产级审查抓到的就是这条。
+    // 持续几十米的残差高值另有 `ride: the contact surface is the tessellation
+    // (chord budget)`（5 mm）先红，不需要在这里再判一次。
+    auto countPulses = [](const std::vector<float>& accel, float thighG,
+                          std::vector<size_t>* where) {
         const float thigh = thighG * 9.81f;
         int count = 0;
         size_t i = 0;
@@ -2018,133 +2027,224 @@ int RunRideSweepTest(IPhysicsWorld& world, const Config& config) {
             }
             size_t j = i;
             while (j < accel.size() && std::fabs(accel[j]) > thigh) ++j;
-            if (j - i <= 3) {
-                ++count;
-                if (where) where->push_back(i);
-            }
+            ++count;
+            if (where) where->push_back(i);
             i = j;
         }
         return count;
     };
 
-    // --- 指标自证：同一套滤波与计数，喂合成剖面 -------------------------------
+    // 一条扫线 -> 孤立峰。残差里 NaN = 断线（缺面/撞墙/剖面外），段与段之间不连喂，
+    // 免得在断点处凭空造一个台阶。
+    const float kOtherResidual = 0.002f;   // 2 mm：弦高预算 5 mm、实测 0.1 mm
+    const size_t kOtherRun = 20;           // 连续 ≥20 个样本才算"另一位面"
+    struct PeakScan {
+        int peaks = 0;
+        int other = 0;                     // 被剔掉的样本数（踩在别人的面上）
+        std::vector<size_t> at;            // 峰所在的样本下标
+        std::vector<float> accelG;         // 对应的加速度 [g]
+        float maxAbsG = 0.f;               // 整条线的最大 |a|（给自证用）
+    };
+    auto scanLine = [&](const std::vector<float>& residual) {
+        PeakScan out;
+        const auto isBreak = [](float v) { return v != v; };   // NaN
+
+        // 1) 长段高残差 = 轮子踩在别人的面上 → 整段剔除。
+        std::vector<char> other(residual.size(), 0);
+        size_t i = 0;
+        while (i < residual.size()) {
+            if (isBreak(residual[i]) || std::fabs(residual[i]) <= kOtherResidual) {
+                ++i;
+                continue;
+            }
+            size_t j = i;
+            while (j < residual.size() && !isBreak(residual[j]) &&
+                   std::fabs(residual[j]) > kOtherResidual) {
+                ++j;
+            }
+            if (j - i >= kOtherRun) {
+                for (size_t k = i; k < j; ++k) other[k] = 1;
+            }
+            i = j;
+        }
+
+        // 2) 干净段切分 + 滤波 + 计数。
+        std::vector<float> run;
+        std::vector<size_t> index;
+        auto flush = [&]() {
+            if (run.size() >= 8) {
+                const std::vector<float> accel = bodyAccel(run);
+                std::vector<size_t> where;
+                out.peaks += countPulses(accel, 0.5f, &where);
+                for (size_t k = 0; k < accel.size(); ++k) {
+                    out.maxAbsG = std::max(out.maxAbsG, std::fabs(accel[k]) / 9.81f);
+                }
+                for (size_t at : where) {
+                    out.at.push_back(index[at]);
+                    out.accelG.push_back(accel[at] / 9.81f);
+                }
+            }
+            run.clear();
+            index.clear();
+        };
+        for (size_t k = 0; k < residual.size(); ++k) {
+            if (isBreak(residual[k])) {
+                flush();
+                continue;
+            }
+            if (other[k]) {
+                flush();
+                ++out.other;
+                continue;
+            }
+            run.push_back(residual[k]);
+            index.push_back(k);
+        }
+        flush();
+        return out;
+    };
+
+    // --- 指标自证：合成剖面走**同一条 scanLine**（含剔除那一步） ----------------
     {
         const float step = 250.f / 3.6f * dt;   // 250 km/h 一个子步走的弧长
-        std::vector<float> stepped(4000, 0.f);
-        for (size_t i = 1000; i < stepped.size(); ++i) stepped[i] = 0.0025f;   // 当年合并平板的台阶
-        const int stepPeaks = countIsolated(bodyAccel(stepped), 0.5f, nullptr);
-        check(stepPeaks >= 1, "ride: the bump metric catches a 2.5 mm step", stepPeaks, 1);
 
-        // 400 m 半径的坡顶：80 m 长的半波余弦，两端 C1（折角为零），最大曲率
-        // 1/400。250 km/h 下 1.2 g、持续 277 个样本。不许被判成台阶。
-        // （先用抛物线试过：单抛物线的两端斜率不为零，那本身就是个折角，
-        //  自证里 18 g 的峰其实是那个折角——自证自己也踩了一次"把台阶当弯道"。）
+        // (a) 接缝的残差签名：**一个格子长**（250 km/h 下 1.2 m ≈ 4 个样本）的 2.5 mm
+        //     平台，前后都回到 0。当年合并平板的台阶就是这个量级。必须判出来。
+        //     注意不能用"一直偏到底"的永久偏置来当反例：那是"轮子踩在另一张面上"
+        //     （由 G-01 与 chord budget 管），会被下面的长段剔除正确地剔掉，
+        //     第一版自证就是那么写的，于是自证报"抓不到"，其实是模型写错了。
+        std::vector<float> stepped(4000, 0.f);
+        for (size_t i = 1000; i < 1005; ++i) stepped[i] = 0.0025f;   // 1 格 ≈ 5 个样本
+        const PeakScan stepScan = scanLine(stepped);
+        check(stepScan.peaks >= 1, "ride: the bump metric catches a 2.5 mm step", stepScan.peaks,
+              1);
+        check(stepScan.other == 0, "ride: a 2.5 mm step is not mistaken for another surface",
+              stepScan.other, 0);
+
+        // 更尖的一个样本的 2.5 mm 尖刺也要判出来（接缝两侧各半个格子的极端情形）。
+        std::vector<float> spike(4000, 0.f);
+        spike[2000] = 0.0025f;
+        const PeakScan spikeScan = scanLine(spike);
+        check(spikeScan.peaks >= 1, "ride: the bump metric catches a 2.5 mm spike",
+              spikeScan.peaks, 1);
+
+        // (b) 一条 **1 m 宽**的 2.5 mm 缺陷（250 km/h 下约 3.5 个样本）。上一版的
+        //     "连续 ≤3 个样本才算包"会把它漏掉，这一版必须判出来。
+        std::vector<float> wideDefect(4000, 0.f);
+        for (size_t i = 2000; i < 2004; ++i) wideDefect[i] = 0.0025f;
+        const PeakScan wideScan = scanLine(wideDefect);
+        check(wideScan.peaks >= 1, "ride: the bump metric catches a 1 m wide defect",
+              wideScan.peaks, 1);
+
+        // (c) 竖曲线**不该被误报**，靠的是残差这个对象而不是长度限制：真竖曲线在
+        //     解析面里，相减之后只剩弦高（0.1 mm 级）。这里直接喂一条残差里的
+        //     竖曲线（半波余弦、28 m、0.2 m），确认它连门槛都推不过去。
+        //     自证自己返工过两次，都记在这里：
+        //     1) 单抛物线两端斜率不为零，那本身就是个折角——那个 18 g 的峰是折角
+        //        贡献的，不是竖曲线。
+        //     2) 0.405 m 的幅度撞上压缩量钳位（机械行程 0.27 m），车身加速度掉到
+        //        0.19 g，"推过门槛"那条断言当场失败。
+        const float crestLen = 28.f;
+        const float crestHeight = 0.2f;
         std::vector<float> crest(4000, 0.f);
         for (size_t i = 0; i < crest.size(); ++i) {
             const float d = static_cast<float>(i) * step;
-            if (d < 400.f || d > 480.f) continue;
-            const float u = (d - 400.f) / 80.f;            // 0..1
-            crest[i] = 0.405f * (1.f - std::cos(2.f * 3.14159265f * u));
+            if (d < 400.f || d > 400.f + crestLen) continue;
+            const float u = (d - 400.f) / crestLen;            // 0..1
+            crest[i] = 0.5f * crestHeight * (1.f - std::cos(2.f * 3.14159265f * u));
         }
-        const int crestPeaks = countIsolated(bodyAccel(crest), 0.5f, nullptr);
-        check(crestPeaks == 0, "ride: the bump metric ignores a 400 m vertical curve", crestPeaks, 0);
-        // 顺带证明那条竖曲线的加速度确实超过阈值——否则上一条是空断言。
-        const std::vector<float> crestAccel = bodyAccel(crest);
-        float crestMaxG = 0.f;
-        for (float a : crestAccel) crestMaxG = std::max(crestMaxG, std::fabs(a) / 9.81f);
-        check(crestMaxG > 0.8f, "ride: the vertical curve does load the body", crestMaxG, 0.8);
+        const PeakScan crestScan = scanLine(crest);
+        check(crestScan.peaks == 0, "ride: a vertical curve in the residual is under the threshold",
+              crestScan.peaks, 0);
+        check(crestScan.maxAbsG < 0.5f, "ride: a vertical curve does not trip the bump threshold",
+              crestScan.maxAbsG, 0.5);
+
+        // (c) 长段 8 mm 高残差 = 并排走廊压在上面：整段剔除，不算峰。
+        std::vector<float> overlapped(4000, 0.f);
+        for (size_t i = 1500; i < 1900; ++i) overlapped[i] = 0.008f;
+        const PeakScan overlapScan = scanLine(overlapped);
+        check(overlapScan.peaks == 0, "ride: a long overlap is not counted as a bump",
+              overlapScan.peaks, 0);
+        check(overlapScan.other >= 380, "ride: the long overlap is excluded, not ignored",
+              overlapScan.other, 380);
     }
 
-    // --- 扫面：每条走廊、每条固定横向线，沿弧长一个子步走一步 -----------------
+    // --- 扫面：每条走廊、每条横向线，沿弧长一个子步走一步 ----------------------
+    const BodyHandle safetyPlane = track.SafetyPlaneBody();
+
     struct SweepResult {
         int samples = 0;
         int misses = 0;        // 探针没找到面
+        int safety = 0;        // 接触点落在安全平面上（§3.6：那一层只做 bug 网）
         int below = 0;         // 接触点比解析面低超过 5 mm（= 穿透方向）
         int walls = 0;         // 打到墙顶（墙是独立要素，不算地面）
-        int isolated = 0;      // 孤立垂向峰
+        int isolated = 0;      // 超阈值的垂向脉冲（每段算一个）
+        int other = 0;         // 踩在别人的面上（被 scanLine 剔除）
         double distance = 0.0; // 走过的弧长
         float worstBelow = 0.f;
         float worstAbove = 0.f;
-        int unclean = 0;   // 踩到的是别的面（并排走廊/路肩顶），本走廊的残差无从谈起
-        int printed = 0;   // 只报前几个峰的位置（第一现场比总数有用）
+        int printed = 0;       // 只报前几个峰的位置（第一现场比总数有用）
     };
 
     const float staticCompression = cornerMass * 9.81f / springK;
     auto sweep = [&](int ci, float lateralFraction, float speedKmh, SweepResult* out) {
         const TrackCorridor& corridor = track.CorridorAt(ci);
         const float step = speedKmh / 3.6f * dt;
-        // 残差只在"轮子踩的就是本走廊这张面"时才有意义。并排走廊（pit 入口
-        // 贴着主赛道，实测高 9 mm）压在上面时，探针拿最深接触，踩的是**别人**
-        // 那张面——拿本走廊的解析面去减，得到的是两张面的高差，与接缝无关。
-        // 所以按"干净段"切分：干净 = 有接触、不是墙、|残差| ≤ 2 mm（弦高预算
-        // 是 5 mm，实测 0.1 mm；9 mm 那种一眼就是别人的面）。段与段之间不连喂，
-        // 免得在断点处凭空造一个台阶。被剔掉的比例另有断言看着，剔光了会失败。
-        std::vector<float> surface;
-        size_t runStart = 0;
-        size_t sampleIndex = 0;
-        surface.reserve(static_cast<size_t>(corridor.length / step) + 2);
-        auto flushRun = [&]() {
-            if (surface.size() >= 8) {
-                const std::vector<float> accel = bodyAccel(surface);
-                std::vector<size_t> where;
-                out->isolated += countIsolated(accel, 0.5f, &where);
-                for (size_t k = 0; k < where.size() && out->printed < 12; ++k, ++out->printed) {
-                    const size_t at = where[k];
-                    std::printf("[info] bump: ci=%d f=%.2f d=%.0f m  a=%.2f g  residual=%.4f -> %.4f\n",
-                                ci, lateralFraction,
-                                static_cast<double>(runStart + at) * step, accel[at] / 9.81f,
-                                surface[at], surface[at + 1 < surface.size() ? at + 1 : at]);
-                }
-            }
-            surface.clear();
-        };
+        std::vector<float> residual;
+        residual.reserve(static_cast<size_t>(corridor.length / step) + 2);
         for (float d = 0.f; d + step < corridor.length; d += step) {
             const CrossProfile cp = track.BandsAt(ci, d);
-            if (!cp.valid) continue;
-            const float lateral =
-                cp.lateral[0] + lateralFraction * (cp.lateral[kBandBoundaryCount - 1] - cp.lateral[0]);
+            if (!cp.valid) {
+                residual.push_back(std::numeric_limits<float>::quiet_NaN());   // 断线
+                continue;
+            }
+            const float lateral = cp.lateral[0] + lateralFraction * (cp.lateral[kBandBoundaryCount - 1] -
+                                                                   cp.lateral[0]);
             const ProfileHit ph = track.ProfileAt(ci, d, lateral);
-            if (!ph.inside) continue;
+            if (!ph.inside) {
+                residual.push_back(std::numeric_limits<float>::quiet_NaN());   // 断线
+                continue;
+            }
             const Vec3 center = track.PositionAt(ci, d);
             const Vec3 right = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(ci, d)));
-            // 探针球心 = 静态坐姿下的轮心：球底比解析面低一个静态压缩量，于是
-            // 这一点的**穿透量就是压缩量**（Suspension::Step 读的也是这个量）。
-            // 高度取绝对值：ProfileHit::height 就是世界 Y，右侧的 dh 已经含在里面，
-            // 再加一次 center.y 等于把高程算两遍——球底正好落在面上，命中与否
-            // 取决于浮点抖动（实测 1.8% 命中，其余算成"没面"）。
+            // 探针球心 = 静态坐姿下的轮心：球底比解析面低一个静态压缩量，于是这一点的
+            // **穿透量就是压缩量**（Suspension::Step 读的也是这个量）。高度取绝对值：
+            // ProfileHit::height 就是世界 Y，再加一次 center.y 等于把高程算两遍。
             const Vec3 hub{center.x + right.x * ph.lateral,
                            ph.height + vparams.wheelRadius - staticCompression,
                            center.z + right.z * ph.lateral};
             const WheelContact contact = world.ProbeWheel(hub, vparams.wheelRadius, kInvalidBody);
             ++out->samples;
             out->distance += step;
-            ++sampleIndex;
             if (!contact.hit) {
                 ++out->misses;
-                flushRun();
+                residual.push_back(std::numeric_limits<float>::quiet_NaN());
                 continue;
             }
             if (SurfaceFromTag(contact.userData) == SurfaceType::Wall) {
                 ++out->walls;
-                flushRun();
+                residual.push_back(std::numeric_limits<float>::quiet_NaN());
                 continue;
             }
-            const float residual = contact.point.y - ph.height;
-            const float err = -residual;   // 解析面在接触面上方 = 穿透方向
+            if (contact.body == safetyPlane) ++out->safety;
+            const float r = contact.point.y - ph.height;
+            const float err = -r;   // 解析面在接触面上方 = 穿透方向
             if (err > 0.005f) {
                 ++out->below;
                 out->worstBelow = std::max(out->worstBelow, err);
             }
-            out->worstAbove = std::max(out->worstAbove, residual);
-            if (std::fabs(residual) > 0.002f) {
-                ++out->unclean;
-                flushRun();
-                continue;
-            }
-            if (surface.empty()) runStart = sampleIndex;
-            surface.push_back(residual);
+            out->worstAbove = std::max(out->worstAbove, r);
+            residual.push_back(r);
         }
-        flushRun();
+
+        const PeakScan scan = scanLine(residual);
+        out->isolated += scan.peaks;
+        out->other += scan.other;
+        for (size_t k = 0; k < scan.at.size() && out->printed < 12; ++k, ++out->printed) {
+            std::printf("[info] bump: ci=%d f=%.2f d=%.0f m  a=%.2f g  residual=%.4f m\n", ci,
+                        lateralFraction, static_cast<double>(scan.at[k]) * step, scan.accelG[k],
+                        residual[scan.at[k]]);
+        }
     };
 
     SweepResult at250;
@@ -2152,14 +2252,11 @@ int RunRideSweepTest(IPhysicsWorld& world, const Config& config) {
     int lines = 0;
     for (int ci = 0; ci < track.CorridorCount(); ++ci) {
         const TrackCorridor& corridor = track.CorridorAt(ci);
-        // 每条走廊取一条**固定的**横向线范围：扫弧长时横向不动，否则量到的
-        // 高度差里混进了横向变化，接缝就分不出来了。范围取全程都存在的那一段。
-        //
-        // 横向取**带宽比例**而不是绝对偏移：pit 那种楔形走廊（入口宽度从 0 长到
-        // 3 m，见 D-01）根本不存在一条全程都在里面的固定横向线，按绝对偏移扫
-        // 会静默地一格都扫不到。按比例的代价是线会随带宽横向漂移，但带宽变化
-        // 有门禁管着（profile: half width is continuous ≤0.3 m/m），这种漂移是
-        // 平滑的——而这条门禁只数**脉冲**（≤3 个样本），平滑漂移进不去。
+        // 横向取**带宽比例**而不是绝对偏移：pit 那种楔形走廊（入口宽度从 0 长到 3 m，
+        // 见 D-01）根本不存在一条全程都在里面的固定横向线，按绝对偏移扫会静默地
+        // 一格都扫不到。按比例的代价是线会随带宽横向漂移，但带宽变化有门禁管着
+        // （profile: half width is continuous ≤0.3 m/m），这种漂移是平滑的——而这条
+        // 门禁只数脉冲，平滑漂移进不去。
         float widest = 0.f;
         for (float d = 0.f; d < corridor.length; d += 10.f) {
             const CrossProfile cp = track.BandsAt(ci, d);
@@ -2180,7 +2277,7 @@ int RunRideSweepTest(IPhysicsWorld& world, const Config& config) {
                 "%d isolated peaks, %d miss, %d wall, %d on another surface; 300 km/h %d samples "
                 "%d miss, worst below %.4f m above %.4f m\n",
                 track.CorridorCount(), lines, at250.samples, at250.distance, at250.isolated,
-                at250.misses, at250.walls, at250.unclean, at300.samples, at300.misses,
+                at250.misses, at250.walls, at250.other, at300.samples, at300.misses,
                 at300.worstBelow, at300.worstAbove);
     check(at250.samples > 2000, "ride: the wheel swept the surface at 250 km/h", at250.samples,
           2000);
@@ -2191,10 +2288,13 @@ int RunRideSweepTest(IPhysicsWorld& world, const Config& config) {
     check(at300.below == 0, "ride: the wheel never sinks below the road at 300 km/h", at300.below,
           0);
     check(at250.misses == 0, "ride: the wheel never loses the ground at 250 km/h", at250.misses, 0);
-    const double uncleanFraction =
-        at250.samples > 0 ? static_cast<double>(at250.unclean) / at250.samples : 1.0;
-    check(uncleanFraction < 0.2, "ride: the wheel rode its own corridor for the sweep",
-          uncleanFraction, 0.2);
+    const double otherFraction =
+        at250.samples > 0 ? static_cast<double>(at250.other) / at250.samples : 1.0;
+    check(otherFraction < 0.2, "ride: the wheel rode its own corridor for the sweep",
+          otherFraction, 0.2);
+    // §3.6 的语义靠这条守：安全平面只是"几何出 bug 时兜住车"，轮子踩到它就是缺陷。
+    check(at250.safety + at300.safety == 0, "ride: no wheel contact ever reaches the safety plane",
+          at250.safety + at300.safety, 0);
     return failures;
 }
 
@@ -3566,8 +3666,7 @@ int RunSuspensionLimitTest(IPhysicsWorld& world) {
 
 // player car with scripted input and asserts acceleration, braking, steering
 // and reverse. Exits 0 on success, 1 on failure. No window is created, so it
-// runs on locked sessions and in CI. The full suite runs once per physics
-// backend (qu3e, nudge and rush-physics-core must all pass it).
+// runs on locked sessions and in CI.
 // Grid identity: every car must stand on its own grid box, before and after the
 // Enter restart (the restart used to send the whole AI field to slot 1), and the
 // boxes must stay far enough apart that the field does not spawn overlapping.

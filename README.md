@@ -2,7 +2,7 @@
 
 Windows / Linux 局域网多人 F1 风格竞速游戏。纯本地、零外部运行时依赖、双击即玩；主机权威联机，客户端经 UDP 自动发现并用房间码加入。
 
-**技术栈**：C++23 · Raylib · ENet · 自写 4 轮射线悬挂 Simcade 车辆动力学 · 可插拔碰撞后端（qu3e / nudge / RPC）· Rush Engine（异步运行时）· KVRec 落盘。
+**技术栈**：C++23 · Raylib · ENet · 自写 4 轮轮子探针悬挂 Simcade 车辆动力学 · 自有碰撞后端 Rush Physics Core（`rpc*`）· Rush Engine（异步运行时）· KVRec 落盘。
 
 ---
 
@@ -112,7 +112,7 @@ Apex Rush Online/
 ├── rush-engine/             # L2 引擎子模块（C++20 named modules）
 │   ├── modules/             # rush.engine.{core,physics,render,input,events,job,runtime}
 │   ├── src/                 # 实现（含 IPhysicsWorld 三后端适配、input 线程）
-│   └── third_party/         # L1 扁平：exstl · kvrec · qu3e · nudge · rush-physics-core
+│   └── third_party/         # L1 扁平：exstl · kvrec · rush-physics-core
 ├── third_party/enet/        # 局域网可靠 UDP
 ├── tools/                   # mapconv / mapimport、赛道/模型生成脚本
 └── docs/                    # 活动文档（见下）
@@ -136,12 +136,11 @@ Apex Rush Online/
 |------|------|
 | （无） | 正常启动菜单 |
 | `--drive-test` | 无头回归：三后端 flat 稳定性 + 赛道，失败则非 0 退出 |
-| `--engine <qu3e\|nudge\|rpc>` | 只跑一个物理后端（配 `--drive-test` / `--bench`）；RPC 是性能参考后端，迭代用它把 4 min 压到 1.2 s |
 | `--bench [cars]` | 分段计时（默认 100 车），对照异步引擎性能 |
 | `--map <name>` | 门禁/截图换地图（`assets/maps/<name>.rushmap`） |
 | `--jitter-probe` | 已摘除（历史调试）；当前走快照速度外推渲染 |
 
-物理后端由配置 `[physics] engine = qu3e \| nudge \| rpc` 切换（默认 qu3e）。`rpc` 是性能与规模门禁的唯一参考后端；`qu3e`（参考实现）与 `nudge`（引擎内窄相）只做兼容扫描，待 RPC 成熟后下线。
+物理后端只有一个：Rush Physics Core（`rpc*`，本仓 tree 内的第一方 fork）。`IPhysicsWorld` 仍是抽象接口，但**不再为不存在的实现写兼容分支**——qu3e 与 nudge 已按 [docs/track-surface-rework.md](docs/track-surface-rework.md) §4 整体删除。
 
 ---
 
