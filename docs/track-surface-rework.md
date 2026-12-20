@@ -283,7 +283,7 @@
 | G-03b | `ride: the contact surface is the tessellation (chord budget)` | ≤5 mm（= kChordError） | **0.1 mm / 0.1 mm** |
 | G-04 | `ride: no probe ever reaches the safety plane` | 0 次 | 0 / **1** |
 | G-05 | `ride: the wheel never loses the ground at 300 km/h` / `…never sinks below the road…` | 0 次丢面、0 次穿透 | R3 落地：**0 / 0**（两图） |
-| G-06 | `ride: bumps per 100 m at 250 km/h` | >0.5 g 的孤立垂向峰 = 0（每 100 m） | R3 落地：**0**（两图，共 36.8 km 扫面） |
+| G-06 | `ride: bumps per 100 m at 250 km/h` | 每 100 m 超过 0.5 g 的垂向脉冲 = 0（**不是**"孤立峰"：换了残差这个对象之后不需要长度限制，见 R3 落地记录） | R3 落地：**0**（两图，共 36.8 km 扫面） |
 
 三条实现要点（都是踩过才知道的）：
 
@@ -380,7 +380,7 @@ R0 顺手落地的两件事（`git` 里逐位可比）：`Track::CellCornerNorma
 | 删 `RayLength` / `RayHit::inside` / 批射线 | **已做** | `RaycastBatch` 从接口、适配器、场景、BVH、ray index 与测试包装里全部消失 |
 | 标定：静态压缩 = mg/(4k) | **已做**（新门禁 `suspension: static compression is the corner load`） | 实测 0.048 m（四轮），与 750 kg / 38 kN/m 完全一致——换探针没有改变静止高度 |
 | G-05 300 km/h 不断地面 | **已做** | test_circuit 56210 采样 / shanghai 49730 采样，`miss = 0`、`below = 0` |
-| G-06 每 100 m 孤立峰 | **已做** | test_circuit 67450 采样（19517 m）0 峰；shanghai 59675 采样（17267 m）0 峰 |
+| G-06 每 100 m 垂向脉冲 | **已做** | test_circuit 67450 采样（19517 m）0 峰；shanghai 59675 采样（17267 m）0 峰 |
 | 指标自证（合成输入） | **已做** | 2.5 mm 台阶（当年合并平板的缺陷）→ 1 个峰；400 m 半径竖曲线（实测 1.85 g、277 个样本）→ 0 个峰 |
 
 **G-06 的指标在落地时换过对象（不是放宽），生产级审查之后又改了一次计数规则**
@@ -477,7 +477,7 @@ Jolt/PhysX 源码核对（F-06——本轮的设计依据是"球心到三角形�
 | A-05 | 轮子碰撞体（球 → 圆柱）+ 接触驱动悬挂/轮胎力 | P0 | **球体探针已做**（R3：`ProbeWheel`，每轮 2 球，接触驱动弹簧/阻尼/轮胎力）。**余项**：圆柱/凸包窄相；胎宽上 3 球以上的接触面片——2 球在板边上来回取最深会给出一个 3 cm 级的压缩跳变，接触面片能把它抹平。两项都不在 R3 的验收里：圆柱是另一套几何（圆柱 vs 三角），接触面片则要先把"单一压缩量"改成"支撑面"，那是悬挂模型的改动 |
 | A-06 | 三角网格体覆盖平台外地面（≤2 m 加密，严格低于路面；出赛道有地面） | P0 | **已做**（`BuildCollision` 第二张网格：TerrainHeightAt 2 m 采样，走廊包围盒 + 40 m；三条门禁 `ground mesh:` / `ground: every point…` / `ground: follows…` / `ground: never pokes…`） |
 | A-07 | 渲染顶点法线（解析）+ 路面接光 | P0 | **法线已做**（G-02 0.052°/0.028°）；**接光未做**（E-04 真机项，见 §6 R2） |
-| A-08 | 门禁 G-01…G-06 落地 | P0 | **G-01…G-06 全绿**（两图 0 failures）。G-05/G-06 在 R3 落地：300 km/h 扫面 0 丢面 0 穿透；250 km/h 每 100 m 孤立峰 0；两条都用合成输入自证过判别力 |
+| A-08 | 门禁 G-01…G-06 落地 | P0 | **G-01…G-06 全绿**（两图 0 failures）。G-05/G-06 在 R3 落地：300 km/h 扫面 0 丢面 0 穿透；250 km/h 每 100 m 垂向脉冲 0；两条都用合成输入自证过判别力 |
 | A-09 | 高速穿透（CCD / 子步上限） | P1 | **已做**（不是靠 CCD：探针是位姿的纯函数，球心沉到面以下只会让接触更深，所以"跨过 0.35 m 就漏掉地面"这种穿透不存在；300 km/h 实测 0 丢面 0 穿透） |
 | A-12 | shanghai 374.4/957.0 处路面有洞（1454 mm，直穿安全平面） | P0 | **已修**：R1 换网格后该顶点误差 0.0000 m。它原来是合并平板"用超覆盖盖住"的，删掉合并就没了 |
 | A-13 | **开放走廊末样品不落在 length 上**：pit 出口的 `length` 是 700.5 m，末样品在 699.46 m，最后 1.04 m 的格子根本不存在，而 `ProfileAt`/`PositionAt` 在该区间照常给答案——**解析面有、碰撞面没有**，射线直穿安全平面。三条门禁同时指向它 | P0 | **已修**（根因在引擎重采样，不是内容：`Resample` 补末样品到 `length`）。`section: collision matches ProfileAt` 1.6075 → 0.001 m，`seat` 类与 `ride:` 同步转绿 |

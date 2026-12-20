@@ -1928,7 +1928,7 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
 
 // ---- 曲面重做 R3 门禁（docs/track-surface-rework.md §6）----------------------
 //
-// G-05「300 km/h 不断地面」与 G-06「每 100 m 的孤立垂向峰」量的是同一份东西：
+// G-05「300 km/h 不断地面」与 G-06「每 100 m 的垂向脉冲」量的是同一份东西：
 // **轮子沿走廊扫过去时踩到的接触面与解析面差了多少**。
 //
 // 1) 为什么量**残差**（接触面 − 解析面）而不是绝对高度。
@@ -2034,7 +2034,7 @@ int RunRideSweepTest(IPhysicsWorld& world, const Config& config) {
         return count;
     };
 
-    // 一条扫线 -> 孤立峰。残差里 NaN = 断线（缺面/撞墙/剖面外），段与段之间不连喂，
+    // 一条扫线 -> 脉冲。残差里 NaN = 断线（缺面/撞墙/剖面外），段与段之间不连喂，
     // 免得在断点处凭空造一个台阶。
     const float kOtherResidual = 0.002f;   // 2 mm：弦高预算 5 mm、实测 0.1 mm
     const size_t kOtherRun = 20;           // 连续 ≥20 个样本才算"另一位面"
@@ -3977,7 +3977,7 @@ int RunDriveTestBody(Config& config) {
         failures += RunTrackSectionTest(*sectionWorld, config);
     }
 
-    // 5f1) 轮子探针扫过的接触面：G-05 不断地面 + G-06 每 100 m 孤立垂向峰。
+    // 5f1) 轮子探针扫过的接触面：G-05 不断地面 + G-06 每 100 m 垂向脉冲。
     {
         std::unique_ptr<IPhysicsWorld> rideWorld = MakeWorld();
         failures += RunRideSweepTest(*rideWorld, config);
