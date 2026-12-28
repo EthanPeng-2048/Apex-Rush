@@ -1,0 +1,362 @@
+[
+  {
+    "id": "main_grandstand",
+    "local_bbox_m_xyz": [
+      405.16,
+      47.69,
+      59.07
+    ],
+    "triangles": 5140,
+    "budget": 8000,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      405.16,
+      47.69,
+      59.07
+    ],
+    "faces": 5140
+  },
+  {
+    "id": "pit_building",
+    "local_bbox_m_xyz": [
+      331.76,
+      14.75,
+      24.6
+    ],
+    "triangles": 2736,
+    "budget": 8000,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      331.76,
+      14.75,
+      24.6
+    ],
+    "faces": 2736
+  },
+  {
+    "id": "umbrella_stand_a",
+    "local_bbox_m_xyz": [
+      294.19,
+      22.59,
+      39.1
+    ],
+    "triangles": 4592,
+    "budget": 5000,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      294.19,
+      22.59,
+      39.1
+    ],
+    "faces": 4592
+  },
+  {
+    "id": "umbrella_stand_b",
+    "local_bbox_m_xyz": [
+      290.58,
+      19.96,
+      39.1
+    ],
+    "triangles": 4580,
+    "budget": 5000,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      290.58,
+      19.96,
+      39.1
+    ],
+    "faces": 4580
+  },
+  {
+    "id": "grandstand_group_a",
+    "local_bbox_m_xyz": [
+      224.85,
+      25.69,
+      28.75
+    ],
+    "triangles": 1312,
+    "budget": 3000,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      224.85,
+      25.69,
+      28.75
+    ],
+    "faces": 1312
+  },
+  {
+    "id": "glasstower",
+    "local_bbox_m_xyz": [
+      33.07,
+      36.53,
+      33.07
+    ],
+    "triangles": 2224,
+    "budget": 3000,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      33.07,
+      36.53,
+      33.07
+    ],
+    "faces": 2224
+  },
+  {
+    "id": "comms_tower",
+    "local_bbox_m_xyz": [
+      15.84,
+      60.18,
+      22.69
+    ],
+    "triangles": 800,
+    "budget": 2000,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      15.84,
+      60.18,
+      22.69
+    ],
+    "faces": 800
+  },
+  {
+    "id": "race_control",
+    "local_bbox_m_xyz": [
+      17,
+      36,
+      20
+    ],
+    "triangles": 800,
+    "budget": 2000,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      17.0,
+      36.0,
+      20.0
+    ],
+    "faces": 800
+  },
+  {
+    "id": "paddock_complex",
+    "local_bbox_m_xyz": [
+      106.93,
+      13.07,
+      65.94
+    ],
+    "triangles": 628,
+    "budget": 4000,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      106.93,
+      13.07,
+      65.94
+    ],
+    "faces": 628
+  },
+  {
+    "id": "expo_stand",
+    "local_bbox_m_xyz": [
+      308.09,
+      16.58,
+      190.82
+    ],
+    "triangles": 3356,
+    "budget": 4000,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      308.09,
+      16.58,
+      190.82
+    ],
+    "faces": 3356
+  },
+  {
+    "id": "grandstand_group_b",
+    "local_bbox_m_xyz": [
+      237.7,
+      18.05,
+      94.96
+    ],
+    "triangles": 1312,
+    "budget": 2500,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      237.7,
+      18.05,
+      94.96
+    ],
+    "faces": 1312
+  },
+  {
+    "id": "grandstand_group_c",
+    "local_bbox_m_xyz": [
+      260.77,
+      18.45,
+      43.95
+    ],
+    "triangles": 1896,
+    "budget": 2500,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      260.77,
+      18.45,
+      43.95
+    ],
+    "faces": 1896
+  },
+  {
+    "id": "grandstand_group_d",
+    "local_bbox_m_xyz": [
+      129.2,
+      19.09,
+      23.22
+    ],
+    "triangles": 556,
+    "budget": 2000,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      129.2,
+      19.09,
+      23.22
+    ],
+    "faces": 556
+  },
+  {
+    "id": "kart_center",
+    "local_bbox_m_xyz": [
+      61.79,
+      10.74,
+      21.0
+    ],
+    "triangles": 196,
+    "budget": 1500,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      61.79,
+      10.74,
+      21.0
+    ],
+    "faces": 196
+  },
+  {
+    "id": "skybridge",
+    "local_bbox_m_xyz": [
+      153.25,
+      49.27,
+      67.05
+    ],
+    "triangles": 1440,
+    "budget": 1500,
+    "bottom_center": [
+      0,
+      0,
+      0
+    ],
+    "atlas": "2048x2048",
+    "original": true,
+    "winding_consistency": 1.0,
+    "actual_bbox_m_xyz": [
+      153.25,
+      49.27,
+      67.05
+    ],
+    "faces": 1440
+  }
+]

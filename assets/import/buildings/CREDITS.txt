@@ -1,0 +1,15 @@
+main_grandstand | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+pit_building | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+umbrella_stand_a | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+umbrella_stand_b | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+grandstand_group_a | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+glasstower | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+comms_tower | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+race_control | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+paddock_complex | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+expo_stand | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+grandstand_group_b | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+grandstand_group_c | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+grandstand_group_d | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+kart_center | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发
+skybridge | 本项目原创（procedural geometry and albedo） | 未复用参考模型的顶点、UV、贴图或商业品牌 | 用户可用于本项目开源分发

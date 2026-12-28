@@ -1,0 +1,17 @@
+id,legacy_world_x_m,legacy_world_y_m,legacy_world_z_m,local_x_m,local_y_m,local_z_m,orientation_note
+main_grandstand,401,48,140,405.16,47.69,59.07,front_-Z
+pit_building,324,15,97,331.76,14.75,24.60,front_-Z
+umbrella_stand_a,183,23,256,294.19,22.59,39.10,front_-Z
+umbrella_stand_b,190,20,250,290.58,19.96,39.10,front_-Z
+grandstand_group_a,218,26,75,224.85,25.69,28.75,front_-Z
+glasstower,33,37,33,33.07,36.53,33.07,round
+comms_tower,16,60,23,15.84,60.18,22.69,tower
+race_control,17,36,20,17,36,20,original_design
+paddock_complex,101,13,94,106.93,13.07,65.94,local_XZ_swapped_adjust_yaw
+expo_stand,205,17,296,308.09,16.58,190.82,curved_front_toward_arc
+grandstand_group_b,72,18,245,237.70,18.05,94.96,front_-Z
+grandstand_group_c,115,18,249,260.77,18.45,43.95,front_-Z
+grandstand_group_d,90,19,121,129.20,19.09,23.22,front_-Z
+kart_center,62,11,45,61.79,10.74,21.00,front_-Z
+skybridge,67,49,153,153.25,49.27,67.05,local_XZ_swapped_adjust_yaw
+

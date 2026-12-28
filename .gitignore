@@ -25,3 +25,6 @@ config.rushconf
 !assets/maps/*/buildings/**
 !assets/maps/*/props/
 !assets/maps/*/props/**
+# 外购/外包的建筑原型（OBJ+MTL+PNG）。与上面同一类：作者源网格，不是 MSVC 的 *.obj。
+!assets/import/buildings/
+!assets/import/buildings/**
