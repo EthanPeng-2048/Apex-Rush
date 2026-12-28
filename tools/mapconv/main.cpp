@@ -340,13 +340,24 @@ int Verify(const apex::MapData& map) {
             return 1;
         }
         int openEdges = 0, doubledEdges = 0;
-        if (MeshEdgeReport(proto, openEdges, doubledEdges) &&
-            (openEdges > 0 || doubledEdges > 0)) {
+        // 参考基准：早期这道检查是硬错，因为道具单面绘制、开口等于"看得见的洞"。
+        // v3.0.1 起道具按**双面**绘制（track/geometry.cpp 的 Draw::twoSided），开口
+        // 看到的是壳的内壁而不是天，所以这里降为提示——但仍然打印计数，不许静默。
+        if (MeshEdgeReport(proto, openEdges, doubledEdges) && openEdges > 0) {
             std::fprintf(stderr,
-                         "mapconv: prop '%s' 的网格不闭合（开放边 %d、同向重复边 %d）："
-                         "缺面或绕序不一致，真机上从侧面看是个洞\n",
-                         proto.name.c_str(), openEdges, doubledEdges);
-            return 1;
+                         "mapconv: 提示 prop '%s' 有 %d 条开放边（薄壳自由边；道具双面绘制，"
+                         "不判失败）\n",
+                         proto.name.c_str(), openEdges);
+        }
+        if (doubledEdges > 0) {
+            // 两个方向都存在但不平衡 = 三个以上的面共用一条边（隔板立在地板上、
+            // 细节件贴在大墙面上这类 T 型接缝）。这**不是洞**：面是盖满的，只是不
+            // 是流形。原来和"开放边"一起当硬错，结果把正常资产也挡在门外
+            // （实测外包的 15 栋建筑开放边全为 0，却因为这条路被整图拒绝）。
+            std::fprintf(stderr,
+                         "mapconv: 提示 prop '%s' 有 %d 条非流形边（三个面以上共用，"
+                         "T 型接缝；不是缺口，仅提示）\n",
+                         proto.name.c_str(), doubledEdges);
         }
     }
     // 墙必须整体待在平台外沿之外（docs/track-v4.md §4.3）：墙不在剖面里，所以

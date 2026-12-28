@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Authoring tool for the real Shanghai International Circuit (v4 author source).
 
 产物是 **v4 作者源**，直接进 `mapconv`（docs/track-v4.md §4.5）。
@@ -185,23 +185,43 @@ ELEV_KEYS = [
     (4700.0, 5.00), (5000.0, 5.40), (5250.0, 6.20), (5451.24, 8.60),
 ]
 
-# 建筑摆放（proto, d, lateral, yaw_deg, scale, y_offset）。
-# d/lateral 由 OSM 实测换算（维修楼横向 +27…+59、纵向 −322…0；A 看台在维修楼之后）。
+# 建筑摆放（proto, d, lateral, yaw_extra_deg, scale, y_offset）。
+#
+# `d` 是主环弧长（负数 = 起终点线之前），`lateral` 是相对中线的侧向米数。
+# `yaw` **不再手写**：由生成器按该处赛道切线推出来（见下方放置循环），因为 2026-12 这批
+# 外包原型换了交付约定（局部 +X 长轴、正面 −Z），手写角度必然漂。第 4 列只留相对切线的
+# 额外补偿，多数是 0。
 # `y` 是**地形之上的偏移**（引擎：position.y + TerrainHeightAt），不是绝对标高——填绝对
-# 标高会让整栋楼浮起 5–11 m（docs/buildings-shanghai.md 抓到）。原型长边沿本地 X，
-# 摆在赛道 +X 侧要 +90°、−X 侧要 −90°。
+# 标高会让整栋楼浮起 5–11 m（docs/buildings-shanghai.md 抓到）。
+#
+# **本地图的 S/F 线落在维修道中段**（pit span 4900→5600 跨过 d=0），所以主直道是跨 d=0 的：
+# 摆在主直道上的楼用负数 d（等价于 +lap）。第一版把 Expo 看台摆到维修区旁就是这个坑。
 PROPS = [
-    ("pit_building", -161.0, 43.0, 90.0, 1.0, 0.0),
-    ("main_grandstand", -360.0, 78.0, 90.0, 1.0, 0.0),
-    ("control_tower", -40.0, 78.0, 90.0, 1.0, 0.0),
-    ("paddock", -300.0, 130.0, 90.0, 1.0, 0.0),
-    ("north_grandstand", 20.0, -44.0, -90.0, 1.0, 0.0),
-    ("north_grandstand", 140.0, -38.0, -90.0, 1.0, 0.0),
-    ("north_grandstand", 260.0, -32.0, -90.0, 1.0, 0.0),
+    # ---- 维修区簇（起终点线两侧）----
+    ("pit_building", -161.0, 43.0, 0.0, 1.0, 0.0),
+    ("main_grandstand", -360.0, 78.0, 0.0, 1.0, 0.0),
+    ("paddock_complex", -300.0, 132.0, 0.0, 1.0, 0.0),
+    ("glasstower", -250.0, 118.0, 0.0, 1.0, 0.0),
+    ("glasstower", -520.0, 96.0, 0.0, 1.0, 0.0),
+    ("race_control", -40.0, 96.0, 0.0, 1.0, 0.0),
+    ("comms_tower", -600.0, 130.0, 0.0, 1.0, 0.0),
+    ("skybridge", -400.0, 150.0, 0.0, 1.0, 0.0),
+    # ---- 主直道对面 ----
+    ("umbrella_stand_a", 120.0, -62.0, 0.0, 1.0, 0.0),
+    ("umbrella_stand_b", 430.0, -62.0, 0.0, 1.0, 0.0),
+    ("grandstand_group_a", 620.0, -74.0, 0.0, 1.0, 0.0),
+    # ---- 后直道 ----
+    ("expo_stand", 4000.0, 96.0, 0.0, 1.0, 0.0),
+    ("grandstand_group_c", 3620.0, 104.0, 0.0, 1.0, 0.0),
+    ("grandstand_group_b", 4380.0, 108.0, 0.0, 1.0, 0.0),
+    ("grandstand_group_d", 4760.0, 92.0, 0.0, 1.0, 0.0),
+    # ---- 内场装饰 ----
+    ("kart_center", 2400.0, -150.0, 0.0, 1.0, 0.0),
+    # ---- 自建小件（未随外包包交付，仍由 make_sic_buildings.py 生成）----
     ("start_gantry", 6.0, 0.0, 0.0, 1.0, 0.0),
-    ("billboard", 60.0, 24.0, 90.0, 1.0, 0.0),
-    ("billboard", 260.0, -22.0, -90.0, 1.0, 0.0),
-    ("tyre_wall", 330.0, 30.0, 90.0, 1.0, 0.0),
+    ("billboard", 60.0, 24.0, 0.0, 1.0, 0.0),
+    ("billboard", 260.0, -22.0, 0.0, 1.0, 0.0),
+    ("tyre_wall", 330.0, 30.0, 0.0, 1.0, 0.0),
 ]
 
 
@@ -937,12 +957,22 @@ def write_map(check_only=False, no_pit=False):
     if os.path.isdir(prop_dir) and any(f.endswith(".obj") for f in os.listdir(prop_dir)):
         with open(os.path.join(OUT_DIR, "props.csv"), "w", encoding="utf-8", newline="\n") as f:
             f.write("# proto, x, z, y, yaw_deg, scale\n")
-            for (proto, d, lat, yaw, sc, y_off) in PROPS:
+            for (proto, d, lat, yaw_extra, sc, y_off) in PROPS:
                 if not os.path.exists(os.path.join(prop_dir, proto + ".obj")):
                     continue
-                pos, _, rgt = frame_at(dense, d % lap)
+                pos, fwd, rgt = frame_at(dense, d % lap)
                 x = pos[0] + rgt[0] * lat
                 z = pos[1] + rgt[1] * lat
+                # yaw 由切线推：局部 +X 要对齐世界方向 d，则
+                #   local X = (1,0) → (cosθ, −sinθ) = d  ⇒  θ = atan2(d_x, d_z)
+                # 楼在赛道一侧时取"从赛道指向楼"的方向，**正面（局部 −Z）**就自动朝回赛道；
+                # lat == 0 的跨赛道件（发车灯架）取切线方向，长轴自然横跨。
+                if lat == 0.0:
+                    aim = fwd
+                else:
+                    s = 1.0 if lat > 0.0 else -1.0
+                    aim = (s * rgt[0], s * rgt[1])
+                yaw = math.degrees(math.atan2(aim[0], aim[1])) + yaw_extra
                 f.write(f"{proto},{x:.2f},{z:.2f},{y_off:.2f},{yaw:.1f},{sc}\n")
 
     print(f"wrote {OUT_DIR}")
