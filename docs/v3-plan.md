@@ -1,5 +1,9 @@
 # v3 纲领：真实上海国际赛道 + 拟真级车辆动力学 + 欠账清账
 
+长期方向见 [系列设计、阶段验收与品牌迁移](series-plan.md)。近期先按
+[方向核验 §6](track-orientation.md) 与 [v3.0.1 续作](continue-v3.0.1.md)
+收口，再验证跨赛季玩法。下列九项仍是 V3 验收范围，封存试玩版不代表全部达标。
+
 状态：**现行纲领**（2026-12-27 用户裁定）。关联：[track-v4.md](track-v4.md)（几何契约）·
 [track-surface-rework.md](track-surface-rework.md)（总账 A/B/C/D/E/F）· [architecture.md](architecture.md)。
 
