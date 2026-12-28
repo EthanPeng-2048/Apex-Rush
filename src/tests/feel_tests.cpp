@@ -102,6 +102,9 @@ private:
 
 struct Rig {
     IPhysicsWorld& world;
+    // 这台场景里唯一的车参数。Driver 一律用它 Spawn——Rig 拿不到车就没法开，
+    // 于是"忘了传参数就退回 VehicleParams{}"这条路被结构堵死了。
+    VehicleParams car;
     std::vector<BodyHandle> statics;
     bool ok = true;   // 有任何一次静态体创建失败 = 场景没跑起来，不能当成"数很小"
 
@@ -199,7 +202,7 @@ public:
     void Spawn() {
         Transform pose;
         pose.position = {0.f, 0.55f, 0.f};
-        car_.Spawn(rig_.world, pose, VehicleParams{});
+        car_.Spawn(rig_.world, pose, rig_.car);
     }
 
     void DespawnCar() { car_.Despawn(); }
@@ -1085,15 +1088,31 @@ void RunKerb(Rig& rig, MetricSink& sink) {
 int RunFeelSuite(IPhysicsWorld& world, const Config& config, const std::string& outJson) {
     const int hz = std::clamp(config.GetInt("physics", "hz", 240), 60, 1000);
     std::printf("[feel] response quality suite (docs/feel-metrics.md §2)\n");
+    // main_tests 交来的是 MakeWorld()：它只决定后端、不带车参数（drive-test 三张图
+    // 共用它，语义不能动）。手感基线要求"世界 + 车"成对，所以这里用 MakeFeelWorld()
+    // 现造一份，步长也显式给成 1/240。底层那份因此不用——是故意换掉，不是漏了。
+    (void)world;
+    TestWorld test = MakeFeelWorld(SeasonCarParams(config), kDt);
     std::printf("[feel] fixed step 1/240 s; assists/first-party params as shipped\n");
     if (hz != 240) {
         std::printf("[feel] WARN config physics.hz = %d, but the harness world is built at "
-                    "1/240 (MakeWorld()); every number below is at 1/240\n", hz);
+                    "1/240 (MakeFeelWorld); every number below is at 1/240\n", hz);
     }
 
-    world.SetGravity({0.f, -9.81f, 0.f});
-    Rig rig{world};
+    test.world->SetGravity({0.f, -9.81f, 0.f});
+    Rig rig{*test.world, test.car};
     MetricSink sink;
+
+    // 车本身的指纹：两组基线的差别必须能一眼看出是"换了车"还是"改了物理"。
+    const VehicleParams& car = rig.car;
+    sink.Add("Meta.massKg", car.mass);
+    sink.Add("Meta.tyreMuPeakD0", car.frontTire.D0);
+    sink.Add("Meta.tyreFzRefN", car.frontTire.Fz0);
+    sink.Add("Meta.tyreLoadExp", car.frontTire.loadExp);
+    sink.Add("Meta.aeroClA", car.aero.downforceArea);
+    sink.Add("Meta.aeroCdA", car.aero.dragArea);
+    sink.Add("Meta.brakeForceMaxN", car.gearbox.brakeForceMax);
+    sink.Add("Meta.capabilitiesMask", static_cast<float>(car.capabilities));
 
     StepResult step100;
     RunStepSteer(rig, sink, &step100);

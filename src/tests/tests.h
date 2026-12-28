@@ -16,8 +16,25 @@ namespace apex::tests {
 // --- shared harness (test_support.cpp) ---------------------------------------
 // The one collision backend (docs/track-surface-rework.md §4.1). Every gate and
 // every scripted scene runs on it; there is no backend matrix any more.
+// Unchanged on purpose: --drive-test 的三张图共用它，换语义会让门禁数值一起动。
 std::unique_ptr<IPhysicsWorld> MakeWorld();
 std::unique_ptr<IPhysicsWorld> MakeTestWorld(float stepDt);
+
+// 手感/探针类场景要的是"**一台具体的车**跑在一个具体的世界上"，光有世界不够：
+// 调用方只拿到世界就会顺手用 VehicleParams{} 去 Spawn，量出来的是一台游戏里不存在
+// 的原型车（--feel 第一版就是这个错误）。所以这个入口把世界与它的 VehicleParams
+// **成对**返回，而且必须给参数——签名里没有默认值，少传就编译不过。
+// 步长也一起给：Step(dt) 的 dt 是被忽略的，步长只在构造时生效。
+struct TestWorld {
+    std::unique_ptr<IPhysicsWorld> world;
+    VehicleParams car;   // 场景里 Spawn 的唯一参数集，不许再另传 VehicleParams{}
+};
+TestWorld MakeFeelWorld(const VehicleParams& car, float stepDt = 1.f / 240.f);
+
+// 玩家这一季**实际开的那台车**：与游戏同一条链路（VehicleParamsForSeason 读
+// assets/cars/<season>.csv，系统位按赛季闸门拼），不引入任何新的默认值。
+// 链路见 src/game/Game.cpp:274-318。APEX_FEEL_SEASON=2025|2026 可覆盖配置。
+VehicleParams SeasonCarParams(const Config& config);
 
 // --- physics_tests.cpp -------------------------------------------------------
 int RunFlatStabilityTest(IPhysicsWorld& world);

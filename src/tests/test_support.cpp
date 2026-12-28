@@ -1,16 +1,9 @@
 // Shared harness for every apex-tests suite (no game entry point here).
-#include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
-#include <thread>
-#include <unordered_map>
-#include <vector>
 
 #include <rush/rush.h>
 
@@ -37,8 +30,47 @@ namespace apex::tests {
 // every scripted scene below runs on it; there is no backend matrix any more.
 std::unique_ptr<IPhysicsWorld> MakeWorld() { return std::make_unique<RushPhysicsCore>(); }
 
-static std::unique_ptr<IPhysicsWorld> MakeTestWorld(float stepDt) {
+std::unique_ptr<IPhysicsWorld> MakeTestWorld(float stepDt) {
     return std::make_unique<RushPhysicsCore>(stepDt);
+}
+
+TestWorld MakeFeelWorld(const VehicleParams& car, float stepDt) {
+    TestWorld out;
+    out.world = std::make_unique<RushPhysicsCore>(stepDt);
+    out.car = car;
+    return out;
+}
+
+// 玩家这一季实际开的那台车。这里**不实现任何物理决策**，只把游戏的两步照抄一遍：
+//   1. 赛季名由主动空力闸门决定（Game.cpp:275 `cfg.seasonAero ? "2026" : "2025"`），
+//      再由 VehicleParamsForSeason() 读 assets/cars/<season>.csv；
+//   2. 系统位由四个赛季闸门拼（Game.cpp:314-318）。
+// 少了第 2 步，2026 车会带着 2025 的 Drs 位、没有 Ers/ActiveAero，就不是同一台车了。
+VehicleParams SeasonCarParams(const Config& config) {
+    Config cfg = config;   // 覆盖只作用于本地副本，不动调用方的配置
+    if (const char* overrideSeason = std::getenv("APEX_FEEL_SEASON")) {
+        const bool want2026 = std::strcmp(overrideSeason, "2026") == 0;
+        cfg.SetString("season", "drs", want2026 ? "0" : "1");
+        cfg.SetString("season", "active_aero", want2026 ? "1" : "0");
+        cfg.SetString("season", "overtake", want2026 ? "1" : "0");
+        cfg.SetString("season", "ers", want2026 ? "1" : "0");
+        std::printf("[car-data] feel: APEX_FEEL_SEASON=%s overrides the season\n", overrideSeason);
+    }
+
+    const bool activeAero = cfg.GetBool("season", "active_aero", false);
+    const bool overtake = cfg.GetBool("season", "overtake", false);
+    const std::string season = activeAero ? "2026" : "2025";
+    VehicleParams params = VehicleParamsForSeason(season, VehicleParams{});
+
+    params.capabilities = 0u;
+    if (cfg.GetBool("season", "drs", true)) params.capabilities |= VehicleCapability::Drs;
+    if (activeAero) params.capabilities |= VehicleCapability::ActiveAero;
+    if (overtake) params.capabilities |= VehicleCapability::Overtake;
+    if (cfg.GetBool("season", "ers", overtake)) params.capabilities |= VehicleCapability::Ers;
+
+    std::printf("[car-data] feel car = season %s (assets/cars/%s.csv), systems 0x%02x\n",
+                season.c_str(), season.c_str(), static_cast<unsigned>(params.capabilities));
+    return params;
 }
 
 }  // namespace apex::tests
