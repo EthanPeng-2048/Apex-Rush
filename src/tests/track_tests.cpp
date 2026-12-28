@@ -1,5 +1,5 @@
 // Track geometry suites: profile field, section continuity, terrain cover, winding,
-// pit corridor, corridor stack, polyline turn excess.
+// pit corridor, corridor stack, polyline turn excess, lap line.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -2156,6 +2157,118 @@ int RunCorridorStackTest(IPhysicsWorld& world) {
     check(x > 5.f, "stack: car drives under the deck", x, 5.f);
     check(minY > 0.3f, "stack: car never drops through the lower deck", minY, 0.3f);
     car.Despawn();
+    return failures;
+}
+
+// 计时线语义（T25，docs/lap-sim-trace.md §2.4）。
+//
+// 要证的事只有一条：**越线、圈内弧长、发车格读的是地图声明的 lap_line，不是
+// 走廊参数原点 u=0**。所以这里造一张"u=0 不是起终点线"的合成地图（lapLine=300），
+// 并且正反两面都测：
+//   - 越过 u=0（d 从 L−1 跳到 1）**不算**一圈 —— 旧口径正是拿这个当越线；
+//   - 越过 lap_line（d 从 299 跳到 301）才算一圈；
+//   - 倒车过线不算一圈。
+// 判别力：把 LapDistance/CrossedLapLine 换回"d 越过 0"的实现，前两条立刻红。
+int RunLapLineTest(IPhysicsWorld& world) {
+    world.SetGravity({0.f, -9.81f, 0.f});
+
+    int failures = 0;
+    auto check = [&](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] %s (got %.3f, target %.3f)\n", ok ? "PASS" : "FAIL", what, got, want);
+        if (!ok) ++failures;
+    };
+
+    // 合成闭环：半径 150 m 的 12 边形（周长 ≈ 931 m），剖面 6 m 半宽。
+    MapData map;
+    map.materials = DefaultMaterials();
+    ProfileKey key;
+    key.u = 0.f;
+    key.params.halfWidthL = 6.f;
+    key.params.halfWidthR = 6.f;
+    Corridor main;
+    main.name = "main";
+    main.closed = true;
+    for (int i = 0; i < 12; ++i) {
+        const float a = static_cast<float>(i) * (2.f * kPi / 12.f);
+        CorridorPoint p;
+        p.position = {150.f * std::cos(a), 0.f, 150.f * std::sin(a)};
+        main.points.push_back(p);
+    }
+    main.profile.push_back(key);
+    main.lapLine = 300.f;   // ← 线不在原点：300 不是 0 的整数倍，取模也不会归零
+    map.corridors.push_back(main);
+
+    std::string why;
+    if (!ValidateMap(map, why)) {
+        std::printf("[FAIL] laps: synthetic map rejected: %s\n", why.c_str());
+        return failures + 1;
+    }
+
+    // 落盘往返：lap_line 必须过 .rushmap 这一关（v5→v6 就是为它升的版本）。
+    const char* dir = std::getenv("TEMP") ? std::getenv("TEMP") : ".";
+    const std::string path = std::string(dir) + "/apex_lap_line.rushmap";
+    const bool saved = SaveMapToFile(path, map);
+    const MapData reloaded = saved ? LoadMapFromFile(path) : MapData{};
+    if (saved) std::remove(path.c_str());
+    check(saved && reloaded.ok && !reloaded.corridors.empty() &&
+              std::fabs(reloaded.corridors[0].lapLine - 300.f) < 1e-3f,
+          "laps: lap_line survives the file round-trip",
+          reloaded.corridors.empty() ? -1.f : reloaded.corridors[0].lapLine, 300.f);
+
+    Track track;
+    track.BuildOffline(reloaded.ok ? reloaded : map, world);
+    const float L = track.TotalLength();
+    check(L > 800.f, "laps: synthetic loop has a length", L, 800.f);
+    check(std::fabs(track.LapLine() - 300.f) < 0.5f, "laps: lap line comes from the map",
+          track.LapLine(), 300.f);
+
+    // 圈内弧长：以线为原点，且绕得过去（负数要加一整圈）。
+    check(std::fabs(track.LapDistance(300.f)) < 1e-3f, "laps: lap distance is zero on the line",
+          track.LapDistance(300.f), 0.f);
+    check(std::fabs(track.LapDistance(299.f) - (L - 1.f)) < 0.01f,
+          "laps: one metre before the line is near the end of the lap", track.LapDistance(299.f),
+          L - 1.f);
+    check(std::fabs(track.LapDistance(0.f) - (L - 300.f)) < 0.01f,
+          "laps: the corridor origin is mid-lap, not the line", track.LapDistance(0.f), L - 300.f);
+    check(std::fabs(track.LapDistance(L + 305.f) - 5.f) < 0.01f,
+          "laps: lap distance wraps past a full loop", track.LapDistance(L + 305.f), 5.f);
+
+    // 越线：过 u=0 不算圈，过线才算圈，倒车不算圈。
+    check(!track.CrossedLapLine(L - 1.f, 1.f), "laps: crossing the corridor origin is not a lap",
+          track.CrossedLapLine(L - 1.f, 1.f) ? 1.f : 0.f, 0.f);
+    check(track.CrossedLapLine(299.f, 301.f), "laps: crossing the line is a lap",
+          track.CrossedLapLine(299.f, 301.f) ? 1.f : 0.f, 1.f);
+    check(!track.CrossedLapLine(301.f, 299.f), "laps: reversing over the line is not a lap",
+          track.CrossedLapLine(301.f, 299.f) ? 1.f : 0.f, 0.f);
+    check(!track.CrossedLapLine(100.f, 200.f), "laps: driving mid-lap is not a lap",
+          track.CrossedLapLine(100.f, 200.f) ? 1.f : 0.f, 0.f);
+
+    // 发车格：贴着线的上游排（第一圈才不会是"少跑一段"）。
+    const float pole = track.LapDistance(track.ProjectDistance(track.StartPosition(0)));
+    check(L - pole > 3.f && L - pole < 20.f, "laps: pole slot sits just behind the line", L - pole,
+          8.f);
+    const float tail = L - track.LapDistance(track.ProjectDistance(track.StartPosition(19)));
+    check(tail > 150.f && tail < 200.f, "laps: the grid spans 9 m per slot behind the line", tail,
+          179.f);
+
+    // 数据门禁：非法的 lap_line 必须在作者源就被拒绝，而不是悄悄当成 0。
+    {
+        MapData bad = map;
+        bad.corridors[0].lapLine = -5.f;
+        std::string whyNeg;
+        check(!ValidateMap(bad, whyNeg), "laps: a negative lap_line is rejected",
+              ValidateMap(bad, whyNeg) ? 1.f : 0.f, 0.f);
+        bad.corridors[0].lapLine = std::numeric_limits<float>::quiet_NaN();
+        std::string whyNan;
+        check(!ValidateMap(bad, whyNan), "laps: a NaN lap_line is rejected",
+              ValidateMap(bad, whyNan) ? 1.f : 0.f, 0.f);
+        MapData open = map;
+        open.corridors[0].closed = false;
+        std::string whyOpen;
+        check(!ValidateMap(open, whyOpen), "laps: an open corridor cannot carry a lap line",
+              ValidateMap(open, whyOpen) ? 1.f : 0.f, 0.f);
+    }
+
     return failures;
 }
 

@@ -517,6 +517,36 @@ int RunDriveTestBody(Config& config) {
         failures += RunCorridorStackTest(*stackWorld);
     }
 
+    // 5h1) 计时线语义：越线/圈内弧长/发车格读的是地图的 lap_line，不是 u=0。
+    {
+        std::unique_ptr<IPhysicsWorld> lapWorld = MakeWorld();
+        failures += RunLapLineTest(*lapWorld);
+    }
+
+    // 5h2) 本图的计时线和"画出来的那条线"是同一个位置（数据自洽，T25）：
+    //      地图声明 lap_line、markings.csv 画棋盘格、StartPosition 排发车格，
+    //      三处各自独立。上赛曾经只错了其中一处（整体偏 312 m）却全绿，所以
+    //      这里把"它们必须重合"写成门禁。
+    {
+        const Track& track = game.GetTrack();
+        const float total = track.TotalLength();
+        const std::string mapName = config.GetString("race", "map", "test_circuit");
+        const MapData map = LoadMapData(DataPath("assets/maps"), mapName);
+        float checkerErr = -1.f;
+        for (const MarkingSegment& m : map.markings) {
+            if (m.kind != MarkingKind::Checker || m.corridor != 0 || total <= 0.f) continue;
+            const float mid = 0.5f * (m.u0 + m.u1) * total;
+            const float err = std::fabs(mid - track.LapLine());
+            checkerErr = std::min(err, total - err);   // 跨 0 的画法也算近
+        }
+        check(track.LapLine() >= 0.f && track.LapLine() < total,
+              "laps: the declared lap line is inside the loop", track.LapLine(), total);
+        check(checkerErr >= 0.f && checkerErr <= 3.f,
+              "laps: the checker band is painted on the lap line", checkerErr, 0.f);
+        const float pole = total - track.LapDistance(track.ProjectDistance(track.StartPosition(0)));
+        check(pole > 3.f && pole < 20.f, "laps: pole slot is just behind the lap line", pole, 8.f);
+    }
+
     // 5g2) 判罚规则（docs/rules-v3.md §2/§6）：14 条规则 + limits.csv 数据门禁。
     //      每条都自带判别力自证（造违章必须判、造干净必须不判、改门槛必须翻）。
     {

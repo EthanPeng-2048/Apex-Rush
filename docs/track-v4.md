@@ -234,7 +234,7 @@ SurfacePoint Track::SurfacePointAt(const Vec3& worldPos, int corridorId = -1) co
 
 ```
 assets/maps/<map>/
-  centerline.csv            # x, z, y, corridor, closed, terrain_blend
+  centerline.csv            # x, z, y, corridor, closed, terrain_blend[, lap_line_m]
   profile.csv               # corridor, u, key=value ...（关键帧，逐参数继承）
   bands.csv                 # role, material（9 条，顺序即契约；可选，缺省用内置表）
   walls.csv                 # corridor, u0, u1, side, offset, height, thickness, material
@@ -246,6 +246,23 @@ assets/maps/<map>/
 `markings.csv` 是要素表（与 `walls.csv` 同一套区间语义，V4-P2）：`kind` 只有 `solid`
 （单色横带）与 `checker`（起跑格，横向按约 0.55 m 一格交替 `material` / `material2`）；
 `u1 > u0`、不跨收尾段；`lateral0/1` 是米（相对中线），会被钳到该区间的剖面范围内。
+
+`centerline.csv` 的后三列是**走廊级标量**，只在某条走廊的第一行生效：
+`closed`（默认 1）、`terrain_blend`（默认 1）、`lap_line_m`（默认 0）。
+
+```csv
+0.000,0.000,8.600,main,1,1,5133.63
+0.002,10.000,8.606,main,1,1
+```
+
+`lap_line_m` 是**计时线（起终点线）在该走廊弧长上的位置**，与 `u=0` 无关：
+`u=0` 只是参数原点，计时线是赛道上的一个物理特征（真实赛道也有独立的起终点线
+对象）。0 = 线在原点（老地图的行为）；写非 0 就等于声明"越过原点不算一圈"。
+引擎侧只有一处实现：`Track::LapLine / LapDistance / CrossedLapLine`，越线、圈时、
+HUD 进度、发车格、遥测距离轴全部读它。**跟线绑定的东西必须一起搬**（棋盘格标线、
+发车灯架、发车格），否则线在 A 处、装饰在 B 处 —— 上赛就是这么偏了 312 m 而全绿
+的（`docs/lap-sim-trace.md` §2）。`apex-tests --drive-test` 里有一条
+`laps: the checker band is painted on the lap line` 专门守这件事。
 
 ```csv
 main,0.0000,0.0003,checker,-7.5,7.5,marking,marking_dark

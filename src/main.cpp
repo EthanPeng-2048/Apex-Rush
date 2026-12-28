@@ -65,15 +65,19 @@ constexpr float kLapDeltaHi = 2.5f;
 // 了，圈速看不出来，逐点表能看出来。
 //
 //   列           含义
-//   d_m          沿弧长的位置（车头方向，起点 = 起终点线）
+//   d_m          圈内弧长（米，起点 = 计时线 = 地图的 lap_line_m）
 //   v_kmh        该点的剖面速度
 //   a_ms2        相邻样品的速度平方差算出的**实际**纵向加速度
 //   a_avail_ms2  该点引擎全力时的**可用**加速度（已减气动阻力与滚阻）
 //   low_drag     低阻位（2026 的 X 模式 / 2025 的 DRS 区）是否启用
 //   deploy       MGU-K 在这段是否部署
 //
-// 注意：`a_ms2 / a_avail_ms2` 是**模型内部的推力利用率**，不是踏板开度。准静态
-// 剖面里没有踏板这个人造量，别拿它去和真车的 throttle trace 逐点比大小。
+// 注意：
+//   1. `a_ms2 / a_avail_ms2` 是**模型内部的推力利用率**，不是踏板开度。准静态
+//      剖面里没有踏板这个人造量，别拿它去和真车的 throttle trace 逐点比大小。
+//   2. d_m 的零点来自地图的 `lap_line_m`，不是走廊原点。上赛两者差 312 m，
+//      旧版直接把剖面弧长写进 d_m，于是和真实遥测总差一个常数（docs/lap-sim-trace.md §2）。
+//      样品按圈内弧长重排，所以 d_m 单调递增、在 0 处就是起终点线。
 std::string TracePathForCar(const std::string& base, const std::string& car) {
     const size_t sep = base.find_last_of("/\\");
     const size_t dot = base.find_last_of('.');
@@ -83,20 +87,32 @@ std::string TracePathForCar(const std::string& base, const std::string& car) {
     return base.substr(0, dot) + "_" + car + base.substr(dot);
 }
 
-bool WriteLapTrace(const std::string& path, const LapSimResult& res) {
+bool WriteLapTrace(const std::string& path, const LapSimResult& res, const Track& track) {
     std::FILE* f = std::fopen(path.c_str(), "wb");
     if (f == nullptr) return false;
     std::fprintf(f, "d_m,v_kmh,a_ms2,a_avail_ms2,low_drag,deploy\n");
     const std::vector<LapSimSegment>& prof = res.profile;
-    for (size_t i = 0; i < prof.size(); ++i) {
-        const size_t j = (i + 1) % prof.size();
+    const size_t n = prof.size();
+    // 从"计时线之后的第一个样品"开始，绕一圈写出去：d_m 才是单调的圈内弧长。
+    size_t first = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (prof[i].distance >= track.LapLine()) {
+            first = i;
+            break;
+        }
+    }
+    for (size_t k = 0; k < n; ++k) {
+        const size_t i = (first + k) % n;
+        const size_t j = (i + 1) % n;
         // 间距用剖面自己的弧长差（末点回接到 trackLength，不假设等差）。
-        const float ds = (j == 0) ? (res.trackLength - prof[i].distance + prof[j].distance)
-                                  : (prof[j].distance - prof[i].distance);
+        const float ds = (j == 0 || prof[j].distance < prof[i].distance)
+                             ? (res.trackLength - prof[i].distance + prof[j].distance)
+                             : (prof[j].distance - prof[i].distance);
         const float v0 = prof[i].speed;
         const float v1 = prof[j].speed;
         const float a = ds > 1e-3f ? (v1 * v1 - v0 * v0) / (2.f * ds) : 0.f;
-        std::fprintf(f, "%.2f,%.4f,%.4f,%.4f,%d,%d\n", static_cast<double>(prof[i].distance),
+        std::fprintf(f, "%.2f,%.4f,%.4f,%.4f,%d,%d\n",
+                     static_cast<double>(track.LapDistance(prof[i].distance)),
                      static_cast<double>(v0 * 3.6f), static_cast<double>(a),
                      static_cast<double>(prof[i].availAccel), prof[i].lowDrag ? 1 : 0,
                      prof[i].deploy ? 1 : 0);
@@ -190,7 +206,7 @@ int RunLapSimCommand(Config& config, const std::string& carFilter,
 
         if (!tracePath.empty()) {
             const std::string p = TracePathForCar(tracePath, win.car);
-            if (!WriteLapTrace(p, res)) {
+            if (!WriteLapTrace(p, res, track)) {
                 std::printf("[lap-sim] FAIL trace car=%s: cannot write '%s'\n", win.car,
                             p.c_str());
                 ++failures;

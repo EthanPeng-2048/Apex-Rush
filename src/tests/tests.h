@@ -57,6 +57,8 @@ int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config);
 int RunTrackWindingTest(IPhysicsWorld& world);
 int RunPitCorridorTest(IPhysicsWorld& world, const Config& config);
 int RunCorridorStackTest(IPhysicsWorld& world);
+// 计时线语义：越线/圈内弧长/发车格读地图的 lap_line，不读走廊原点（T25）。
+int RunLapLineTest(IPhysicsWorld& world);
 
 // --- rules_tests.cpp ---------------------------------------------------------
 int RunDrsZoneTest();

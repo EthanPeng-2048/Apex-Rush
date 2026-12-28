@@ -9,10 +9,10 @@
     python tools/lapsim_trace.py .verify/trace_2025.csv
     python tools/lapsim_trace.py .verify/trace_2025.csv --json .verify/lapsim_2025.json
 
-坐标系：我们的 d=0 来自地图中线的起点；真实遥测的 d=0 来自计时线。两者差一个
-**常数偏移**（实测约 290 m，见 docs/lap-sim-trace.md）。所以对照不能拿"同号距离"
-硬比，必须先用不变量（弯位序列）把两条轴对齐，再比速度。本工具默认自动对齐，
-并把求出的偏移打印出来 —— 偏移本身就是要被观察的量之一。
+坐标系：trace 的 d_m 现在从**计时线**起算（引擎按地图的 `lap_line_m` 重排过），
+真实遥测的 d 也从计时线起算，所以两条轴已经是同一个零点。本工具仍然做一次自动
+对齐并把求出的偏移打印出来 —— 偏移本身就是要被观察的量之一：它现在应当是
+±20 m 量级（实测 +21 m，来源见 docs/lap-sim-trace.md §2.5；T25 之前是 −297 m）。
 """
 
 from __future__ import annotations

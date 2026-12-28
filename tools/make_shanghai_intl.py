@@ -194,8 +194,14 @@ ELEV_KEYS = [
 # `y` 是**地形之上的偏移**（引擎：position.y + TerrainHeightAt），不是绝对标高——填绝对
 # 标高会让整栋楼浮起 5–11 m（docs/buildings-shanghai.md 抓到）。
 #
-# **本地图的 S/F 线落在维修道中段**（pit span 4900→5600 跨过 d=0），所以主直道是跨 d=0 的：
-# 摆在主直道上的楼用负数 d（等价于 +lap）。第一版把 Expo 看台摆到维修区旁就是这个坑。
+# **起点线专属件**：它们画的就是那条线，所以 d 不写死，一律贴在计时线上
+# （`lap_line`）。线一改它们必须跟着走 —— 否则线在 5139 m、灯架还杵在 312 m 外。
+LINE_BOUND_PROPS = ("start_gantry",)
+
+# 本地图的**主直道跨 d=0**（走廊参数原点就落在主直道上），所以摆在那条直道上的
+# 楼用负数 d（等价于 +lap）。第一版把 Expo 看台摆到维修区旁就是这个坑。
+# 起终点线不在这里：它在 lap_line（≈5139 m），落在维修道区间（4900 → 149，跨 d=0）
+# 里面 —— 也就是说"u=0 是 S/F"这个旧假设既错、又被这批负数 d 掩盖了 312 m。
 PROPS = [
     # ---- 维修区簇（起终点线两侧）----
     ("pit_building", -161.0, 43.0, 0.0, 1.0, 0.0),
@@ -218,7 +224,7 @@ PROPS = [
     # ---- 内场装饰 ----
     ("kart_center", 2400.0, -150.0, 0.0, 1.0, 0.0),
     # ---- 自建小件（未随外包包交付，仍由 make_sic_buildings.py 生成）----
-    ("start_gantry", 6.0, 0.0, 0.0, 1.0, 0.0),
+    ("start_gantry", 0.0, 0.0, 0.0, 1.0, 0.0),   # d 被 LINE_BOUND_PROPS 覆盖
     ("billboard", 60.0, 24.0, 0.0, 1.0, 0.0),
     ("billboard", 260.0, -22.0, 0.0, 1.0, 0.0),
     ("tyre_wall", 330.0, 30.0, 0.0, 1.0, 0.0),
@@ -296,7 +302,7 @@ def rotate_to_origin(pts, d_sf, step):
     phi = math.atan2(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
     ca, sa = math.cos(phi), math.sin(phi)
     ox, oz = pts[0]
-    return [((x - ox) * ca - (z - oz) * sa, (x - ox) * sa + (z - oz) * ca) for x, z in pts]
+    return [((x - ox) * ca - (z - oz) * sa, (x - ox) * sa + (z - oz) * ca) for x, z in pts], i0
 
 
 def smooth_closed(pts, passes, half, lam):
@@ -329,7 +335,15 @@ def build_geometry():
     _, _, raw_total = arc_lengths(dense)
     scale = LAP_TARGET / raw_total
     dense = [(x * scale, z * scale) for x, z in dense]
-    return rotate_to_origin(dense, 312.0 * scale, DENSE_STEP)
+    dense, i0 = rotate_to_origin(dense, 312.0 * scale, DENSE_STEP)
+    # 计时线（S/F）**就是 OSM 折线的起点** —— 旋转前 index 0 那个点，也是上面
+    # `312.0` 把世界挪开之前的原点。旋转后它落在 index n−i0 上，所以它的弧长
+    # 直接从那根弧长表读出来，**不写常数**：rotate_to_origin 把切点四舍五入到
+    # 采样点上，真实切点并不是整 312.0 m（差几十厘米，正是 docs/lap-sim-trace.md
+    # §2.1 里 312.0 与 312.1 那 0.1 m 的来源）。
+    s, _, _ = arc_lengths(dense)
+    lap_line = 0.0 if i0 == 0 else s[len(dense) - i0]
+    return dense, lap_line
 
 
 _GEOM = {}
@@ -337,9 +351,10 @@ _GEOM = {}
 
 def geom():
     if not _GEOM:
-        dense = build_geometry()
+        dense, lap_line = build_geometry()
         s, seg, total = arc_lengths(dense)
-        _GEOM.update(dense=dense, s=s, total=total, k=curvature_closed(dense, DENSE_STEP, 4.0))
+        _GEOM.update(dense=dense, s=s, total=total, lap_line=lap_line,
+                     k=curvature_closed(dense, DENSE_STEP, 4.0))
     return _GEOM
 
 
@@ -722,6 +737,9 @@ def write_map(check_only=False, no_pit=False):
     g = geom()
     dense, s_dense, total = g["dense"], g["s"], g["total"]
     lap = LAP_TARGET
+    # 计时线：地图显式声明（centerline.csv 第 7 列 → 引擎 Corridor::lapLine），
+    # 因为 u=0 不是 S/F。谁跟线绑定（棋盘格 / 发车灯架 / 引擎的发车格）就用它。
+    lap_line = g["lap_line"]
     params = build_params_fn(lap)
     span = pit_span(lap)
 
@@ -769,9 +787,12 @@ def write_map(check_only=False, no_pit=False):
 
     # centerline.csv
     with open(os.path.join(OUT_DIR, "centerline.csv"), "w", encoding="utf-8", newline="\n") as f:
-        f.write("# x, z, y, corridor, closed, terrain_blend  (SIC, OSM-derived shape, ODbL)\n")
+        f.write("# x, z, y, corridor, closed, terrain_blend[, lap_line_m]  (SIC, OSM-derived shape, ODbL)\n")
+        f.write("# lap_line_m 只在走廊第一行生效：u=0 **不是**起终点线（差 312 m，"
+                "docs/lap-sim-trace.md §2.4）。\n")
         for (d, x, z) in knots:
-            f.write(f"{x:.3f},{z:.3f},{elevation(d, lap):.3f},main,1,1\n")
+            extra = f",{lap_line:.2f}" if d == knots[0][0] else ""
+            f.write(f"{x:.3f},{z:.3f},{elevation(d, lap):.3f},main,1,1{extra}\n")
         for (d, x, z) in pit_knots:
             f.write(f"{x:.3f},{z:.3f},{elevation(d % lap, lap) + PIT_EDGE_DH - PIT_DROP:.3f},"
                     f"pit,0,1\n")
@@ -838,10 +859,11 @@ def write_map(check_only=False, no_pit=False):
         if not no_pit:
             f.write(f"pit_speed,{0.02:.4f},{0.98:.4f},pit\n")
 
-    # markings.csv（起终点棋盘格）
+    # markings.csv（起终点棋盘格：贴在计时线上，不是 u=0）
     with open(os.path.join(OUT_DIR, "markings.csv"), "w", encoding="utf-8", newline="\n") as f:
         f.write("# corridor, u0, u1, kind, lateral0, lateral1, material[, material2]\n")
-        f.write(f"main,0,{1.6 / lap:.9g},checker,{-7.0},{7.0},marking,marking_dark\n")
+        f.write(f"main,{lap_line / lap:.9g},{(lap_line + 1.6) / lap:.9g},checker,"
+                f"{-7.0},{7.0},marking,marking_dark\n")
 
     # materials.csv（与内置表同 id 显式写出）
     with open(os.path.join(OUT_DIR, "materials.csv"), "w", encoding="utf-8", newline="\n") as f:
@@ -960,6 +982,8 @@ def write_map(check_only=False, no_pit=False):
             for (proto, d, lat, yaw_extra, sc, y_off) in PROPS:
                 if not os.path.exists(os.path.join(prop_dir, proto + ".obj")):
                     continue
+                if proto in LINE_BOUND_PROPS:
+                    d = lap_line   # 见 PROPS 上方：起点线专属件贴在计时线上
                 pos, fwd, rgt = frame_at(dense, d % lap)
                 x = pos[0] + rgt[0] * lat
                 z = pos[1] + rgt[1] * lat

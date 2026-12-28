@@ -1469,9 +1469,10 @@ void Game::UpdateRace(float dt) {
         const VehicleState& state = racer.vehicle.State();
         const float d = track_.ProjectDistance(state.transform.position, racer.lapDistance);
 
-        // Lap crossing: distance wrapped past the line.
+        // Lap crossing: distance wrapped past the line. 计时线由地图声明
+        // （`lap_line`），不等于走廊原点 —— 判据只走 Track::CrossedLapLine。
         const float prev = racer.lapDistance;
-        if (prev > track_.TotalLength() * 0.75f && d < track_.TotalLength() * 0.25f) {
+        if (track_.CrossedLapLine(prev, d)) {
             ++racer.lap;
             if (racer.lap > 0) {
                 const float lapTime = raceClock_ - racer.currentLapStart;
@@ -1510,7 +1511,10 @@ void Game::UpdateRace(float dt) {
             }
         }
         racer.lapDistance = d;
-        racer.progress = static_cast<float>(racer.lap) + d / std::max(1.f, track_.TotalLength());
+        // 进度以计时线为原点：progress - lap 就是"本圈已跑的比例"（HUD 小地图的
+        // arcFrac 与名次排序都直接读它，所以它必须与越线判据同一个零点）。
+        racer.progress = static_cast<float>(racer.lap) +
+                         track_.LapDistance(d) / std::max(1.f, track_.TotalLength());
 
         // Off-track / flipped safety reset (simcade recovery). A car lying on
         // its roof or side has no wheel contact and would otherwise be stuck;

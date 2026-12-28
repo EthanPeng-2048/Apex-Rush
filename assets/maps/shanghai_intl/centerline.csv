@@ -1,5 +1,6 @@
-# x, z, y, corridor, closed, terrain_blend  (SIC, OSM-derived shape, ODbL)
-0.000,0.000,8.600,main,1,1
+# x, z, y, corridor, closed, terrain_blend[, lap_line_m]  (SIC, OSM-derived shape, ODbL)
+# lap_line_m 只在走廊第一行生效：u=0 **不是**起终点线（差 312 m，docs/lap-sim-trace.md §2.4）。
+0.000,0.000,8.600,main,1,1,5133.63
 0.002,10.000,8.606,main,1,1
 0.012,20.000,8.625,main,1,1
 0.030,30.000,8.655,main,1,1

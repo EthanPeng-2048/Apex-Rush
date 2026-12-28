@@ -1174,8 +1174,9 @@ void Game::LanClientSimTick(float frameDt) {
                                                    player.lapDistance);
             const float prev = player.lapDistance;
             player.lapDistance = d;
-            const float total = track_.TotalLength();
-            if (total > 1.f && prev > total * 0.75f && d < total * 0.25f) {
+            // 越线判据只有一处真源（Track::CrossedLapLine），这里也一样：计时线
+            // 不等于走廊原点（上赛差 312 m），不能再拿 0.75L/0.25L 顶替。
+            if (track_.CrossedLapLine(prev, d)) {
                 ++player.lap;
             }
         }

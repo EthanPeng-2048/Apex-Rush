@@ -4,7 +4,7 @@
 产物是 **v4 作者源**，直接进 `mapconv`（不再有 track.csv/sections.csv，也不需要
 `--upgrade`）：docs/track-v4.md §4.5。
 
-    centerline.csv   x, z, y, corridor, closed, terrain_blend
+    centerline.csv   x, z, y, corridor, closed, terrain_blend[, lap_line_m]
     profile.csv      corridor, u, key=value ...   （剖面参数场的关键帧）
     bands.csv        role, material               （9 条，顺序即契约）
     walls.csv        corridor, u0, u1, side, offset, height, thickness, material

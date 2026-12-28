@@ -107,11 +107,68 @@ GPS 采样精度内）。但**不能只改这一个数**：改了它，整个世
 征、不是参数原点"本来就是更正确的模型。代价是 `u=0` 不再等于 S/F —— 这一条必须
 写进地图 README，否则下一个人一定会踩。
 
-验收判据（T25）：
-1. `props.csv` / `walls.csv` / `terrain.csv` / `bands.csv` 逐字节不变；
-2. 新地图 `--lap-sim -trace` 的逐弯对照偏移变成 ~0（现在 −297 m）；
+验收判据（T25，已实施，结果见 §2.5）：
+1. `walls.csv` / `terrain.csv` / `bands.csv` 逐字节不变；`props.csv` **只有
+   `start_gantry` 一行**变（灯架画的就是那条线，必须跟着走）；
+2. 新地图 `--lap-sim-trace` 的逐弯对照偏移从 −297 m 收到 ±20 m 量级；
 3. 圈速窗口仍然 PASS（换起点不改闭环，时间应当只差 0.01 s 量级）；
-4. `apex-tests --drive-test --map shanghai_intl` 的 5 条红门禁数值不变。
+4. `apex-tests --drive-test --map shanghai_intl` 的 5 条红门禁数值一字不变。
+
+### 2.5 实施结果（v3.0.1 T25）
+
+数据面（`tools/make_shanghai_intl.py`）：
+- `centerline.csv` 第 7 列 `lap_line_m` = **5133.63**（生成器算出来的，不是手写常数）；
+- `markings.csv` 的棋盘格搬到 `u = 5133.63/5451.24`；
+- `props.csv` 的 `start_gantry` 从 `d=0` 搬到 `d=5133.63`（`LINE_BOUND_PROPS`：
+  画的就是那条线的件不许写死 d）；
+- `walls/terrain/bands/profile/zones/materials/environment.csv` 逐字节未动。
+
+引擎面：`Corridor::lapLine`（`centerline.csv` 第 7 列 → `.rushmap` **format_version 6**）
+→ `Track::LapLine / LapDistance / CrossedLapLine`。所有"越线/圈时/进度/发车格/遥测轴"
+只走这三个函数；`Game.cpp` 与 `LanGame.cpp` 里原本各写一份的 `prev > 0.75L && d < 0.25L`
+删掉了（那是同一个语义的两份实现，AP-01）。
+
+四条判据实测：
+
+| 判据 | 结果 |
+|---|---|
+| 1 | `git diff` 只有 `centerline.csv`(2 行) / `markings.csv`(1 行) / `props.csv`(1 行) |
+| 2 | 逐弯偏移 **−297 m → +21 m**（九个弯心逐一同号同量，纯轴偏移） |
+| 3 | 2025 **1:30.454** / 2026 **1:32.670**，与改动前**逐位相同** |
+| 4 | 0.0129 / 0.0065 / 0.8976 / 1.0000 / 0.372，**一字未变** |
+
+`--lap-sim-trace` 的 `d_m` 也改成从计时线起算并把样品重排成单调（原来的列注释写的
+就是"起点 = 起终点线"，但代码写的是走廊弧长 —— 注释是对的，代码是错的）。
+
+#### 那 312 其实是 317.6 —— 生成器里还有第二个错
+
+按"计时线 = OSM way 的起点"实现时，量出来的不是 312.0 而是 **317.6 m**：
+`rotate_to_origin(pts, d_sf, step)` 用 `i0 = round(d_sf / step)` 把切点**吸到采样点**
+上，可 `d_sf` 是缩放后的米数、`step` 却是缩放前的 0.5 —— 两个单位不一致，于是
+`i0=624` 对应的真实弧长是 317.6 m。也就是说这个世界的 `u=0` 一直被转了 317.6 m，
+而不是作者以为的 312.0 m。**这不影响任何物理位置**（所有数据都以 `u=0` 为基准写的，
+一起转就都自洽），只影响"OSM 起点到 u=0 有多远"这个数。
+
+于是同一条线有三个估计值：
+
+| 来源 | 线在 u=0 之**前**多少米 | 独立性 |
+|---|---|---|
+| OSM way 起点 | **317.6** | 开放数据，可复核（`centerline.csv` 一读就有） |
+| 发夹圈内比例（§2.1） | 312.1 | F1 GPS，分辨率 ±30 m |
+| 逐弯轴偏移 | 296.6 | 依赖我方弯心与真车弯心逐一同位 |
+
+三者互差 21 m（0.4% 圈长）。**取 OSM 起点**：它是唯一不依赖 F1 遥测、也不依赖我们
+自己模型的量，且与另外两个估计都在 21 m 内。剩下那 +21 m 残差记在这里、不拿常数
+去凑（AP-03/AP-05）：它小于参考轴的自身不确定度（250 km/h 下 0.3 s 的积分起点误差
+就是 21 m），换谁都没法在这个量级上分辨。
+
+#### 新增的两条门禁
+
+- `apex-tests --drive-test`：`laps: the checker band is painted on the lap line`
+  （数据自洽：声明的线 vs 画出来的棋盘格 vs 发车格），以及 17 条 `laps:` 合成地图判据
+  （越原点不算圈 / 越线才算圈 / 倒车不算圈 / 非法 `lap_line` 必须拒绝）；
+- `apex-tests` 的 `laps: lap_line survives the file round-trip`：`.rushmap` 版本升到 6
+  以后，`lap_line` 必须过得了序列化这一关（旧文件被明确拒绝，不静默当 0）。
 
 ## 3. 逐弯对照（2025，当前状态）
 
