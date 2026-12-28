@@ -15,6 +15,7 @@
 | 事项 | 位置 |
 |---|---|
 | v3 纲领与阶段 | `docs/v3-plan.md` |
+| **v3.0.1 续作清单（重启/换手后从这里接）** | `docs/continue-v3.0.1.md` |
 | 物理拟真规格（两套车真实参数 + 圈速标尺） | `docs/physics-v3.md` |
 | 判罚规则（14 条 + 21 条门禁） | `docs/rules-v3.md` |
 | 赛道现状与门禁诊断 | `docs/shanghai-intl-status.md` |

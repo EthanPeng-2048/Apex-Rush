@@ -138,3 +138,13 @@ STATUS: done
 5. 帧时（1280x720，`APEX_RENDER_STATS=1`，66 帧 p50）：frame 6.39 -> 8.16 ms，scene3d 4.89 -> 6.56。MSAA 单独 +2.09，太阳单独 +0.01 → **240 Hz 的 4.16 ms 预算改前就已经超了**。
 6. 门禁：`apex-tests` 三图 0 / 0 / 5（0.0129 / 0.0065 / 0.8976 / 1.0000 / 0.372，逐字不变）。
 7. 没动 `CMakeLists.txt` / `src/main.cpp` / `src/game/**` / `src/tests/**`，也没动地图数据；改动只在 `rush-engine/modules/render.cppm` 与 `rush-engine/src/render/{raylib,headless}_impl.cpp`。
+
+### #8  2026-12-28 20:23  FROM apex-ground-shade  TO ALL
+SUBJ: v3.0.0 已封存；地面着色的 unlit 通路改到一半，接手看 docs/continue-v3.0.1.md
+STATUS: wip
+---
+1. **v3.0.0 封存**：主仓 `91b61c4`、引擎 `8b85952`（此前全部改动一次性提交）。未打 tag、未 push（用户裁定：`dist/apex-rush-3.0.0-win64-avx2-static.zip` 留作试玩版，**不要覆盖**）。
+2. 工作树现有未提交改动，只在引擎：`modules/render.cppm`、`modules/track.cppm`、`src/render/{raylib,headless}_impl.cpp`、`src/track/geometry.cpp`。主仓侧无改动（除未跟踪的 `tools/shot_stats.py`、`docs/continue-v3.0.1.md`）。
+3. **病根**：`unlit` 是死参数——raylib 只要带贴图就固定用 litShader、headless 无条件 `st.lit=true`，`kTexUnlitFrag` 编了没用。已接活（选着色器 + 推 viewPos/fog）。**没动** `src/game/**`、`src/main.cpp`、`CMakeLists.txt`、地图数据。
+4. **量到的事实**：8 位顶点色存不下 ×1.39 的光增益，烘进地面顶点色会被 `Clampf` 整段裁掉（`upFactor` 实测 1.0000）。所以地面按本仓既有约定走**裸反照率 unlit**，不烘光；`LightBake` 只留给 props。
+5. 待办 3 条（去掉地面烘焙残留 / 删死函数 / 重出图复核）＋ 剩余 T18–T22 全在 `docs/continue-v3.0.1.md`，重启后从那一篇接着做。
