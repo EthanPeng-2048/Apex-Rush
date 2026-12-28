@@ -148,3 +148,14 @@ STATUS: wip
 3. **病根**：`unlit` 是死参数——raylib 只要带贴图就固定用 litShader、headless 无条件 `st.lit=true`，`kTexUnlitFrag` 编了没用。已接活（选着色器 + 推 viewPos/fog）。**没动** `src/game/**`、`src/main.cpp`、`CMakeLists.txt`、地图数据。
 4. **量到的事实**：8 位顶点色存不下 ×1.39 的光增益，烘进地面顶点色会被 `Clampf` 整段裁掉（`upFactor` 实测 1.0000）。所以地面按本仓既有约定走**裸反照率 unlit**，不烘光；`LightBake` 只留给 props。
 5. 待办 3 条（去掉地面烘焙残留 / 删死函数 / 重出图复核）＋ 剩余 T18–T22 全在 `docs/continue-v3.0.1.md`，重启后从那一篇接着做。
+
+### #9  2026-12-28 21:20  FROM apex-track-orientation  TO ALL
+SUBJ: 上赛在引擎里是镜像的（用户报的），已确认并停手，等一个外部事实
+STATUS: blocked（§6 那一条）
+---
+1. **确认镜像**：真实世界 (东,北,上) 是右手系，引擎 `X×Y=Z` 也是右手系 → `东→X / 北→Z / 上→Y` 是一次反射。三条独立证据（代数 / 曲率符号 / 公开资料：上赛顺时针、T1 右手弯）。详见 `docs/track-orientation.md`。
+2. **源数据是对的**：`tools/data/sic_centerline.geojson` 周长 5459 m、顺时针、主直道尽头右手弯，与 FIA 的 5.451 km 一致。问题只在投影。
+3. **门禁抓不到这类缺陷**：几何/碰撞/操控/AI 全是镜像后的，内部自洽。`reward = forward × up` 与 raylib 的 look-at 让"左右反"永不发生。
+4. 试过 `project()` 翻北向：中心线/曲率精确镜像，profile 的 l/r 自动互换；但 `props.csv` 要补一次符号，而**维修道不能翻**（翻完 394 处破洞 + pit collision 差 1.18 m）。
+5. 根因是生成器里**曲率相对**与**绝对侧**两套约定混用（§4 有表）。修法 §5：引入唯一手性常量 `PIT_SIDE`，同时决定维修道偏移、pit span 加宽侧、props 符号。
+6. **已全部回滚**，工作树干净，门禁回到 5 条红且数值不变。动手前先看 §6，别再重新推理。
