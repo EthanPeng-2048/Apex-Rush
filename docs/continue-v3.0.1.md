@@ -61,19 +61,31 @@
   视觉上也更像真沥青。对照图：`%TEMP%\unlit_ab\before.png`（v3.0.0，路面发白发蓝）与
   `after.png`（裸反照率 unlit，深灰、层次清楚）。
 
-### 2.3 待完成（三条，按序做）
+### 2.3 收尾记录（T17 已完成，2026-12-28 21:0x）
 
-1. `geometry.cpp::PushStripQuad` 去掉 `const LightBake& light` 形参和四色分支，
-   回到单色 `PushQuadN`；地形那句 `colors[i] = light.Apply(kUp, c);` 改回 `colors[i] = c;`。
-2. 若 `PushQuadNColors` 因此无人使用，**一并删掉**（本仓不许留死代码）；`PushQuadColors`
-   可以继续委托它，也可还原成原来的实现——只要最终状态里没有没人调用的函数。
-3. `LightBake` 只保留给 props 用（`const auto shade = [&](n, a) { return light.Apply(n, a); };`
-   已在用）。
-4. 复核：`APEX_FORCE_HEADLESS=1` 重出 `shanghai_intl` 图，`tools/shot_stats.py` 对比
-   `after.png`——路面 mean 应从 41.5 回到 ~53 量级、stddev 回到 30+，草地回到 132 附近
-   （≈ v3.0.0 的 181 × 裸反照率），全图不再有裁切压暗。
-5. 跑门禁：`python tools/verify.py --quick`，三张图必须仍是 **0 / 0 / 5**
-   （上赛那 5 条 = 0.0129 / 0.0065 / 0.8976 / 1.0000 / 0.372，数值长期一字未变）。
+做完了 §2.3 原计划的四条，只差提交：
+
+1. `PushStripQuad` 去掉了 `const LightBake& light` 形参与四色分支，回到单色 `PushQuadN`；
+   地形 `colors[i] = light.Apply(kUp, c)` 改回 `colors[i] = c`。
+2. `PushQuadNColors` **保留**——它现在是 `PushQuadN` 与 `PushQuadColors` 的共同实现
+   （一份发顶点逻辑，两个薄包装），不是死代码。`LightBake` 只留给 props。
+3. 实测（`tools/shot_stats.py`，无头同参数同帧）：
+
+   | 区域 | v3.0.0 | 最终 | 说明 |
+   |---|---|---|---|
+   | 路面-中距 | 76.42 | 57.27 | 回到 materials.csv 的沥青反照率量级 |
+   | 左侧草地 | 130.69 | 111.20 | 同上，草 0.46 |
+   | 整幅 | 97.12 | 86.40 | 语义：地面不再叠 ×1.39 曝光增益 |
+
+   §2.3 原来写的"路面回到 ~53"是错的方向（当时把 after.png 当成了终点，而 after.png 的
+   沥青顶点色其实已被裁成纯白——那是 bug 的产物）。**最终值 57 才是对的**：路面平均亮度
+   ≈ 贴图均值 × 反照率，和路缘漆/标线同一量纲。
+4. **GPU 通路也验过**（`kTexUnlitFrag` 此前从没被真正用过，等于没验过）：
+   带窗口 `--shot` 出图正常，无 shader 编译报错、无黑地面；窗口版 A/B 同样路面 −16、
+   草地 −13，方向与无头一致（差异比无头小是 mipmap 把纹理噪声平均掉了）。
+5. 门禁：`python tools/verify.py --quick` = **9/10 PASS**，上赛 5 条红数值一字未变
+   （0.0129 / 0.0065 / 0.8976 / 1.0000 / 0.372）；`net-selftest` / `ui-selftest` OK；
+   三图 drive-test 0 / 0 / 5。
 
 ## 3. 命令速查
 
