@@ -1,0 +1,141 @@
+# 音频标量参数表 —— DSP 核心的唯一标量来源（docs/audio.md §4 有完整字段表）
+#
+# 格式：key,value,unit,source
+#   * '#' 开头是注释；第一行是表头；空行忽略。
+#   * key 的 "." 分段是**数据前缀**而不是代码分支：ers.<赛季>.* 是同一套实现的
+#     两套规则数据，SetVariant("2026") 只换前缀。
+#   * 缺键 = 硬错误（加载期就报出键名，不会静默取 0，见 docs/never-again.md AP-10）。
+#
+# 数值来源：本表是**合成音色**的配方，不来自任何第三方录音或采样库，所以没有
+# 授权问题；量级按公开的 F1 动力单元参数（12000 rpm 上限、1.6 L V6、MGU-K 120 kW /
+# 2026 350 kW、8 挡、轮胎 0.33 m 半径）与听感标定，标定过程见 docs/audio.md §6。
+key,value,unit,source
+# ---- 发动机（点火频率 = rpm/60 × 缸数 × 2 / 冲程数）--------------------------
+engine.cylinders,6,-,2025/2026 FIA 动力单元：1.6 L V6
+engine.strokes,4,-,四冲程
+engine.gain,0.45,-,合成标定：让 12000 rpm 满油门时发动机总线 ~-12 dBFS RMS
+engine.level_gain,1.0,-,转速-响度曲线的整体倍数（A/B 用，默认 1）
+engine.rpm_lag_s,0.02,s,转速跟随的平滑时间常数（去拉链，不是物理迟滞）
+engine.rough_gain,0.22,-,燃烧噪声总量
+engine.rough_order,3.0,-,燃烧噪声带中心 = 该数 × 点火频率
+engine.rough_q,1.1,-,燃烧噪声带 Q
+engine.jitter,0.004,-,逐点火循环频率微扰（±0.4%），听感上的"喘"
+engine.harmonics_max_hz_frac,0.45,-,高于该数 × 采样率的谐波直接不生成（抗混叠）
+# ---- 涡轮 -------------------------------------------------------------------
+turbo.spool_tau_up_s,0.40,s,起压迟滞（物理：涡轮惯量 + 排气能量建立）
+turbo.spool_tau_down_s,0.55,s,收油后转速下落（比起压慢，泄压阀后仍有残余转速）
+turbo.flow_idle,0.25,-,零油门时涡轮残余流量（高转速下仍在转，这也是收油啸叫的来源）
+turbo.rpm_gain,0.65,-,转速对涡轮转速的贡献（排气流量 ≈ 转速 × 负载）
+turbo.whistle_hz_min,1500,Hz,听感下限
+turbo.whistle_hz_max,8000,Hz,听感上限
+turbo.whistle_curve,0.8,-,转速 -> 频率的幂次（亚线性）
+turbo.whistle_gain,0.09,-,啸叫幅度（再乘 转速²）
+turbo.whistle_q,8.0,-,啸叫窄带 Q
+turbo.whistle_tone,0.5,-,正弦/带噪混合比例
+turbo.surge_gain,0.16,-,喘振（压气机失速）总量
+turbo.surge_hz,2600,Hz,喘振噪声中心
+turbo.surge_q,1.6,-,喘振噪声带 Q
+turbo.surge_decay_s,0.16,s,喘振包络衰减
+turbo.surge_threshold,0.5,-,涡轮转速高于该值收油才会喘振
+turbo.surge_drop_rate,1.2,1/s,触发喘振所需的最小收油速率
+turbo.chuff_hz,42,Hz,喘振"突突"重复率
+# ---- MGU-K / ERS（2025 与 2026 两套规则）------------------------------------
+ers.gain,0.06,-,窄带啸叫幅度
+ers.q,12.0,-,窄带 Q（电啸叫是极窄带）
+ers.harm2,0.15,-,开关谐波（二倍频）权重
+ers.tone_blend,0.6,-,正弦/带噪混合比例
+ers.attack_s,0.02,s,功率变化时的起振（去拉链）
+ers.recover_ratio,0.55,-,回收（发电）时中心频率相对部署的比值
+ers.recover_gain,0.45,-,回收时幅度相对部署的比值
+ers.2025.deploy_kw,120,kW,FIA 2025：MGU-K 部署上限 120 kW
+ers.2025.freq_base_hz,3000,Hz,听感下限（3 kHz）
+ers.2025.freq_span_hz,4500,Hz,满功率上移量（-> 7.5 kHz）
+ers.2026.deploy_kw,350,kW,FIA 2026：MGU-K 350 kW / 取消 MGU-H
+ers.2026.freq_base_hz,3800,Hz,听感下限
+ers.2026.freq_span_hz,7200,Hz,满功率上移量（-> 11 kHz，落在 3–12 kHz 带内）
+# ---- 轮胎 -------------------------------------------------------------------
+tyre.slip_ratio_ref,0.35,-,滑移率归一化参考（滑移率 0.35 = 完全展开）
+tyre.slip_angle_ref_deg,12,deg,滑移角归一化参考
+tyre.roll_gain,0.08,-,滚动底噪（粉噪过低通）
+tyre.roll_hz_per_ms,22,Hz/(m/s),滚动底噪截止随车速
+tyre.roll_hz_max,2600,Hz,滚动底噪截止上限
+tyre.screech_gain,0.34,-,滑移尖叫总量（乘 滑移率^slip_curve）；满滑移必须明显盖过滚噪，判据 tyre.level_slope_db > 6 dB
+tyre.center_hz_min,300,Hz,无滑移时的带通中心
+tyre.center_hz_max,1900,Hz,满滑移时的带通中心（"越滑越亮"）
+tyre.q_min,0.9,-,无滑移时的 Q
+tyre.q_max,2.6,-,满滑移时的 Q
+tyre.slip_curve,1.2,-,幅度对滑移率的幂次（连续，无阈值）
+tyre.lock_hz,1150,Hz,锁死尖叫中心
+tyre.lock_gain,0.18,-,锁死尖叫幅度
+tyre.lock_q,6.0,-,锁死尖叫 Q
+tyre.lock_wobble_hz,5.5,Hz,锁死尖叫的颤音率
+tyre.lock_wobble_depth,0.06,-,颤音深度（频率调制）
+tyre.lock_attack_s,0.03,s,锁死起振（去咔嗒）
+# ---- 风噪 -------------------------------------------------------------------
+wind.gain,0.12,-,参考车速下的幅度
+wind.speed_ref_ms,90,m/s,参考车速（≈324 km/h）
+wind.power_law,2.0,-,幅度 ∝ 车速^2（动压）
+wind.cut_hz_min,180,Hz,低速截止
+wind.cut_hz_max,2200,Hz,高速截止（越快越亮）
+wind.turbulence_hz,0.8,Hz,湍流起伏率
+wind.turbulence_depth,0.25,-,湍流起伏深度
+wind.highpass_hz,45,Hz,过低切（挡掉直流与轰隆）
+# ---- 传动直齿啸叫 -----------------------------------------------------------
+gearbox.gears,8,-,2025/2026 规则 8 挡
+gearbox.wheel_radius_m,0.33,m,18 英寸轮辋 + 低扁平比轮胎的后轮半径
+gearbox.final_drive,3.6,-,主减速比
+gearbox.teeth,12,-,直齿齿轮齿数（啮合频率 = 轴转速 × 齿数）
+gearbox.gain,0.05,-,啸叫幅度
+gearbox.q,10.0,-,窄带 Q
+gearbox.tone_blend,0.7,-,正弦/带噪混合
+gearbox.hz_min,1000,Hz,可听窄带下限
+gearbox.hz_max,4000,Hz,可听窄带上限
+gearbox.mesh_noise_gain,0.5,-,啮合噪声（宽带分量）的相对量
+gearbox.ratio.1,3.50,-,1 挡（与 rush.engine.physics 的 TransmissionParams 一致）
+gearbox.ratio.2,2.95,-,2 挡
+gearbox.ratio.3,2.55,-,3 挡
+gearbox.ratio.4,2.25,-,4 挡
+gearbox.ratio.5,2.00,-,5 挡
+gearbox.ratio.6,1.80,-,6 挡
+gearbox.ratio.7,1.62,-,7 挡
+gearbox.ratio.8,1.48,-,8 挡
+# ---- 邻车 -------------------------------------------------------------------
+neighbor.speed_of_sound,343,m/s,20 °C 干空气
+neighbor.ref_distance_m,10,m,参考距离（该距离上不衰减）
+neighbor.max_distance_m,120,m,超过该距离不再拉远（也不再加延迟）
+neighbor.atten_exponent,1.0,-,几何扩散：幅度 ∝ (参考距离/距离)^该数
+neighbor.air_cut_ref_hz,9000,Hz,参考距离上的空气吸收截止
+neighbor.air_cut_min_hz,700,Hz,吸收截止下限
+neighbor.air_curve,1.0,-,截止 ∝ (参考距离/距离)^该数
+neighbor.gain,0.45,-,邻车总线幅度
+neighbor.harmonic_orders,8,-,邻车用前 N 阶谐波（远处听不清细节）
+neighbor.tyre_gain,0.35,-,邻车胎噪分量
+neighbor.wind_gain,0.15,-,邻车风噪分量
+neighbor.doppler_tau_s,0.02,s,多普勒系数平滑（去拉链）
+neighbor.max_delay_s,0.45,s,传播延迟线长度（0.45 s × 343 m/s ≈ 154 m）
+# ---- 混音总线 ---------------------------------------------------------------
+mix.master,0.90,-,总线主音量（游戏里由 audio.volume 覆盖）
+mix.bus.engine,1.00,-,发动机/涡轮/ERS/传动总线
+mix.bus.tyre,0.90,-,轮胎总线
+mix.bus.wind,0.80,-,风噪总线（座舱视角权重更高：调这个数）
+mix.bus.events,1.00,-,事件总线
+mix.bus.neighbor,0.90,-,邻车总线
+mix.pan.engine,0.00,-,声像（-1 左 .. +1 右）
+mix.pan.tyre,0.10,-,轮胎略微偏右（驾驶员视点在左侧）
+mix.pan.wind,0.00,-,风噪居中
+mix.pan.events,0.05,-,事件略微偏右
+mix.limiter.enabled,1,-,1 = 用真峰值限幅器；0 = 直通（A/B 对照用）
+mix.limiter.ceiling_db,-0.30,dBFS,限幅门限（真峰值）
+mix.limiter.attack_ms,1.0,ms,攻击（配合前瞻，立即压）
+mix.limiter.release_ms,90,ms,释放
+mix.limiter.lookahead_ms,1.3,ms,前瞻延迟
+mix.reverb.wet,0.08,-,轻混响湿量（0 = 关；游戏里可用设置覆盖）
+mix.reverb.comb_ms_1,29.7,ms,梳状延迟 1
+mix.reverb.comb_ms_2,37.1,ms,梳状延迟 2
+mix.reverb.comb_ms_3,41.1,ms,梳状延迟 3
+mix.reverb.comb_ms_4,43.7,ms,梳状延迟 4
+mix.reverb.ap_ms_1,5.0,ms,全通延迟 1
+mix.reverb.ap_ms_2,1.7,ms,全通延迟 2
+mix.reverb.decay_s,1.2,s,RT60
+mix.reverb.damping,0.35,-,反馈通路阻尼
+mix.reverb.width,0.6,-,立体声宽度

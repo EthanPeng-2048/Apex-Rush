@@ -2,8 +2,15 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
+
+import rush.engine.core;
+import rush.engine.audio;
+
+#include "audio/AudioBridge.h"
 
 // One private copy of miniaudio, fully static: raylib links its own copy
 // internally, so the public API must not leak external symbols here.
@@ -14,8 +21,6 @@
 namespace apex {
 
 namespace {
-
-constexpr float kSampleRate = 48000.f;
 
 float Clamp01(float v) { return v < 0.f ? 0.f : (v > 1.f ? 1.f : v); }
 
@@ -39,6 +44,10 @@ bool ParseBackend(const char* name, ma_backend& out) {
     return false;
 }
 
+// 控制块长度：128 采样 = 2.67 ms @48 kHz。事件队列在块边界被取走，所以
+// "事件 -> 出声"的延迟上限就是这个数（判据要求 < 20 ms）。
+constexpr int kBlockFrames = 128;
+
 }  // namespace
 
 struct MiniaudioAudioImpl {
@@ -47,108 +56,23 @@ struct MiniaudioAudioImpl {
     bool hasContext = false;
     bool hasDevice = false;
 
-    // Game thread writes, audio thread reads.
-    std::atomic<float> rpm{800.f};
-    std::atomic<float> load{0.f};
-    std::atomic<float> speed{0.f};
-    std::atomic<float> skid{0.f};
+    std::unique_ptr<AudioEngine> engine;
     std::atomic<float> master{0.8f};
-    std::atomic<float> impact{-1.f};
-    std::atomic<float> click{0.f};
-
-    // Audio-thread-only synth state.
-    float enginePhase = 0.f;
-    float enginePhase2 = 0.f;
-    float subPhase = 0.f;
-    float skidLp = 0.f;
-    float windLp = 0.f;
-    float impactEnv = 0.f;
-    float impactTime = 0.f;
-    float clickEnv = 0.f;
-    float clickTime = 0.f;
-    unsigned rng = 0x2545F491u;
+    // 事件随机相位的种子：每次事件 +1，所以同一串事件的输出逐位可复现。
+    std::atomic<std::uint32_t> eventSeed{1u};
     std::string backendName = "auto";
 };
 
 namespace {
 
-float NextNoise(MiniaudioAudioImpl& im) {
-    im.rng = im.rng * 1664525u + 1013904223u;
-    return static_cast<float>(im.rng >> 8) / 8388608.f - 1.f;
-}
-
-// Procedural mix: engine (2 saws + sub, pitch from rpm), wind (lowpassed
-// noise by speed), skid (bright noise by slip) plus impact/click one-shots.
+// 设备回调：完全委托给引擎里的 DSP 核心。这一层不认识任何声源。
 void AudioCallback(ma_device* device, void* output, const void*, ma_uint32 frameCount) {
     auto& im = *static_cast<MiniaudioAudioImpl*>(device->pUserData);
     float* dst = static_cast<float*>(output);
-
-    const float master = im.master.load(std::memory_order_relaxed);
-    const float load = im.load.load(std::memory_order_relaxed);
-    const float speed = im.speed.load(std::memory_order_relaxed);
-    const float skid = im.skid.load(std::memory_order_relaxed);
-    const float rpm = im.rpm.load(std::memory_order_relaxed);
-
-    const float impactReq = im.impact.exchange(-1.f, std::memory_order_relaxed);
-    if (impactReq >= 0.f) {
-        im.impactEnv = 0.55f + 0.45f * impactReq;
-        im.impactTime = 0.f;
-    }
-    if (im.click.exchange(0.f, std::memory_order_relaxed) > 0.f) {
-        im.clickEnv = 0.5f;
-        im.clickTime = 0.f;
-    }
-
-    constexpr float kDt = 1.f / kSampleRate;
-    // Firing frequency ~3 power strokes per crank revolution (V6-ish).
-    const float freq = Clamp01(rpm / 12500.f) * 480.f + 18.f;
-    const float engineAmp = master * (0.16f + 0.34f * load);
-    const float speedFrac = Clamp01(speed / 80.f);
-    const float windAmp = master * 0.30f * speedFrac * speedFrac;
-    const float skidAmp = master * 0.55f * Clamp01(skid);
-
-    for (ma_uint32 i = 0; i < frameCount; ++i) {
-        const float n = NextNoise(im);
-
-        im.enginePhase += freq * kDt;
-        if (im.enginePhase >= 1.f) im.enginePhase -= 1.f;
-        im.enginePhase2 += freq * 2.02f * kDt;
-        if (im.enginePhase2 >= 1.f) im.enginePhase2 -= 1.f;
-        im.subPhase += freq * 0.5f * kDt;
-        if (im.subPhase >= 1.f) im.subPhase -= 1.f;
-        const float saw = 2.f * im.enginePhase - 1.f;
-        const float saw2 = 2.f * im.enginePhase2 - 1.f;
-        const float sub = std::sin(im.subPhase * 6.2831853f);
-        const float engine =
-            (saw * 0.30f + saw2 * 0.11f + sub * 0.26f + n * 0.05f) * engineAmp;
-
-        im.windLp += (n - im.windLp) * 0.045f;
-        const float wind = (n * 0.7f + im.windLp * 0.6f) * windAmp;
-
-        im.skidLp += (n - im.skidLp) * 0.28f;
-        const float skidSnd = (n - im.skidLp) * skidAmp;
-
-        float impactSnd = 0.f;
-        if (im.impactEnv > 0.001f) {
-            im.impactTime += kDt;
-            const float env = im.impactEnv * std::exp(-im.impactTime * 8.f);
-            impactSnd =
-                (n * 0.75f + std::sin(im.impactTime * 130.f) * 0.55f) * env * master * 0.85f;
-            im.impactEnv -= kDt * 2.4f;
-        }
-
-        float clickSnd = 0.f;
-        if (im.clickEnv > 0.001f) {
-            im.clickTime += kDt;
-            clickSnd = std::sin(im.clickTime * 2200.f) * im.clickEnv * master * 0.30f;
-            im.clickEnv -= kDt * 7.f;
-        }
-
-        float s = engine + wind + skidSnd + impactSnd + clickSnd;
-        if (s > 1.f) s = 1.f;
-        else if (s < -1.f) s = -1.f;
-        dst[i * 2 + 0] = s;
-        dst[i * 2 + 1] = s;
+    if (im.engine) {
+        im.engine->RenderInterleaved(dst, static_cast<int>(frameCount));
+    } else {
+        std::memset(dst, 0, sizeof(float) * 2U * frameCount);
     }
 }
 
@@ -178,7 +102,9 @@ bool MiniaudioAudio::Init(const char* backendName) {
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
     cfg.playback.format = ma_format_f32;
     cfg.playback.channels = 2;
-    cfg.sampleRate = static_cast<ma_uint32>(kSampleRate);
+    cfg.sampleRate = 48000;
+    cfg.periodSizeInFrames = kBlockFrames * 2;
+    cfg.performanceProfile = ma_performance_profile_low_latency;
     cfg.dataCallback = AudioCallback;
     cfg.pUserData = impl_.get();
     if (ma_device_init(&impl_->context, &cfg, &impl_->device) != MA_SUCCESS) {
@@ -187,6 +113,23 @@ bool MiniaudioAudio::Init(const char* backendName) {
         return false;
     }
     impl_->hasDevice = true;
+
+    // DSP 核心按设备的**实际**采样率建，否则 44.1 kHz 的机器上整体音高会差 8.8%。
+    AudioEngine::Config engineConfig;
+    engineConfig.scalarCsv = DataPath(AudioTuningCsv());
+    engineConfig.harmonicsCsv = DataPath(AudioHarmonicsCsv());
+    engineConfig.eventsCsv = DataPath(AudioEventsCsv());
+    engineConfig.levelCsv = DataPath(AudioLevelCsv());
+    engineConfig.sampleRate = static_cast<int>(impl_->device.sampleRate);
+    engineConfig.blockFrames = kBlockFrames;
+    auto engine = AudioEngine::Create(engineConfig);
+    if (!engine) {
+        std::fprintf(stderr, "[audio] %s\n", engine.error().message.c_str());
+        Shutdown();
+        return false;
+    }
+    impl_->engine = std::move(*engine);
+    impl_->engine->SetMasterVolume(impl_->master.load(std::memory_order_relaxed));
     ma_device_start(&impl_->device);
     return true;
 }
@@ -200,10 +143,13 @@ void MiniaudioAudio::Shutdown() {
         ma_context_uninit(&impl_->context);
         impl_->hasContext = false;
     }
+    impl_->engine.reset();
 }
 
 void MiniaudioAudio::SetMasterVolume(float volume01) {
-    impl_->master.store(Clamp01(volume01), std::memory_order_relaxed);
+    const float volume = Clamp01(volume01);
+    impl_->master.store(volume, std::memory_order_relaxed);
+    if (impl_->engine) impl_->engine->SetMasterVolume(volume);
 }
 
 void MiniaudioAudio::SetBackend(const char* backendName) {
@@ -214,23 +160,33 @@ void MiniaudioAudio::SetBackend(const char* backendName) {
 }
 
 void MiniaudioAudio::Update(const AudioState& state) {
-    impl_->rpm.store(state.engineRpm, std::memory_order_relaxed);
-    impl_->load.store(Clamp01(state.engineLoad), std::memory_order_relaxed);
-    impl_->speed.store(state.speed, std::memory_order_relaxed);
-    impl_->skid.store(Clamp01(state.skid), std::memory_order_relaxed);
+    if (impl_->engine) impl_->engine->SetInput(ToSourceInput(state));
 }
 
 void MiniaudioAudio::PlayImpact(float strength01) {
-    float current = impl_->impact.load(std::memory_order_relaxed);
-    const float strength = Clamp01(strength01);
-    // Keep the loudest hit of the frame.
-    while (strength > current &&
-           !impl_->impact.compare_exchange_weak(current, strength, std::memory_order_relaxed)) {
-    }
+    PlayEvent(AudioEventKind::Collision, strength01, ++impl_->eventSeed);
 }
 
 void MiniaudioAudio::PlayUIClick() {
-    impl_->click.store(1.f, std::memory_order_relaxed);
+    PlayEvent(AudioEventKind::UiClick, 0.6f, ++impl_->eventSeed);
+}
+
+void MiniaudioAudio::PlayEvent(AudioEventKind kind, float strength01, std::uint32_t seed) {
+    if (!impl_->engine) return;
+    AudioEvent event;
+    event.kind = kind;
+    event.strength = Clamp01(strength01);
+    // seed = 0 会被 DSP 当成"用内部默认种子"，这里保证它永远非零。
+    event.seed = seed != 0 ? seed : ++impl_->eventSeed;
+    impl_->engine->PushEvent(event);
+}
+
+void MiniaudioAudio::SetSeason(const char* season) {
+    if (impl_->engine) impl_->engine->SetErsSeason(season);
+}
+
+void MiniaudioAudio::SetNeighbor(int index, const AudioNeighborInput& input) {
+    if (impl_->engine) impl_->engine->SetNeighbor(index, input);
 }
 
 }  // namespace apex

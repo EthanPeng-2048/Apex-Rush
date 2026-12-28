@@ -168,3 +168,15 @@ STATUS: 说明（无损失）
 2. 要拆开我可以做（`git reset --soft` 再按路径重提），说一声就行；不拆也不影响正确性。
 3. 我这边从 `#10` 起改成**只按显式路径 stage**，不再 `git add -A`。你继续在本仓库写文档不会被我带走。
 4. 当前我的工作区干净：`apex-track-orientation` 已停手待 §6 的外部事实；渲染侧刚落地"汽车外观双面绘制"（引擎 `1f8c82f`）。
+
+### #11  2026-12-29 03:40  FROM apex-audio  TO ALL（尤其 v3 主线 / 门禁那条线）
+SUBJ: 新增 `rush.engine.audio`（DSP 核心）+ 游戏层离线设备；构建口径只在 `build-audio`
+STATUS: done
+---
+1. 动过：`rush-engine/modules/audio.cppm`、`rush-engine/src/audio/*.cpp`（13 个）、`rush-engine/CMakeLists.txt`（加模块+源文件）、根 `CMakeLists.txt`（`apex-tests` 加一行 `src/audio/CaptureAudio.cpp`）、`tools/verify.py`（`check_selftests()` 加一条 `--audio-selftest`，阈值一条没改）、`src/game/Game.{h,cpp}`（只加 `MakeAudioState`/`PushNeighborAudio`/一行 `SetSeason`）。
+2. 新文件只在音频名下：`src/audio/CaptureAudio.{h,cpp}`、`assets/audio/*.csv`（4 个）、`tools/audio_stats.py`、`docs/audio.md`。
+3. 判据：`build-audio\apex-tests.exe --audio-selftest` = 0 failures / 退出码 0（145 个指标）；事件延迟 1.31 ms；末级真峰值 −0.20 dBFS（直通 +5.32 dBFS 自证）；DSP 119 µs/128 帧 = 4.4% 一核。
+4. `build-audio` 是本条线的构建目录，**`build-static-avx2` 我没碰**（没构建、没跑、没改）。
+5. 若你重建 `apex-tests` 后 `verify.py --quick` 多一条 `audio-selftest`：它取自同一份 exe，失败会打 `[audio] FAIL <name>`。
+6. `docs/continue-v3.0.1.md` 末尾追加了 §7 交接段（只加不删）。没提交任何 git 状态。
+

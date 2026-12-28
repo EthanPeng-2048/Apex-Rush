@@ -54,7 +54,10 @@ def check_gates():
 
 
 def check_selftests():
-    for flag, name in (("--net-selftest", "net-selftest"), ("--ui-selftest", "ui-selftest")):
+    for flag, name in (("--net-selftest", "net-selftest"), ("--ui-selftest", "ui-selftest"),
+                       # 音频 DSP 的无头判据（docs/audio.md §5）：退出码即判据结果，
+                       # 指标用 tools/audio_stats.py 渲染。
+                       ("--audio-selftest", "audio-selftest")):
         rc, out = run([TESTS, flag])
         # 判据只认退出码（两个自检都是"失败即非 0"），不要从日志里猜 OK。
         last = [l for l in out.strip().splitlines() if l.strip()]

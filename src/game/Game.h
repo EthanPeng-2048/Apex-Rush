@@ -327,6 +327,14 @@ private:
     // 的结构（物理只 Publish，这里 stage Drain；规则层不反向拉）。
     void BuildRuleFrame(bool countdown, float secondsToGreen, rules::Frame& out);
     void UpdateCamera(float dt);
+    // --- 音频接线（docs/audio.md §3）-----------------------------------------
+    // 车辆状态 -> 音频控制量。两条 Update 路径（线程化快照 / 内联）共用同一份
+    // 映射，避免"接一次改两处、漏一处"。
+    AudioState MakeAudioState(const VehicleState& state, const ErsParams& ers) const;
+    // 邻车：挑最近的 kAudioMaxNeighbors 辆（120 m 内），给出距离/径向速度/方位。
+    // 多普勒、距离衰减、空气吸收都在引擎的 DSP 里（这里只给几何）。
+    void PushNeighborAudio(const VehicleState& local, const VehicleState* const* others,
+                           int count);
     // Sim half of the frame (AI + fixed-step physics + race rules). Runs on
     // the caller thread in inline mode, or on the sim worker when threaded.
     void UpdateSim(float frameDt);

@@ -1,0 +1,18 @@
+# 一次性事件表（docs/audio.md §4.3）
+#
+# 格式：kind,gain,noise_hz,noise_q,tone_hz,tone_decay_s,decay_s,attack_s,note
+#   kind        : 与 AudioEventKind 一一对应（kerb / bottom_out / collision /
+#                 gearshift / ui_click）。缺任何一个 kind 都是加载期硬错误。
+#   gain        : 峰值幅度（再乘事件强度 0.25..1.0）。
+#   noise_hz/q  : 带通噪声的中心与 Q —— 决定"什么材质在响"。
+#   tone_hz     : 低频闷响分量；tone_decay_s 是它的衰减。
+#   decay_s     : 噪声包络的衰减时间常数。
+#   attack_s    : 起振斜坡，避免第一采样跳变造成咔嗒声。
+#
+# 事件由设备层推入、渲染块边界取走，所以"事件 -> 出声"延迟 ≤ 一个渲染块。
+kind,gain,noise_hz,noise_q,tone_hz,tone_decay_s,decay_s,attack_s,note
+kerb,0.30,1800,1.2,120,0.040,0.070,0.0010,路肩锯齿的高频"嗒"
+bottom_out,0.45,420,2.5,62,0.090,0.160,0.0008,悬挂触底：低频 + 硬限位撞击
+collision,0.85,900,0.8,48,0.180,0.300,0.0015,车体碰撞：宽带 + 低频闷响
+gearshift,0.26,2600,2.0,180,0.020,0.050,0.0010,换挡拨片：短促高频
+ui_click,0.18,3200,3.0,2200,0.006,0.012,0.0005,界面点击

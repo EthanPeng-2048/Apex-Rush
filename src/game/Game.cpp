@@ -241,6 +241,9 @@ void Game::LoadSettings() {
     if (audio_) {
         audio_->SetMasterVolume(std::clamp(config_.GetInt("audio", "volume", 80), 0, 100) / 100.f);
         audio_->SetBackend(config_.GetString("audio", "backend", "auto").c_str());
+        // ERS 啸叫的规则差异（2025 120 kW / 2026 350 kW）在数据里是两套前缀，
+        // 这里只挑前缀（docs/audio.md §4.1）。
+        audio_->SetSeason(config_.GetBool("season", "active_aero", false) ? "2026" : "2025");
     }
 
     // Season feature gates: classic (DRS) vs 2026 (active aero + override).
@@ -741,35 +744,29 @@ void Game::Update() {
             UpdateCameraFrom(s, frameDt);
         }
         if (audio_ && frameSnap_ && frameSnap_->valid && !frameSnap_->cars.empty()) {
-            const VehicleState& s = SnapshotLocalCar(*frameSnap_).state;
-            AudioState audioState;
-            audioState.engineRpm = s.rpm;
-            audioState.engineLoad = s.throttle;
-            audioState.speed = s.speed;
-            for (const WheelState& wheel : s.wheels) {
-                const float slip = std::max(std::fabs(wheel.slipRatio) * 1.8f,
-                                            std::fabs(wheel.slipAngleDeg) / 18.f);
-                audioState.skid = std::max(audioState.skid, slip);
+            const CarPose& own = SnapshotLocalCar(*frameSnap_);
+            audio_->Update(MakeAudioState(own.state, own.params.ers));
+            const VehicleState* others[32];
+            int count = 0;
+            for (const CarPose& car : frameSnap_->cars) {
+                if (&car == &own || count >= 32) continue;
+                others[count++] = &car.state;
             }
-            audioState.skid = Clampf(audioState.skid, 0.f, 1.f);
-            audio_->Update(audioState);
+            PushNeighborAudio(own.state, others, count);
         }
     } else {
         UpdateCamera(frameDt);
 
         if (audio_ && !racers_.empty()) {
             const VehicleState& s = LocalRacer().vehicle.State();
-            AudioState audioState;
-            audioState.engineRpm = s.rpm;
-            audioState.engineLoad = s.throttle;
-            audioState.speed = s.speed;
-            for (const WheelState& wheel : s.wheels) {
-                const float slip = std::max(std::fabs(wheel.slipRatio) * 1.8f,
-                                            std::fabs(wheel.slipAngleDeg) / 18.f);
-                audioState.skid = std::max(audioState.skid, slip);
+            audio_->Update(MakeAudioState(s, LocalRacer().vehicle.Params().ers));
+            const VehicleState* others[32];
+            int count = 0;
+            for (const Racer& racer : racers_) {
+                if (&racer.vehicle.State() == &s || count >= 32) continue;
+                others[count++] = &racer.vehicle.State();
             }
-            audioState.skid = Clampf(audioState.skid, 0.f, 1.f);
-            audio_->Update(audioState);
+            PushNeighborAudio(s, others, count);
         }
     }
 
@@ -1294,6 +1291,97 @@ void Game::StepPhysics(float dt) {
         const double sec = BenchSec(t, BenchClock::now());
         bench_.stepSec += sec;
         bench_.stepTimesMs.push_back(sec * 1e3);
+    }
+}
+
+// 车辆状态 -> 音频控制量（docs/audio.md §3）。两条 Update 路径共用这一份映射：
+// 线程化路径读快照里的 CarPose，内联路径读 LocalRacer()，所以两边听到的是同一套
+// 声音（"同一状态两种声音"是这一层唯一要防的事）。
+AudioState Game::MakeAudioState(const VehicleState& state, const ErsParams& ers) const {
+    AudioState audio;
+    audio.engineRpm = state.rpm;
+    audio.engineLoad = state.throttle;
+    audio.speed = state.speed;
+    audio.brake = state.brake;
+    audio.gear = state.gear;
+
+    float skid = 0.f;
+    float lockRatio = 0.f;  // 最负的那只轮子（负 = 锁死方向）
+    float angle = 0.f;
+    for (const WheelState& wheel : state.wheels) {
+        skid = std::max(skid, std::max(std::fabs(wheel.slipRatio) * 1.8f,
+                                       std::fabs(wheel.slipAngleDeg) / 18.f));
+        lockRatio = std::min(lockRatio, wheel.slipRatio);
+        angle = std::max(angle, std::fabs(wheel.slipAngleDeg));
+    }
+    audio.skid = Clampf(skid, 0.f, 1.f);
+    audio.slipRatio = lockRatio;
+    audio.slipAngleDeg = angle;
+    // 锁死判据：刹车足够深 + 滑移率到满滑移量级（-0.35 与引擎侧的
+    // tyre.slip_ratio_ref 同量级，见 docs/audio.md §3），并且车还在动。
+    audio.lockup = state.brake > 0.5f && lockRatio < -0.35f && state.speed > 8.f;
+    // ERS 功率来自车辆自己的 ErsParams：2025/2026 的差别在数据里，不在这里。
+    audio.ersKw = state.ersDeploying
+                      ? ers.deployPower * 0.001f
+                      : (state.brake > 0.05f && state.ersCharge < 0.999f ? -ers.regenPower * 0.001f
+                                                                        : 0.f);
+    return audio;
+}
+
+void Game::PushNeighborAudio(const VehicleState& local, const VehicleState* const* others,
+                             int count) {
+    if (!audio_) return;
+    constexpr int kMaxNeighbors = kAudioMaxNeighbors;
+    constexpr float kMaxDistance = 120.f;  // = neighbor.max_distance_m
+
+    struct Near {
+        float dist = 0.f;
+        const VehicleState* state = nullptr;
+    };
+    Near near[kMaxNeighbors];
+    int nearCount = 0;
+    const Vec3 localPos = local.transform.position;
+    for (int i = 0; i < count; ++i) {
+        const VehicleState* other = others[i];
+        if (other == nullptr || other == &local) continue;
+        const Vec3 delta = other->transform.position - localPos;
+        const float dist = Length(delta);
+        if (dist <= 0.5f || dist > kMaxDistance) continue;
+        int slot = -1;
+        if (nearCount < kMaxNeighbors) {
+            slot = nearCount++;
+        } else {
+            int worst = 0;
+            for (int k = 1; k < nearCount; ++k) {
+                if (near[k].dist > near[worst].dist) worst = k;
+            }
+            if (dist >= near[worst].dist) continue;
+            slot = worst;
+        }
+        near[slot].dist = dist;
+        near[slot].state = other;
+    }
+
+    const Vec3 forward = Rotate(local.transform.rotation, Vec3{0.f, 0.f, 1.f});
+    const Vec3 left = Rotate(local.transform.rotation, Vec3{1.f, 0.f, 0.f});
+    for (int i = 0; i < kMaxNeighbors; ++i) {
+        AudioNeighborInput input;
+        if (i < nearCount && near[i].state != nullptr) {
+            const VehicleState& other = *near[i].state;
+            const float dist = near[i].dist > 0.01f ? near[i].dist : 0.01f;
+            const Vec3 delta = other.transform.position - localPos;
+            const Vec3 dir = delta * (1.f / dist);
+            // 径向相对速度：正 = 在接近（多普勒升调）。
+            input.closingMps = Dot(local.velocity - other.velocity, dir);
+            input.active = true;
+            input.distanceM = dist;
+            input.speedMps = other.speed;
+            input.rpm = other.rpm;
+            input.throttle = other.throttle;
+            // 方位：+X 是车辆几何左侧，所以 atan2(左, 前) 的正方向是"左"。
+            input.azimuthDeg = std::atan2(Dot(dir, left), Dot(dir, forward)) * 57.29578f;
+        }
+        audio_->SetNeighbor(i, input);
     }
 }
 

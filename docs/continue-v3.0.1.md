@@ -185,3 +185,26 @@ ers_continuous, drive_share, rolling_resistance
 2. `git log --oneline -3`、`git status`、`git -C rush-engine status`：确认工作树还是 §2 那个状态。
 3. `cmake --build build-static-avx2 --target apex-rush` 先建一次，确认接手的树是可编译的，
    再动任何代码。
+
+## 7. 音频子系统（v3-audio 那条线，2026-12-29 完工）
+
+**一句话**：`rush.engine.audio` 是新的引擎模块（DSP 核心），游戏层只留设备；
+`apex-tests --audio-selftest` 是它的门禁，八类声源全部由物理状态驱动。
+细节与字段表全在 **[audio.md](audio.md)**，这里只记交接要点。
+
+1. 新增文件：引擎 `rush-engine/modules/audio.cppm` + `rush-engine/src/audio/*.cpp`（13 个），
+   游戏层 `src/audio/CaptureAudio.{h,cpp}`（离线设备，只进 `apex-tests`），
+   数据 `assets/audio/*.csv`（4 个），工具 `tools/audio_stats.py`，文档 `docs/audio.md`。
+2. 构建：`rush-engine/CMakeLists.txt` 加了模块与源文件；根 `CMakeLists.txt` 只在
+   `apex-tests` 源清单加了一行 `src/audio/CaptureAudio.cpp`（游戏二进制不含离线设备）。
+   **`build-audio` 是本条线的构建目录**（不要用 `build-static-avx2` 判它，那个目录归 v3 主线）。
+3. 接线只在 `Game.cpp` 的两处音频块 + 三个新私有成员/方法（`MakeAudioState` /
+   `PushNeighborAudio` / `LoadSettings` 里一行 `SetSeason`）。物理、规则、渲染一行没动。
+4. 实测（`build-audio\apex-tests.exe --audio-selftest`）：**0 failures**；事件延迟 1.31 ms；
+   末级真峰值 −0.20 dBFS（直通同一场景 +5.32 dBFS、3156 个削波样本 -> 判据的判别力自证）；
+   确定性（逐声源 + 整总线 + 跨实例）全绿；DSP 114 µs / 128 帧 = **4.3% 一个核**。
+5. `tools/verify.py` 的 `check_selftests()` 加了 `--audio-selftest`（判据取退出码，阈值一条没改）。
+   **接手的人注意**：这会让日常门在没有重建 `apex-tests` 时先红一条，属正常。
+6. 明确没做（理由在 audio.md §7）：路肩/触底的**游戏内接线**（等物理层把 `SurfaceClass`
+   带进 `ContactEvent`，DSP 已就绪）、HRTF/遮挡、样本库、卷积混响、绝对 dB SPL 标定。
+

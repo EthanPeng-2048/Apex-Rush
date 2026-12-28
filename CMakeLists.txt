@@ -220,6 +220,8 @@ if(NOT EMSCRIPTEN)
         src/tests/game_tests.cpp
         src/tests/feel_tests.cpp
         src/tests/audio_tests.cpp
+        # 离线抓取设备（IAudio 的第二个实现）：只在测试里用，不进游戏二进制。
+        src/audio/CaptureAudio.cpp
         src/net/net_selftest.cpp
         src/net/rc1/rc1_selftest.cpp
     )
