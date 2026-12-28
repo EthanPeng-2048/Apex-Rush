@@ -52,6 +52,15 @@ int RunLanNameEntryTest(Config& base);
 int RunRc1RemoteTest();
 int RunRollbackTest();
 
+// --- feel_tests.cpp ----------------------------------------------------------
+// 响应品质：七组确定性激励 -> 标量（docs/feel-metrics.md §2）。返回值非 0 表示
+// 激励本身没跑起来（例如世界没起来），不是"手感不好"。
+int RunFeelSuite(IPhysicsWorld& world, const Config& config, const std::string& outJson);
+
+// --- audio_tests.cpp ---------------------------------------------------------
+// DSP 核心的无头判据（docs/audio.md）。同样只判"有没有跑起来"，不设手感阈值。
+int RunAudioSuite(const Config& config, const std::string& outJson);
+
 // --- ui_tests.cpp ------------------------------------------------------------
 int RunMenuTest();
 int RunMenuRealKeysTest();

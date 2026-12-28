@@ -1,0 +1,1102 @@
+// 手感量化：响应品质（docs/feel-metrics.md §2）。
+//
+// 这里只放"确定性激励 -> 数值"的部分：同样的输入位、同样的步长、同样的初始
+// 状态，必须给出逐位相同的结果，所以它是**可回归**的，而不是靠人肉感觉。
+// 门槛不在这里：先记录、后设阈值（docs/feel-metrics.md §1，never-again AP-03）。
+//
+// 输出契约（tools/feel_diff.py 只认这个）：
+//   FEEL <Group>.<metric> <value>
+// 一行一个标量，组名/指标名只加不改名（改名等于换基线，要在文档里写清楚）。
+// outJson 非空时另外落一份 {"metric": value} 的 JSON，给 diff 工具吃。
+//
+// 步长固定 1/240 s：MakeWorld() 给的 RushPhysicsCore 在构造时就把步长钉死了
+// （Step(dt) 的 dt 被忽略，见 rush-engine/src/physics/rpc_impl.cpp:506），所以时间轴
+// 必须按 1/240 记账，否则"我们的钟"和"物理的钟"不是同一个。
+//
+// 不可定义 / 未达到的量写 -999（kNotReached），不写 NaN：NaN 让 JSON 变成非法，
+// 而"没达到"本身是一条要能 diff 的信息（例：TC 把尾巴压住了，就没到 8° 侧滑）。
+// 布尔量写 0/1；单位写进指标名（Deg / G / M / S / Pct / DegPerDeg）。
+//
+// 符号约定（全部由车身自身轴算出来，不依赖世界朝向）：
+//   yawRate   = ω · 车身 up                      正 = 绕 up 逆时针
+//   beta      = atan2(v · 车身 +X, |v_forward|)   正 = 速度偏 +X
+//   pitch     = asin(+Z 轴的世界 Y 分量)          正 = 抬头
+//   roll      = asin(+X 轴的世界 Y 分量)          正 = +X 侧抬高
+//   注意 +X 在引擎里是几何"左侧"（CarFrame::right 的注释已写明这个反号），
+//   所以 roll 正 = 车身向 -X 侧倾。这里只保证符号**自洽且可 diff**，不引入新约定。
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <rush/rush.h>
+
+import rush.engine.core;
+import rush.engine.physics;
+
+#include "tests/tests.h"
+
+namespace apex::tests {
+namespace {
+
+// ---------------------------------------------------------------------------
+// 契约常量
+
+constexpr float kDt = 1.f / 240.f;
+// 未达到 / 不可定义。本文件所有真实量都在 ±1e3 之内，所以这个值不会撞上。
+constexpr float kNotReached = -999.f;
+// 稳态绕圆的基准半径 [m]：定半径，车速由目标侧向加速度反推。
+constexpr float kCircleRadius = 150.f;
+
+int Steps(float seconds) { return static_cast<int>(std::lround(seconds / kDt)); }
+
+// ---------------------------------------------------------------------------
+// 标量收集 + 两种落盘形式（stdout 一行一个 / JSON 一个对象）
+
+class MetricSink {
+public:
+    void Add(std::string key, float value) {
+        items_.push_back({std::move(key), std::isfinite(value) ? value : kNotReached});
+    }
+
+    void Print() const {
+        for (const auto& item : items_) {
+            std::printf("FEEL %s %.6g\n", item.first.c_str(), item.second);
+        }
+    }
+
+    bool WriteJson(const std::string& path) const {
+        std::FILE* file = std::fopen(path.c_str(), "wb");
+        if (!file) {
+            std::fprintf(stderr, "[feel] cannot write '%s'\n", path.c_str());
+            return false;
+        }
+        std::fprintf(file, "{\n");
+        for (size_t i = 0; i < items_.size(); ++i) {
+            std::fprintf(file, "  \"%s\": %.6g%s\n", items_[i].first.c_str(), items_[i].second,
+                         i + 1 < items_.size() ? "," : "");
+        }
+        std::fprintf(file, "}\n");
+        std::fclose(file);
+        std::printf("[feel] wrote %zu metrics to %s\n", items_.size(), path.c_str());
+        return true;
+    }
+
+    size_t size() const { return items_.size(); }
+
+private:
+    std::vector<std::pair<std::string, float>> items_;
+};
+
+// ---------------------------------------------------------------------------
+// 场景脚手架：地面 + 障碍盒。每个场景自己收尾（静态体全删、车 Despawn），所以
+// 同一个 world 可以按固定顺序跑完七组，不必换后端。
+//
+// 世界不重建，只有"创建顺序"被固定。指标名与组顺序因此是基线契约的一部分：
+// 中间插一组会换掉后面各组的句柄偏移，必须重射基线。StepSteer 的 repeatDriftPct
+// 就是盯着这条：同一场景先跑一次、跑完全部七组后再跑一次，两次必须完全相同。
+
+struct Rig {
+    IPhysicsWorld& world;
+    std::vector<BodyHandle> statics;
+
+    BodyHandle AddBox(const Vec3& center, const Vec3& half, float friction,
+                      SurfaceType surface) {
+        BodyDesc desc;
+        desc.transform.position = center;
+        desc.halfExtents = half;
+        desc.friction = friction;
+        desc.userData = SurfaceTag(surface);
+        const BodyHandle handle = world.CreateBody(desc).value_or(kInvalidBody);
+        if (handle != kInvalidBody) statics.push_back(handle);
+        return handle;
+    }
+
+    // 一块地面板：顶面落在 topY，下面是 1 m 厚的实心体。
+    void AddGroundSlab(float xMin, float xMax, float zMin, float zMax, float topY) {
+        AddBox({0.5f * (xMin + xMax), topY - 0.5f, 0.5f * (zMin + zMax)},
+               {0.5f * (xMax - xMin), 0.5f, 0.5f * (zMax - zMin)}, 0.8f, SurfaceType::Road);
+    }
+
+    // 无限感受面：顶面落在 y = 0。
+    void AddGround() { AddGroundSlab(-2000.f, 2000.f, -2000.f, 2000.f, 0.f); }
+
+    void Clear() {
+        for (BodyHandle handle : statics) (void)world.DestroyBody(handle);
+        statics.clear();
+    }
+};
+
+// 定速巡航：只有油门（没有刹车），所以预跑一律"油门到底冲到目标车速再交棒"，
+// 之后靠 0 油门 + 阻力收敛。积分项钳在 [0,1]，长直道上不会把积分器顶死。
+struct Cruise {
+    float kp = 0.60f;   // 油门 / (m/s)
+    float ki = 0.15f;   // 油门 / (m/s·s)
+    float integ = 0.f;
+
+    float Command(float target, float speed) {
+        const float err = target - speed;
+        integ = Clampf(integ + ki * err * kDt, 0.f, 1.f);
+        return Clampf(kp * err + integ, 0.f, 1.f);
+    }
+};
+
+// 定半径转向：把"所需方向盘角"变成一个可观测量——控制器把实际半径压到目标半径，
+// 稳态后的前轮转角就是"定半径定速所需的转角"。绝不能拿运动学 L/R 当答案，
+// 那样量到的是假设，不是车。
+struct RadiusPilot {
+    float integ = 0.f;   // 由调用方按运动学初值播种，控制器只负责把它收干净
+
+    // yawSpeedRad：上一步的偏航角速度（rad/s，取模即可，转向符号不外露）。
+    float Command(float speed, float yawSpeedRad, float targetRadius) {
+        const float radiusMeas = std::fabs(yawSpeedRad) > 1e-4f ? speed / std::fabs(yawSpeedRad)
+                                                               : 1e4f;
+        const float err = Clampf((radiusMeas - targetRadius) / targetRadius, -2.f, 2.f);
+        integ = Clampf(integ + 0.15f * err * kDt, 0.f, 1.f);
+        return Clampf(0.04f * err + integ, 0.f, 1.f);
+    }
+};
+
+// 一步的完整可观测量。加速度用速度差分：半隐式积分下 d(v)/dt 就是受力本身，
+// 没有位置二阶差分的噪声。
+struct Frame {
+    float t = 0.f;
+    Vec3 pos;
+    Vec3 vel;
+    float speed = 0.f;        // m/s
+    float steerDeg = 0.f;     // 实际前轮转角（带符号）
+    float yawRateDeg = 0.f;   // 绕车身 up
+    float betaDeg = 0.f;      // 车身侧偏角
+    float pitchDeg = 0.f;
+    float rollDeg = 0.f;
+    float accelLong = 0.f;    // m/s^2，沿航向
+    float accelVert = 0.f;    // m/s^2，世界 Y
+    std::array<float, 4> load{};
+    std::array<float, 4> slipDeg{};
+    std::array<bool, 4> grounded{};
+    std::array<float, 4> contactY{};
+};
+
+// 驱动器：车 + 世界 + 时间轴 + 一路采样。
+class Driver {
+public:
+    explicit Driver(Rig& rig) : rig_(rig) {}
+
+    Vehicle& car() { return car_; }
+    const VehicleParams& params() const { return car_.Params(); }
+    const std::vector<Frame>& frames() const { return frames_; }
+
+    void Spawn() {
+        Transform pose;
+        pose.position = {0.f, 0.55f, 0.f};
+        car_.Spawn(rig_.world, pose, VehicleParams{});
+    }
+
+    void DespawnCar() { car_.Despawn(); }
+
+    // 一步：先让车算力，再让世界积分（与 physics_tests 的顺序一致）。
+    void StepWith(const CarInput& input) {
+        car_.Update(input, kDt);
+        rig_.world.Step(kDt);
+        Sample();
+    }
+
+    void StepCruise(float targetSpeed, float steerRaw = 0.f) {
+        CarInput input;
+        input.throttle = cruise_.Command(targetSpeed, car_.State().speed);
+        input.steer = steerRaw;
+        StepWith(input);
+    }
+
+    // 静置到悬挂平衡（0.6 s 足够压缩量收敛，见 RunFlatStabilityTest）。
+    void Settle(float seconds = 0.6f) {
+        for (int i = 0; i < Steps(seconds); ++i) StepWith(CarInput{});
+    }
+
+    // 油门到底冲到目标车速，再交给 Cruise 贴住 holdSeconds。
+    void ReachSpeed(float targetSpeed, float holdSeconds = 1.5f) {
+        CarInput wot;
+        wot.throttle = 1.f;
+        for (int i = 0; i < Steps(25.f) && car_.State().speed < targetSpeed * 0.995f; ++i) {
+            StepWith(wot);
+        }
+        for (int i = 0; i < Steps(holdSeconds); ++i) StepCruise(targetSpeed);
+    }
+
+    // 时间轴归零：之后 frames()[0] 就是激励起点。
+    void MarkTraceStart() { frames_.clear(); }
+
+private:
+    void Sample() {
+        const VehicleState& state = car_.State();
+        const Transform& pose = state.transform;
+        const Vec3 up = TransformDirection(pose, {0.f, 1.f, 0.f});
+        const Vec3 fwd = TransformDirection(pose, {0.f, 0.f, 1.f});
+        const Vec3 side = TransformDirection(pose, {1.f, 0.f, 0.f});
+
+        Frame f;
+        f.t = static_cast<float>(frames_.size()) * kDt;
+        f.pos = pose.position;
+        f.vel = state.velocity;
+        f.speed = state.speed;
+        f.steerDeg = state.steerAngleDeg;
+        f.yawRateDeg = Dot(state.angularVelocity, up) * kRadToDeg;
+        f.betaDeg = std::atan2(Dot(state.velocity, side),
+                               std::max(1.f, std::fabs(state.forwardSpeed))) *
+                    kRadToDeg;
+        f.pitchDeg = std::asin(Clampf(fwd.y, -1.f, 1.f)) * kRadToDeg;
+        f.rollDeg = std::asin(Clampf(side.y, -1.f, 1.f)) * kRadToDeg;
+        f.accelVert = (state.velocity.y - prevVel_.y) / kDt;
+        f.accelLong = (Dot(state.velocity, fwd) - Dot(prevVel_, prevFwd_)) / kDt;
+        for (int i = 0; i < 4; ++i) {
+            f.load[i] = state.wheels[i].load;
+            f.slipDeg[i] = state.wheels[i].slipAngleDeg;
+            f.grounded[i] = state.wheels[i].grounded;
+            f.contactY[i] = state.wheels[i].grounded ? state.wheels[i].contactPoint.y : 0.f;
+        }
+        prevVel_ = state.velocity;
+        prevFwd_ = fwd;
+        frames_.push_back(f);
+    }
+
+    Rig& rig_;
+    Vehicle car_;
+    Cruise cruise_;
+    std::vector<Frame> frames_;
+    Vec3 prevVel_{};
+    Vec3 prevFwd_{0.f, 0.f, 1.f};
+};
+
+// ---------------------------------------------------------------------------
+// 序列指标：只看 trace，绝不看"期望值"
+
+template <typename Fn>
+float MeanAbs(const std::vector<Frame>& f, size_t i0, size_t i1, Fn fn) {
+    if (i1 <= i0 || i1 > f.size()) return kNotReached;
+    double sum = 0.0;
+    for (size_t i = i0; i < i1; ++i) sum += std::fabs(fn(f[i]));
+    return static_cast<float>(sum / static_cast<double>(i1 - i0));
+}
+
+// 代数平均：横摆角速度、侧偏角的符号里有信息，不能取绝对值。
+template <typename Fn>
+float MeanSigned(const std::vector<Frame>& f, size_t i0, size_t i1, Fn fn) {
+    if (i1 <= i0 || i1 > f.size()) return kNotReached;
+    double sum = 0.0;
+    for (size_t i = i0; i < i1; ++i) sum += fn(f[i]);
+    return static_cast<float>(sum / static_cast<double>(i1 - i0));
+}
+
+template <typename Fn>
+float PeakAbs(const std::vector<Frame>& f, size_t i0, size_t i1, Fn fn, int* where = nullptr) {
+    float peak = 0.f;
+    int at = -1;
+    for (int i = static_cast<int>(i0); i < static_cast<int>(i1) &&
+                                         i < static_cast<int>(f.size()); ++i) {
+        const float v = std::fabs(fn(f[i]));
+        if (v > peak) {
+            peak = v;
+            at = i;
+        }
+    }
+    if (where) *where = at;
+    return peak;
+}
+
+// 带符号的极值：返回 |值| 最大的那一项的**原值**（俯仰方向反了会立刻显形）。
+template <typename Fn>
+float SignedExtreme(const std::vector<Frame>& f, size_t i0, size_t i1, Fn fn) {
+    float best = 0.f;
+    bool found = false;
+    for (size_t i = i0; i < i1 && i < f.size(); ++i) {
+        const float v = fn(f[i]);
+        if (!found || std::fabs(v) > std::fabs(best)) {
+            best = v;
+            found = true;
+        }
+    }
+    return found ? best : kNotReached;
+}
+
+template <typename Fn>
+int FirstIndexWhere(const std::vector<Frame>& f, size_t i0, size_t i1, Fn pred) {
+    for (int i = static_cast<int>(i0); i < static_cast<int>(i1) &&
+                                         i < static_cast<int>(f.size()); ++i) {
+        if (pred(f[i])) return i;
+    }
+    return -1;
+}
+
+template <typename Fn>
+int LastIndexWhere(const std::vector<Frame>& f, size_t i0, size_t i1, Fn pred) {
+    int last = -1;
+    for (int i = static_cast<int>(i0); i < static_cast<int>(i1) &&
+                                         i < static_cast<int>(f.size()); ++i) {
+        if (pred(f[i])) last = i;
+    }
+    return last;
+}
+
+// 一串采样的线性最小二乘斜率：fit y = a + b*x，返回 b。
+float Slope(const std::vector<float>& x, const std::vector<float>& y) {
+    if (x.size() != y.size() || x.size() < 2) return kNotReached;
+    const double n = static_cast<double>(x.size());
+    double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+    for (size_t i = 0; i < x.size(); ++i) {
+        sx += x[i];
+        sy += y[i];
+        sxx += static_cast<double>(x[i]) * x[i];
+        sxy += static_cast<double>(x[i]) * y[i];
+    }
+    const double det = n * sxx - sx * sx;
+    if (std::fabs(det) < 1e-12) return kNotReached;
+    return static_cast<float>((n * sxy - sx * sy) / det);
+}
+
+// 3x3 对称方程组的高斯消元（部分选主元）。谐波拟合用它解正规方程。
+bool Solve3(double m[3][3], double b[3], double out[3]) {
+    for (int col = 0; col < 3; ++col) {
+        int pivot = col;
+        for (int row = col + 1; row < 3; ++row) {
+            if (std::fabs(m[row][col]) > std::fabs(m[pivot][col])) pivot = row;
+        }
+        if (std::fabs(m[pivot][col]) < 1e-12) return false;
+        if (pivot != col) {
+            for (int k = 0; k < 3; ++k) std::swap(m[col][k], m[pivot][k]);
+            std::swap(b[col], b[pivot]);
+        }
+        for (int row = col + 1; row < 3; ++row) {
+            const double factor = m[row][col] / m[col][col];
+            for (int k = col; k < 3; ++k) m[row][k] -= factor * m[col][k];
+            b[row] -= factor * b[col];
+        }
+    }
+    for (int row = 2; row >= 0; --row) {
+        double sum = b[row];
+        for (int k = row + 1; k < 3; ++k) sum -= m[row][k] * out[k];
+        out[row] = sum / m[row][row];
+    }
+    return true;
+}
+
+// 一次谐波的锁相拟合：y(t) ≈ a*sin(wt) + b*cos(wt) + c。
+// 用带常数项的最小二乘而不是纯投影：扫频的窗口不是整数个周期，纯投影会把直流
+// 漏进正弦项。返回复数幅值 X = b - i*a，即 y = Re{X e^{iwt}}。
+struct HarmonicFit {
+    bool ok = false;
+    double real = 0.0;   // cos 系数 b
+    double imag = 0.0;   // -sin 系数 a
+};
+
+HarmonicFit FitHarmonic(const std::vector<Frame>& f, size_t i0, size_t i1, double omega,
+                        float Frame::*member) {
+    HarmonicFit out;
+    if (i1 <= i0 + 8 || i1 > f.size()) return out;
+    double norm[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+    double rhs[3] = {0, 0, 0};
+    double basis[3];
+    for (size_t i = i0; i < i1; ++i) {
+        const double w = omega * f[i].t;
+        basis[0] = std::sin(w);
+        basis[1] = std::cos(w);
+        basis[2] = 1.0;
+        const double y = f[i].*member;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) norm[r][c] += basis[r] * basis[c];
+            rhs[r] += basis[r] * y;
+        }
+    }
+    double sol[3] = {0, 0, 0};
+    if (!Solve3(norm, rhs, sol)) return out;
+    out.ok = true;
+    out.real = sol[1];
+    out.imag = -sol[0];
+    return out;
+}
+
+// H(jw) = 偏航角速度 / 前轮转角 在该频率上的复数比 -> 增益 + 相位滞后（度）。
+bool ResponseAt(const std::vector<Frame>& f, size_t i0, size_t i1, double freqHz, float* gain,
+                float* lagDeg) {
+    const double omega = 2.0 * kPi * freqHz;
+    const HarmonicFit in = FitHarmonic(f, i0, i1, omega, &Frame::steerDeg);
+    const HarmonicFit out = FitHarmonic(f, i0, i1, omega, &Frame::yawRateDeg);
+    if (!in.ok || !out.ok) return false;
+    const double den = in.real * in.real + in.imag * in.imag;
+    if (den < 1e-10) return false;
+    const double re = (out.real * in.real + out.imag * in.imag) / den;
+    const double im = (out.imag * in.real - out.real * in.imag) / den;
+    *gain = static_cast<float>(std::sqrt(re * re + im * im));
+    *lagDeg = static_cast<float>(-std::atan2(im, re) * kRadToDeg);
+    return true;
+}
+
+// ===========================================================================
+// 1. 阶跃转向：方向盘 0 -> 30%，看横摆角速度怎么回应。
+//
+// 输入是 0.1 s 斜坡而不是理想阶跃：键盘输入本来就过 DriverControls 的限速斜坡
+// （steerRate = steerRange/tau，vehicle_impl.cpp:792），理想阶跃在这套车里不存在。
+// 0.1 s 是 docs/feel-metrics.md §2 的口径。
+
+struct StepResult {
+    float yawRateSsDegPerS = kNotReached;
+    float steerSsDeg = kNotReached;
+    float yawGainDegPerDeg = kNotReached;
+    float riseTimeS = kNotReached;
+    float overshootPct = kNotReached;
+    float settleTimeS = kNotReached;
+    float betaSsDeg = kNotReached;
+};
+
+StepResult MeasureStepSteer(Rig& rig, float targetKmh) {
+    Driver d(rig);
+    d.Spawn();
+    d.Settle();
+    d.ReachSpeed(targetKmh / 3.6f);
+    d.MarkTraceStart();
+
+    constexpr float kSteerRaw = 0.30f;
+    constexpr float kRampS = 0.10f;
+    const int total = Steps(3.5f);
+    for (int i = 0; i < total; ++i) {
+        const float t = static_cast<float>(i) * kDt;
+        d.StepCruise(targetKmh / 3.6f, kSteerRaw * Clampf(t / kRampS, 0.f, 1.f));
+    }
+    d.DespawnCar();
+
+    StepResult out;
+    const std::vector<Frame>& f = d.frames();
+    const size_t i1 = f.size();
+    const size_t i0 = i1 > static_cast<size_t>(Steps(0.5f)) ? i1 - Steps(0.5f) : 0;
+    out.yawRateSsDegPerS = MeanSigned(f, i0, i1, [](const Frame& x) { return x.yawRateDeg; });
+    out.steerSsDeg = MeanSigned(f, i0, i1, [](const Frame& x) { return x.steerDeg; });
+    out.betaSsDeg = MeanSigned(f, i0, i1, [](const Frame& x) { return x.betaDeg; });
+    if (std::fabs(out.steerSsDeg) > 1e-3f) {
+        out.yawGainDegPerDeg = out.yawRateSsDegPerS / out.steerSsDeg;
+    }
+
+    const float yawSs = std::fabs(out.yawRateSsDegPerS);
+    if (yawSs > 1e-3f) {
+        const int crossed = FirstIndexWhere(f, 0, i1, [yawSs](const Frame& x) {
+            return std::fabs(x.yawRateDeg) >= 0.9f * yawSs;
+        });
+        if (crossed >= 0) out.riseTimeS = f[crossed].t;
+        const float peak = PeakAbs(f, 0, i1, [](const Frame& x) { return x.yawRateDeg; });
+        out.overshootPct = std::max(0.f, (peak / yawSs - 1.f) * 100.f);
+        const float reference = out.yawRateSsDegPerS;
+        const float band = 0.05f * yawSs;
+        const int lastOut = LastIndexWhere(f, 0, i1, [reference, band](const Frame& x) {
+            return std::fabs(x.yawRateDeg - reference) > band;
+        });
+        out.settleTimeS = lastOut >= 0 ? f[lastOut].t : 0.f;
+    }
+    return out;
+}
+
+void RunStepSteer(Rig& rig, MetricSink& sink, StepResult* keep100) {
+    std::printf("[feel] StepSteer (0.30 lock ramp in 0.1 s)\n");
+    static const float kSpeeds[] = {60.f, 100.f, 200.f};
+    for (float kmh : kSpeeds) {
+        rig.AddGround();
+        const StepResult r = MeasureStepSteer(rig, kmh);
+        rig.Clear();
+        const std::string tag = "StepSteer." + std::to_string(static_cast<int>(kmh)) + "kmh.";
+        sink.Add(tag + "yawRateSsDegPerS", r.yawRateSsDegPerS);
+        sink.Add(tag + "steerSsDeg", r.steerSsDeg);
+        sink.Add(tag + "yawGainDegPerDeg", r.yawGainDegPerDeg);
+        sink.Add(tag + "riseTimeS", r.riseTimeS);
+        sink.Add(tag + "overshootPct", r.overshootPct);
+        sink.Add(tag + "settleTimeS", r.settleTimeS);
+        sink.Add(tag + "betaSsDeg", r.betaSsDeg);
+        if (keep100 && static_cast<int>(kmh) == 100) *keep100 = r;
+    }
+}
+
+// ===========================================================================
+// 2. 正弦扫频转向：0.1-3 Hz 逐点定频，锁相拟合出增益/相位曲线。
+//
+// 为什么定频步进而不是连续 chirp：0.1 Hz 一个周期 10 s，要定相位至少得看两个周期；
+// 连续扫频里"0.1 Hz 那一段"同时混着别的瞬时频率，锁相窗口分不开。定频步进得到的是
+// 同一张幅频/相频曲线，频点就是下面这张表，指标名直接写频点。
+//
+// 增益 = |偏航角速度 / 前轮转角| [deg/s per deg]；相位滞后 = -arg(H) [deg]，正值 = 落后。
+
+void RunSweepSteer(Rig& rig, float targetKmh, MetricSink& sink) {
+    std::printf("[feel] SweepSteer (0.1-3 Hz, +/-20%% steer)\n");
+    static const struct {
+        float hz;
+        const char* label;
+    } kPoints[] = {
+        {0.1f, "0p1Hz"}, {0.2f, "0p2Hz"}, {0.4f, "0p4Hz"}, {0.7f, "0p7Hz"},
+        {1.0f, "1Hz"},   {1.5f, "1p5Hz"}, {2.0f, "2Hz"},   {3.0f, "3Hz"},
+    };
+    constexpr size_t kCount = sizeof(kPoints) / sizeof(kPoints[0]);
+
+    rig.AddGround();
+    Driver d(rig);
+    d.Spawn();
+    d.Settle();
+    d.ReachSpeed(targetKmh / 3.6f);
+
+    float gain[kCount];
+    float lag[kCount];
+    for (size_t k = 0; k < kCount; ++k) {
+        gain[k] = kNotReached;
+        lag[k] = kNotReached;
+        // 每个频点先回正静置：上一段的偏航/侧偏衰减掉，否则会被锁相当成直流。
+        for (int i = 0; i < Steps(0.8f); ++i) d.StepCruise(targetKmh / 3.6f, 0.f);
+
+        const float period = 1.f / kPoints[k].hz;
+        const int total = Steps(std::min(3.f * period, 33.f));
+        d.MarkTraceStart();
+        for (int i = 0; i < total; ++i) {
+            const float t = static_cast<float>(i) * kDt;
+            d.StepCruise(targetKmh / 3.6f, 0.20f * std::sin(2.f * kPi * kPoints[k].hz * t));
+        }
+        const size_t i1 = d.frames().size();
+        const size_t i0 = std::min<size_t>(static_cast<size_t>(Steps(period)), i1 / 3);
+        (void)ResponseAt(d.frames(), i0, i1, kPoints[k].hz, &gain[k], &lag[k]);
+    }
+    d.DespawnCar();
+    rig.Clear();
+
+    for (size_t k = 0; k < kCount; ++k) {
+        sink.Add(std::string("SweepSteer.gain") + kPoints[k].label, gain[k]);
+        sink.Add(std::string("SweepSteer.phaseLag") + kPoints[k].label + "Deg", lag[k]);
+    }
+
+    // 共振峰：只认**内部**的局部极大（比低频增益明显更高）。曲线单调衰减时写
+    // kNotReached——把"低频最高"报成一个共振峰会让人以为车在 0.1 Hz 上振。
+    int best = -1;
+    for (size_t k = 0; k < kCount; ++k) {
+        if (gain[k] == kNotReached) continue;
+        if (best < 0 || gain[k] > gain[best]) best = static_cast<int>(k);
+    }
+    const bool isPeak = best > 0 && static_cast<size_t>(best) + 1 < kCount &&
+                        gain[0] > 1e-6f && gain[best] > gain[0] * 1.001f;
+    sink.Add("SweepSteer.resonanceFreqHz", isPeak ? kPoints[best].hz : kNotReached);
+    sink.Add("SweepSteer.resonancePeakRatio",
+             best >= 0 && gain[0] > 1e-6f ? gain[best] / gain[0] : kNotReached);
+
+    sink.Add("SweepSteer.phaseLag1HzDeg", lag[4]);
+
+    // -3 dB 带宽：相对最低频增益首次跌破 1/sqrt(2) 的频率（log-log 两点插值）。
+    float bandwidth = kNotReached;
+    const float reference = gain[0];
+    if (reference > 1e-6f) {
+        const float floorGain = reference * 0.7071f;
+        for (size_t k = 1; k < kCount; ++k) {
+            if (gain[k] == kNotReached || gain[k - 1] == kNotReached) continue;
+            if (gain[k] > floorGain) continue;
+            const double lx0 = std::log(kPoints[k - 1].hz);
+            const double lx1 = std::log(kPoints[k].hz);
+            const double ly0 = std::log(gain[k - 1]);
+            const double ly1 = std::log(gain[k]);
+            const double want = std::log(floorGain);
+            const double frac = std::fabs(ly1 - ly0) > 1e-9 ? (want - ly0) / (ly1 - ly0) : 0.0;
+            bandwidth = static_cast<float>(std::exp(lx0 + frac * (lx1 - lx0)));
+            break;
+        }
+    }
+    sink.Add("SweepSteer.bandwidth3DbHz", bandwidth);
+}
+
+// ===========================================================================
+// 3. 稳态绕圆：定半径 150 m，把实际半径压到目标后量"所需前轮转角"。
+//    逐级抬侧向加速度 -> 转角对 ay 的斜率就是不足转向梯度 K [deg/g]。
+//
+// "所需转角"必须由控制器**问出来**：车在给定半径下真正需要的转向角包含侧偏角，
+// 拿运动学 L/R 当答案量到的是假设，不是车。
+
+void RunCircle(Rig& rig, MetricSink& sink) {
+    std::printf("[feel] Circle (R = %.0f m, speed from ay)\n",
+                static_cast<double>(kCircleRadius));
+    rig.AddGround();
+    static const struct {
+        float ayG;
+        const char* label;
+    } kLevels[] = {
+        {0.5f, "a0p5g"}, {1.0f, "a1p0g"}, {1.5f, "a1p5g"}, {2.0f, "a2p0g"},
+    };
+    std::vector<float> ayMeasured;
+    std::vector<float> steerMagnitude;
+
+    for (const auto& level : kLevels) {
+        const float speed = std::sqrt(level.ayG * 9.81f * kCircleRadius);
+        Driver d(rig);
+        d.Spawn();
+        d.Settle();
+        d.ReachSpeed(speed, 1.0f);
+
+        RadiusPilot pilot;
+        const float rangeDeg = std::max(1.f, d.car().SteerEnvelopeDeg(d.car().State().speed));
+        pilot.integ =
+            Clampf((d.params().wheelbase / kCircleRadius) * kRadToDeg / rangeDeg, 0.f, 1.f);
+        d.MarkTraceStart();
+        for (int i = 0; i < Steps(14.f); ++i) {
+            d.StepCruise(speed, pilot.Command(d.car().State().speed,
+                                              d.car().State().angularVelocity.y, kCircleRadius));
+        }
+        d.DespawnCar();
+
+        const std::vector<Frame>& f = d.frames();
+        const size_t i1 = f.size();
+        const size_t i0 = i1 > static_cast<size_t>(Steps(2.f)) ? i1 - Steps(2.f) : 0;
+        const float speedAvg = MeanSigned(f, i0, i1, [](const Frame& x) { return x.speed; });
+        const float yawRadPerS =
+            MeanAbs(f, i0, i1, [](const Frame& x) { return x.yawRateDeg; }) * kDegToRad;
+        const float steerDeg = MeanAbs(f, i0, i1, [](const Frame& x) { return x.steerDeg; });
+        const float ayG = speedAvg * yawRadPerS / 9.81f;
+        const float radiusMeas = yawRadPerS > 1e-5f ? speedAvg / yawRadPerS : 1e4f;
+
+        const std::string tag = std::string("Circle.") + level.label + ".";
+        sink.Add(tag + "ayG", ayG);
+        sink.Add(tag + "steerDeg", steerDeg);
+        sink.Add(tag + "betaDeg",
+                 MeanSigned(f, i0, i1, [](const Frame& x) { return x.betaDeg; }));
+        sink.Add(tag + "radiusErrPct", (radiusMeas - kCircleRadius) / kCircleRadius * 100.f);
+        if (level.ayG >= 1.f) {
+            float meanLoad[4] = {0.f, 0.f, 0.f, 0.f};
+            float totalLoad = 0.f;
+            for (int w = 0; w < 4; ++w) {
+                meanLoad[w] = MeanAbs(f, i0, i1, [w](const Frame& x) { return x.load[w]; });
+                totalLoad += meanLoad[w];
+            }
+            for (int w = 0; w < 4; ++w) {
+                sink.Add(tag + "loadFrac" + std::to_string(w),
+                         totalLoad > 1.f ? meanLoad[w] / totalLoad : kNotReached);
+            }
+        }
+        ayMeasured.push_back(ayG);
+        steerMagnitude.push_back(steerDeg);
+    }
+    rig.Clear();
+    sink.Add("Circle.understeerGradientDegPerG", Slope(ayMeasured, steerMagnitude));
+}
+
+// ===========================================================================
+// 4. 全力制动：100 km/h -> 0（这是任务口径；docs §2 的 300 km/h 起是同一个传感器的
+//    另一端，等基线稳了再加一行，指标名不用改）。
+//
+// 减速度建立时间按"到峰值 90% 的时刻"算：ABS 一上来就介入，峰值是尖的，
+// 用"到稳态 90%"会把一个 30 ms 的尖峰当成 0.3 s 的建立过程。
+
+void RunBraking(Rig& rig, MetricSink& sink) {
+    std::printf("[feel] Braking (100 km/h -> 0)\n");
+    rig.AddGround();
+    Driver d(rig);
+    d.Spawn();
+    d.Settle();
+    d.ReachSpeed(100.f / 3.6f, 1.5f);
+    const Vec3 startPos = d.car().State().transform.position;
+    d.MarkTraceStart();
+
+    CarInput brake;
+    brake.brake = 1.f;
+    int stopIndex = -1;
+    const int total = Steps(10.f);
+    for (int i = 0; i < total; ++i) {
+        d.StepWith(brake);
+        if (d.car().State().speed < 0.3f) {
+            stopIndex = i;
+            break;
+        }
+    }
+    d.DespawnCar();
+    rig.Clear();
+
+    const std::vector<Frame>& f = d.frames();
+    const size_t n = stopIndex >= 0 ? static_cast<size_t>(stopIndex) + 1 : f.size();
+    if (n < 4) {
+        sink.Add("Braking.stopDistanceM", kNotReached);
+        sink.Add("Braking.peakDecelG", kNotReached);
+        sink.Add("Braking.decelBuildTimeS", kNotReached);
+        sink.Add("Braking.pitchPeakDeg", kNotReached);
+        sink.Add("Braking.stopTimeS", kNotReached);
+        return;
+    }
+    const float peakDecel = PeakAbs(f, 0, n, [](const Frame& x) { return x.accelLong; });
+    const Vec3 delta = f[n - 1].pos - startPos;
+    sink.Add("Braking.stopDistanceM", std::sqrt(delta.x * delta.x + delta.z * delta.z));
+    sink.Add("Braking.peakDecelG", peakDecel / 9.81f);
+    const int buildAt = FirstIndexWhere(f, 0, n, [peakDecel](const Frame& x) {
+        return std::fabs(x.accelLong) >= 0.9f * peakDecel;
+    });
+    sink.Add("Braking.decelBuildTimeS", buildAt >= 0 ? f[buildAt].t : kNotReached);
+    sink.Add("Braking.pitchPeakDeg",
+             SignedExtreme(f, 0, n, [](const Frame& x) { return x.pitchDeg; }));
+    sink.Add("Braking.stopTimeS", f[n - 1].t);
+}
+
+// ===========================================================================
+// 5. 弯中给油：定半径稳态圆里冻结转向，油门 0 -> 1 渐开，看尾巴什么时候走。
+//
+// "临界油门" = |车身侧偏角| 首次到 8 deg 时**指令油门**（docs §2：滑移角到 8-10 deg
+// 才失稳）。到不了就写 kNotReached——TC（默认 Sport）会先一步砍油门，那本身就是结论，
+// 不该被一个编出来的数盖掉。
+
+constexpr float kCornerRadius = 60.f;
+constexpr float kCornerSpeedKmh = 80.f;
+constexpr float kOversteerBetaDeg = 8.f;
+constexpr float kSpinBetaDeg = 30.f;
+
+float RearSlipDeg(const Frame& f) {
+    return 0.5f * (std::fabs(f.slipDeg[2]) + std::fabs(f.slipDeg[3]));
+}
+
+void RunCornerThrottle(Rig& rig, MetricSink& sink) {
+    std::printf("[feel] CornerThrottle (%.0f m circle, %.0f km/h, steer frozen)\n",
+                static_cast<double>(kCornerRadius), static_cast<double>(kCornerSpeedKmh));
+    rig.AddGround();
+    Driver d(rig);
+    d.Spawn();
+    d.Settle();
+    const float speed = kCornerSpeedKmh / 3.6f;
+    d.ReachSpeed(speed, 1.0f);
+
+    // 先把半径压到目标，拿到"这个弯需要的转角"，之后转向就冻在这里。
+    RadiusPilot pilot;
+    const float rangeDeg = std::max(1.f, d.car().SteerEnvelopeDeg(d.car().State().speed));
+    pilot.integ =
+        Clampf((d.params().wheelbase / kCornerRadius) * kRadToDeg / rangeDeg, 0.f, 1.f);
+    float frozenSteer = 0.f;
+    for (int i = 0; i < Steps(10.f); ++i) {
+        frozenSteer = pilot.Command(d.car().State().speed, d.car().State().angularVelocity.y,
+                                   kCornerRadius);
+        d.StepCruise(speed, frozenSteer);
+    }
+
+    const std::vector<Frame>& pre = d.frames();
+    const size_t preN = pre.size();
+    const size_t preI0 = preN > static_cast<size_t>(Steps(0.5f)) ? preN - Steps(0.5f) : 0;
+    const float betaBefore =
+        MeanSigned(pre, preI0, preN, [](const Frame& x) { return x.betaDeg; });
+    const float rearBefore = MeanAbs(pre, preI0, preN, RearSlipDeg);
+    const float speedBefore = MeanSigned(pre, preI0, preN, [](const Frame& x) { return x.speed; });
+
+    // 油门在同一段里从 0 线性压到底（3 s），再保持全油 2 s。
+    const int rampSteps = Steps(3.f);
+    const auto throttleAt = [rampSteps](int i) {
+        return i < rampSteps ? static_cast<float>(i) / static_cast<float>(rampSteps) : 1.f;
+    };
+    d.MarkTraceStart();
+    const int total = Steps(5.f);
+    for (int i = 0; i < total; ++i) {
+        CarInput input;
+        input.steer = frozenSteer;
+        input.throttle = throttleAt(i);
+        d.StepWith(input);
+    }
+    d.DespawnCar();
+    rig.Clear();
+
+    const std::vector<Frame>& f = d.frames();
+    const size_t n = f.size();
+    const float peakBeta = PeakAbs(f, 0, n, [](const Frame& x) { return x.betaDeg; });
+    const int betaAt8 = FirstIndexWhere(f, 0, n, [](const Frame& x) {
+        return std::fabs(x.betaDeg) >= kOversteerBetaDeg;
+    });
+    const int rearAt8 = FirstIndexWhere(f, 0, n, [](const Frame& x) {
+        return RearSlipDeg(x) >= kOversteerBetaDeg;
+    });
+
+    sink.Add("CornerThrottle.speed0Kmh", speedBefore * 3.6f);
+    sink.Add("CornerThrottle.speedEndKmh",
+             n > 0 ? f[n - 1].speed * 3.6f : kNotReached);
+    sink.Add("CornerThrottle.beta0Deg", betaBefore);
+    sink.Add("CornerThrottle.rearSlip0Deg", rearBefore);
+    sink.Add("CornerThrottle.peakBetaDeg", peakBeta);
+    sink.Add("CornerThrottle.peakRearSlipDeg",
+             PeakAbs(f, 0, n, RearSlipDeg));
+    sink.Add("CornerThrottle.throttleAtBeta8", betaAt8 >= 0 ? throttleAt(betaAt8) : kNotReached);
+    sink.Add("CornerThrottle.throttleAtRearSlip8",
+             rearAt8 >= 0 ? throttleAt(rearAt8) : kNotReached);
+    sink.Add("CornerThrottle.entersOversteer", peakBeta >= kOversteerBetaDeg ? 1.f : 0.f);
+    sink.Add("CornerThrottle.spins", peakBeta >= kSpinBetaDeg ? 1.f : 0.f);
+}
+
+// ===========================================================================
+// 6. 单侧过坎：60 km/h 直线，单侧（+X 那两只轮子，索引 1/3）压 5 cm 台阶。
+//
+// 台阶在预跑**之后**按车的实际位置摆放：预跑是确定性的，但把"车开到第几米"写死
+// 会让任何一点点巡航逻辑改动把整套数字拖走。冲击时刻也不按时间猜，按轮子接触点的
+// 高度判——那就是"已经上台阶"的定义本身。
+//
+// 地面必须**铺成分块**、不能把台阶盒摞在大地板上：探针报的是"最深接触"，而车在
+// 平地上的静态压缩就有 48 mm（750 kg / 4 / 38 kN/m）。40 mm 的路肩摞在 0 mm 的地板
+// 上时，地板永远比路肩深 8 mm，障碍在物理里等于不存在。真实赛道的路面是同一张三角
+// 网，不会有两份，所以这是测量台必须自己避免的重复曲面（never-again AP-01）。
+
+constexpr float kBumpSpeedKmh = 60.f;
+constexpr float kBumpHeight = 0.05f;
+// 车身垂向加速度的 settle 带：0.10 g。带内即视为不再有感。
+constexpr float kRideSettleBandG = 0.10f;
+
+void RunSingleBump(Rig& rig, MetricSink& sink) {
+    std::printf("[feel] SingleBump (%.0f km/h, %.0f mm step on the +X side)\n",
+                static_cast<double>(kBumpSpeedKmh), static_cast<double>(kBumpHeight * 1000.f));
+    Driver d(rig);
+    d.Spawn();
+    d.Settle();
+    d.ReachSpeed(kBumpSpeedKmh / 3.6f, 2.0f);
+
+    const Vec3 base = d.car().State().transform.position;
+    const float xEdge = base.x + 0.40f;   // 胎内探针在 0.64，留 0.24 m 余量
+    const float z0 = base.z + 8.f;
+    const float z1 = z0 + 40.f;
+    rig.AddGroundSlab(-2000.f, 2000.f, -2000.f, z0, 0.f);
+    rig.AddGroundSlab(-2000.f, 2000.f, z1, 2000.f, 0.f);
+    rig.AddGroundSlab(-2000.f, xEdge, z0, z1, 0.f);
+    rig.AddGroundSlab(xEdge, 2000.f, z0, z1, kBumpHeight);
+
+    d.MarkTraceStart();
+    int impact = -1;
+    const int total = Steps(6.f);
+    for (int i = 0; i < total; ++i) {
+        d.StepCruise(kBumpSpeedKmh / 3.6f, 0.f);
+        const std::vector<Frame>& f = d.frames();
+        const int at = static_cast<int>(f.size()) - 1;
+        if (impact < 0) {
+            bool onStep = false;
+            for (float y : f[at].contactY) onStep = onStep || y > 0.5f * kBumpHeight;
+            if (onStep) impact = at;
+        } else if (at - impact > Steps(1.5f)) {
+            break;
+        }
+    }
+    d.DespawnCar();
+    rig.Clear();
+
+    const std::vector<Frame>& f = d.frames();
+    if (impact < 0) {
+        sink.Add("SingleBump.peakBodyG", kNotReached);
+        sink.Add("SingleBump.peakRollDeg", kNotReached);
+        sink.Add("SingleBump.settleTimeS", kNotReached);
+        sink.Add("SingleBump.residualRmsG", kNotReached);
+        sink.Add("SingleBump.steadyRollDeg", kNotReached);
+        sink.Add("SingleBump.bodyRiseM", kNotReached);
+        sink.Add("SingleBump.wheelLiftoff", kNotReached);
+        std::printf("[feel] WARN SingleBump never reached the step\n");
+        return;
+    }
+    const size_t i0 = static_cast<size_t>(impact);
+    const size_t i1 = std::min(f.size(), i0 + static_cast<size_t>(Steps(1.5f)));
+    const size_t tail0 = i1 > static_cast<size_t>(Steps(0.4f)) ? i1 - Steps(0.4f) : i0;
+    const float reference =
+        MeanSigned(f, tail0, i1, [](const Frame& x) { return x.accelVert; });
+    const float band = kRideSettleBandG * 9.81f;
+    const int lastOut = LastIndexWhere(f, i0, i1, [reference, band](const Frame& x) {
+        return std::fabs(x.accelVert - reference) > band;
+    });
+    double rms = 0.0;
+    for (size_t i = tail0; i < i1; ++i) {
+        const double a = f[i].accelVert - reference;
+        rms += a * a;
+    }
+    rms = i1 > tail0 ? std::sqrt(rms / static_cast<double>(i1 - tail0)) : 0.0;
+
+    sink.Add("SingleBump.peakBodyG",
+             PeakAbs(f, i0, i1, [](const Frame& x) { return x.accelVert; }) / 9.81f);
+    sink.Add("SingleBump.peakRollDeg",
+             SignedExtreme(f, i0, i1, [](const Frame& x) { return x.rollDeg; }));
+    sink.Add("SingleBump.settleTimeS",
+             lastOut >= 0 ? static_cast<float>(lastOut - impact) * kDt : 0.f);
+    sink.Add("SingleBump.residualRmsG", static_cast<float>(rms) / 9.81f);
+    sink.Add("SingleBump.steadyRollDeg",
+             MeanSigned(f, tail0, i1, [](const Frame& x) { return x.rollDeg; }));
+    sink.Add("SingleBump.bodyRiseM", f[i1 - 1].pos.y - f[i0].pos.y);
+    const int lift = FirstIndexWhere(f, i0, i1, [](const Frame& x) {
+        for (bool g : x.grounded) {
+            if (!g) return true;
+        }
+        return false;
+    });
+    sink.Add("SingleBump.wheelLiftoff", lift >= 0 ? 1.f : 0.f);
+}
+
+// ===========================================================================
+// 7. 路肩冲击：40 mm 高、200/300/400 mm 宽的路肩，多个车速通过。
+//
+// 冲击传递系数（无量纲）= 车身垂向加速度峰值 / "轮子要在 w/v 内爬完 h 所需的平均
+// 加速度"。轮子级输入 aIn = 2h/(w/v)^2 就是那个平均值；车身体感只占它的几十分之一
+// 才是悬挂在工作，比例接近 1 就等于没有悬挂。
+//
+// 车速与宽度是这张表的两个轴，指标名里写全（Kerb.80kmh_200mm.*）。
+
+constexpr float kKerbHeight = 0.04f;
+constexpr float kKerbStartAhead = 20.f;
+
+struct KerbResult {
+    float peakBodyG = kNotReached;
+    float transmissibility = kNotReached;
+    float settleTimeS = kNotReached;
+    float maxRiseM = kNotReached;
+    float liftoff = kNotReached;
+};
+
+KerbResult MeasureKerb(Rig& rig, float speedKmh, float widthM, bool* reached) {
+    Driver d(rig);
+    d.Spawn();
+    d.Settle();
+    const float speed = speedKmh / 3.6f;
+    d.ReachSpeed(speed, 2.0f);
+
+    const Vec3 base = d.car().State().transform.position;
+    const float z0 = base.z + kKerbStartAhead;
+    const float z1 = z0 + widthM;
+    // 分块铺地面，路肩顶替那段地面，不摞在地面上（见 RunSingleBump 的说明）。
+    rig.AddGroundSlab(-2000.f, 2000.f, -2000.f, z0, 0.f);
+    rig.AddGroundSlab(-2000.f, 2000.f, z1, 2000.f, 0.f);
+    rig.AddGroundSlab(-2000.f, 2000.f, z0, z1, kKerbHeight);
+
+    d.MarkTraceStart();
+    int impact = -1;
+    const int total = Steps(8.f);
+    for (int i = 0; i < total; ++i) {
+        d.StepCruise(speed, 0.f);
+        const std::vector<Frame>& f = d.frames();
+        const int at = static_cast<int>(f.size()) - 1;
+        if (impact < 0) {
+            bool onKerb = false;
+            for (float y : f[at].contactY) onKerb = onKerb || y > 0.5f * kKerbHeight;
+            if (onKerb) impact = at;
+        } else if (at - impact > Steps(1.5f)) {
+            break;
+        }
+    }
+    d.DespawnCar();
+    rig.Clear();
+    if (reached) *reached = impact >= 0;
+
+    KerbResult out;
+    const std::vector<Frame>& f = d.frames();
+    if (impact < 0) return out;
+    const size_t i0 = static_cast<size_t>(impact);
+    const size_t i1 = std::min(f.size(), i0 + static_cast<size_t>(Steps(1.5f)));
+    const size_t tail0 = i1 > static_cast<size_t>(Steps(0.4f)) ? i1 - Steps(0.4f) : i0;
+    const float reference =
+        MeanSigned(f, tail0, i1, [](const Frame& x) { return x.accelVert; });
+    const float band = kRideSettleBandG * 9.81f;
+    const int lastOut = LastIndexWhere(f, i0, i1, [reference, band](const Frame& x) {
+        return std::fabs(x.accelVert - reference) > band;
+    });
+    const float peakAccel = PeakAbs(f, i0, i1, [](const Frame& x) { return x.accelVert; });
+    const float crossingS = widthM / speed;
+    const float wheelLevelAccel = 2.f * kKerbHeight / (crossingS * crossingS);
+    float highest = f[i0].pos.y;
+    for (size_t i = i0; i < i1; ++i) highest = std::max(highest, f[i].pos.y);
+
+    out.peakBodyG = peakAccel / 9.81f;
+    out.transmissibility = peakAccel / wheelLevelAccel;
+    out.settleTimeS = lastOut >= 0 ? static_cast<float>(lastOut - impact) * kDt : 0.f;
+    out.maxRiseM = highest - f[i0].pos.y;
+    const int lift = FirstIndexWhere(f, i0, i1, [](const Frame& x) {
+        for (bool g : x.grounded) {
+            if (!g) return true;
+        }
+        return false;
+    });
+    out.liftoff = lift >= 0 ? 1.f : 0.f;
+    return out;
+}
+
+void RunKerb(Rig& rig, MetricSink& sink) {
+    std::printf("[feel] Kerb (%.0f mm high, 200/300/400 mm wide)\n",
+                static_cast<double>(kKerbHeight * 1000.f));
+    static const float kSpeedsKmh[] = {80.f, 150.f, 220.f};
+    static const float kWidthsM[] = {0.2f, 0.3f, 0.4f};
+    float worstTransmissibility = 0.f;
+    float anyLiftoff = 0.f;
+    for (float speedKmh : kSpeedsKmh) {
+        for (float widthM : kWidthsM) {
+            bool reached = false;
+            const KerbResult r = MeasureKerb(rig, speedKmh, widthM, &reached);
+            char tag[64];
+            std::snprintf(tag, sizeof(tag), "Kerb.%dkmh_%dmm.",
+                          static_cast<int>(speedKmh), static_cast<int>(widthM * 1000.f));
+            if (!reached) {
+                sink.Add(std::string(tag) + "peakBodyG", kNotReached);
+                sink.Add(std::string(tag) + "transmissibility", kNotReached);
+                sink.Add(std::string(tag) + "settleTimeS", kNotReached);
+                sink.Add(std::string(tag) + "maxRiseM", kNotReached);
+                sink.Add(std::string(tag) + "liftoff", kNotReached);
+                std::printf("[feel] WARN kerb %s never reached\n", tag);
+                continue;
+            }
+            sink.Add(std::string(tag) + "peakBodyG", r.peakBodyG);
+            sink.Add(std::string(tag) + "transmissibility", r.transmissibility);
+            sink.Add(std::string(tag) + "settleTimeS", r.settleTimeS);
+            sink.Add(std::string(tag) + "maxRiseM", r.maxRiseM);
+            sink.Add(std::string(tag) + "liftoff", r.liftoff);
+            worstTransmissibility = std::max(worstTransmissibility, r.transmissibility);
+            anyLiftoff = std::max(anyLiftoff, r.liftoff);
+        }
+    }
+    sink.Add("Kerb.worstTransmissibility", worstTransmissibility);
+    sink.Add("Kerb.anyLiftoff", anyLiftoff);
+}
+
+}  // namespace
+
+// ===========================================================================
+// 入口
+
+int RunFeelSuite(IPhysicsWorld& world, const Config& config, const std::string& outJson) {
+    const int hz = std::clamp(config.GetInt("physics", "hz", 240), 60, 1000);
+    std::printf("[feel] response quality suite (docs/feel-metrics.md §2)\n");
+    std::printf("[feel] fixed step 1/240 s; assists/first-party params as shipped\n");
+    if (hz != 240) {
+        std::printf("[feel] WARN config physics.hz = %d, but the harness world is built at "
+                    "1/240 (MakeWorld()); every number below is at 1/240\n", hz);
+    }
+
+    world.SetGravity({0.f, -9.81f, 0.f});
+    Rig rig{world};
+    MetricSink sink;
+
+    StepResult step100;
+    RunStepSteer(rig, sink, &step100);
+    RunSweepSteer(rig, 100.f, sink);
+    RunCircle(rig, sink);
+    RunBraking(rig, sink);
+    RunCornerThrottle(rig, sink);
+    RunSingleBump(rig, sink);
+    RunKerb(rig, sink);
+
+    // 复现性自证（never-again AP-09 的做法：指标自己得能被证伪）：
+    // 跑完全部七组之后，同一个场景再测一次。世界不重建、只固定创建顺序；这个数一旦
+    // 漂移，说明指标依赖句柄历史，基线就不能跨改动使用，必须先改场景隔离。
+    std::printf("[feel] StepSteer repeat check\n");
+    {
+        rig.AddGround();
+        const StepResult again = MeasureStepSteer(rig, 100.f);
+        rig.Clear();
+        const float scale = std::fabs(step100.yawGainDegPerDeg) > 1e-6f
+                                ? std::fabs(step100.yawGainDegPerDeg)
+                                : 1.f;
+        const float driftPct =
+            std::fabs(again.yawGainDegPerDeg - step100.yawGainDegPerDeg) / scale * 100.f;
+        sink.Add("StepSteer.repeatDriftPct", driftPct);
+        if (driftPct != 0.f) {
+            std::printf("[feel] WARN StepSteer repeat drifted %.3g%% "
+                        "(%.6g -> %.6g deg/s per deg)\n",
+                        static_cast<double>(driftPct),
+                        static_cast<double>(step100.yawGainDegPerDeg),
+                        static_cast<double>(again.yawGainDegPerDeg));
+        }
+    }
+
+    std::printf("\n");
+    sink.Print();
+    if (sink.size() == 0) {
+        std::printf("[feel] FAIL no metric produced\n");
+        return 1;
+    }
+    if (!outJson.empty() && !sink.WriteJson(outJson)) return 1;
+    return 0;
+}
+
+}  // namespace apex::tests

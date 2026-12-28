@@ -60,6 +60,51 @@ constexpr LapWindow kLapWindows[] = {
 constexpr float kLapDeltaLo = 0.8f;   // 2026 必须比 2025 慢 0.8–2.5 s
 constexpr float kLapDeltaHi = 2.5f;
 
+// --lap-sim-trace：把剖面逐点落成 CSV，让"我们的模型"和真实遥测（OpenF1 / 官方
+// 杆位圈）能在同一根弧长轴上对齐。总圈速会互相抵消 —— 一个弯快了、另一个弯慢
+// 了，圈速看不出来，逐点表能看出来。
+//
+//   列           含义
+//   d_m          沿弧长的位置（车头方向，起点 = 起终点线）
+//   v_kmh        该点的剖面速度
+//   a_ms2        相邻样品的速度平方差算出的**实际**纵向加速度
+//   a_avail_ms2  该点引擎全力时的**可用**加速度（已减气动阻力与滚阻）
+//   low_drag     低阻位（2026 的 X 模式 / 2025 的 DRS 区）是否启用
+//   deploy       MGU-K 在这段是否部署
+//
+// 注意：`a_ms2 / a_avail_ms2` 是**模型内部的推力利用率**，不是踏板开度。准静态
+// 剖面里没有踏板这个人造量，别拿它去和真车的 throttle trace 逐点比大小。
+std::string TracePathForCar(const std::string& base, const std::string& car) {
+    const size_t sep = base.find_last_of("/\\");
+    const size_t dot = base.find_last_of('.');
+    if (dot == std::string::npos || (sep != std::string::npos && dot < sep)) {
+        return base + "_" + car + ".csv";
+    }
+    return base.substr(0, dot) + "_" + car + base.substr(dot);
+}
+
+bool WriteLapTrace(const std::string& path, const LapSimResult& res) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (f == nullptr) return false;
+    std::fprintf(f, "d_m,v_kmh,a_ms2,a_avail_ms2,low_drag,deploy\n");
+    const std::vector<LapSimSegment>& prof = res.profile;
+    for (size_t i = 0; i < prof.size(); ++i) {
+        const size_t j = (i + 1) % prof.size();
+        // 间距用剖面自己的弧长差（末点回接到 trackLength，不假设等差）。
+        const float ds = (j == 0) ? (res.trackLength - prof[i].distance + prof[j].distance)
+                                  : (prof[j].distance - prof[i].distance);
+        const float v0 = prof[i].speed;
+        const float v1 = prof[j].speed;
+        const float a = ds > 1e-3f ? (v1 * v1 - v0 * v0) / (2.f * ds) : 0.f;
+        std::fprintf(f, "%.2f,%.4f,%.4f,%.4f,%d,%d\n", static_cast<double>(prof[i].distance),
+                     static_cast<double>(v0 * 3.6f), static_cast<double>(a),
+                     static_cast<double>(prof[i].availAccel), prof[i].lowDrag ? 1 : 0,
+                     prof[i].deploy ? 1 : 0);
+    }
+    const bool ok = std::fclose(f) == 0;
+    return ok;
+}
+
 bool ApplyCarTweak(CarSpec& spec, const std::string& key, float scale) {
     if (key == "mass") spec.mass *= scale;
     else if (key == "power") { spec.icePowerKw *= scale; spec.ersDeployKw *= scale; }
@@ -76,7 +121,7 @@ bool ApplyCarTweak(CarSpec& spec, const std::string& key, float scale) {
 
 int RunLapSimCommand(Config& config, const std::string& carFilter,
                      const std::vector<std::pair<std::string, float>>& tweaks,
-                     float curvatureHalfWindow) {
+                     float curvatureHalfWindow, const std::string& tracePath) {
     const std::string mapName = config.GetString("race", "map", "test_circuit");
     const MapData map = LoadMapData(DataPath("assets/maps"), mapName);
     if (!map.ok) {
@@ -143,6 +188,18 @@ int RunLapSimCommand(Config& config, const std::string& carFilter,
         }
         std::printf("\n");
 
+        if (!tracePath.empty()) {
+            const std::string p = TracePathForCar(tracePath, win.car);
+            if (!WriteLapTrace(p, res)) {
+                std::printf("[lap-sim] FAIL trace car=%s: cannot write '%s'\n", win.car,
+                            p.c_str());
+                ++failures;
+            } else {
+                std::printf("[lap-sim] trace car=%s -> %s (%zu samples)\n", win.car, p.c_str(),
+                            res.profile.size());
+            }
+        }
+
         // 电功率能量：模型把 (ICE + MGU-K) 当连续功率，这里把"本圈用掉多少电"
         // 打印出来，超规则就明说 —— 静默的假设等于没有假设（AP-10）。
         const float budget = spec.ersEnergyMJ > 0.f ? spec.ersEnergyMJ : 0.f;
@@ -194,6 +251,7 @@ int main(int argc, char** argv) {
     std::vector<std::pair<std::string, float>> lapSimTweaks;  // --lap-sim-tweak k=scale
     int lapSimLaps = 1;              // --laps N（QSS 确定性：N>1 与 N=1 相同）
     float lapSimChordM = 6.f;        // --lap-sim-chord <m>：求曲率的半基线（诊断用）
+    std::string lapSimTrace;         // --lap-sim-trace <path>：逐点剖面 CSV
     bool menuShot = false;
     bool settingsShot = false;
     // Test entry points moved to apex-tests.exe. Accepting one here and then
@@ -247,6 +305,9 @@ int main(int argc, char** argv) {
             // 曲率半基线 [m]：这是本模型最大的未核项（docs/lap-sim-model.md §5.2），
             // 所以必须能一键扫出来，而不是写死在一个常量里等人猜。
             lapSimChordM = std::max(1.f, std::strtof(argv[++i], nullptr));
+        } else if (std::strcmp(argv[i], "--lap-sim-trace") == 0 && i + 1 < argc) {
+            // 逐点剖面 CSV：车名会插在扩展名前（两个车各一份）。
+            lapSimTrace = argv[++i];
         } else if (std::strcmp(argv[i], "--lap-sim-tweak") == 0 && i + 1 < argc) {
             // key=scale：只给标定的敏感度表用（docs/lap-sim-model.md §5），
             // 不是运行时功能。未知名报错，不许静默忽略。
@@ -340,7 +401,7 @@ int main(int argc, char** argv) {
             std::printf("[lap-sim] --laps %d: QSS 是确定性剖面，第 2 圈起与第 1 圈逐位相同\n",
                         lapSimLaps);
         }
-        return RunLapSimCommand(config, lapSimCar, lapSimTweaks, lapSimChordM);
+        return RunLapSimCommand(config, lapSimCar, lapSimTweaks, lapSimChordM, lapSimTrace);
     }
 #if defined(__EMSCRIPTEN__)
     rush::JobSystem::Get().Configure(0);

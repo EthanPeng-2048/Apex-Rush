@@ -45,7 +45,8 @@ int Usage() {
                  "  --drive-test [--map <name>]\n"
                  "  --ui-selftest | --net-selftest | --rc1-selftest\n"
                  "  --net-disco-probe [seconds] [room]\n"
-                 "  --bench [cars] [hz] | --stress [cars hz] [seconds]\n");
+                 "  --bench [cars] [hz] | --stress [cars hz] [seconds]\n"
+                 "  --feel [out.json] | --audio-selftest [out.json]\n");
     return 2;
 }
 
@@ -56,6 +57,10 @@ int main(int argc, char** argv) {
     std::string mapOverride;   // --map <name>: 门禁换地图
     bool netSelfTest = false;
     bool rc1SelfTest = false;
+    bool feel = false;
+    std::string feelJson;      // --feel <out.json>：给 tools/feel_diff.py 吃
+    bool audioTest = false;
+    std::string audioJson;     // --audio-selftest <out.json>
     int discoProbeSeconds = -1;
     int discoProbeRoom = 0;
     bool uiSelfTest = false;
@@ -85,6 +90,12 @@ int main(int argc, char** argv) {
             mapOverride = argv[++i];
         } else if (std::strcmp(argv[i], "--drive-test") == 0) {
             driveTest = true;
+        } else if (std::strcmp(argv[i], "--feel") == 0) {
+            feel = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') feelJson = argv[++i];
+        } else if (std::strcmp(argv[i], "--audio-selftest") == 0) {
+            audioTest = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') audioJson = argv[++i];
         } else if (std::strcmp(argv[i], "--stress") == 0) {
             stress = true;
             if (i + 2 < argc && argv[i + 1][0] != '-' && argv[i + 2][0] != '-') {
@@ -140,6 +151,13 @@ int main(int argc, char** argv) {
     }
     if (uiSelfTest) {
         return RunUiSelfTest();
+    }
+    if (audioTest) {
+        return RunAudioSuite(config, audioJson);
+    }
+    if (feel) {
+        auto world = MakeWorld();
+        return RunFeelSuite(*world, config, feelJson);
     }
     if (driveTest) {
         rush::JobSystem::Get().Configure(0);

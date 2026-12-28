@@ -218,6 +218,8 @@ if(NOT EMSCRIPTEN)
         src/tests/net_tests.cpp
         src/tests/ui_tests.cpp
         src/tests/game_tests.cpp
+        src/tests/feel_tests.cpp
+        src/tests/audio_tests.cpp
         src/net/net_selftest.cpp
         src/net/rc1/rc1_selftest.cpp
     )
