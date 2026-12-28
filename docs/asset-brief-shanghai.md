@@ -159,3 +159,63 @@ assets/import/buildings/<id>/<id>_diffuse.png
 收到货后我做：格式转换 → 写进 `props.csv` → 重烧 `.rushmap` → 跑门禁 → 出一张
 俯视 + 一张玩家视角截图给对照。建筑在**构建期**会按地图的 `environment.csv` 把方向光
 烘进顶点色（`rush-engine/src/track/geometry.cpp` 的 `LightBake`），所以对方不需要考虑光照。
+
+---
+
+## 7. 首次交付的验收与返工单（2026-12-28）
+
+**通过项**（我方独立复算，不读交付包的 `validation.json`）：
+
+| 项 | 结果 |
+|---|---|
+| 15 项资产齐全、id 与 §1 一致 | ✔ |
+| 绕序与法线同向 | ✔ 100%（逐三角形 `dot(cross(b−a,c−a), n) > 0`） |
+| bbox vs `dimensions.csv` 的 `local_*` | ✔ 偏差 0.00% |
+| 原点 | ✔ 底面中心 (0,0,0)、y_min = 0 |
+| 贴图 | ✔ 2048×2048 RGB、共享色板图集（15 张同 SHA，各栋 UV 占不同区域） |
+| 面数 vs 预算 | ✔ 最大 5,140 / 8,000 |
+| 授权 | ✔ `CREDITS.txt` 逐项声明原创、未复用参考模型顶点/UV/贴图/品牌 |
+
+**返工件：15 栋全部不水密。** `mapconv` 直接拒绝整张图、不生成 `.rushmap`：
+
+```
+mapconv: prop 'main_grandstand' 的网格不闭合（开放边 270、同向重复边 288）：
+         缺面或绕序不一致，真机上从侧面看是个洞
+```
+
+我方按位置焊接后逐栋统计（对照组：同一检查器下我们自建的 `start_gantry` / `tyre_wall`
+都是 0 开放边 0 重复边，说明判据本身没问题）：
+
+| id | 三角形 | 开放边 | 多于 2 面共用的边 |
+|---|---|---|---|
+| main_grandstand | 5,140 | 252 | 0 |
+| umbrella_stand_a | 4,592 | 864 | 48 |
+| umbrella_stand_b | 4,580 | 864 | 48 |
+| expo_stand | 3,356 | 396 | 0 |
+| pit_building | 2,736 | 0 | **250** |
+| glasstower | 2,224 | 1,136 | 96 |
+| grandstand_group_c | 1,896 | 216 | 0 |
+| skybridge | 1,440 | 96 | 0 |
+| grandstand_group_a / b | 1,312 | 144 | 0 |
+| comms_tower | 800 | 8 | **160** |
+| race_control | 800 | 8 | **160** |
+| paddock_complex | 628 | 4 | 0 |
+| grandstand_group_d | 556 | 54 | 0 |
+| kart_center | 196 | 4 | 0 |
+
+**请这样修**（不需要改形体，只是把壳封起来）：
+
+1. **焊接接缝**：相邻面在接缝处位置相同但顶点不共用（差 1e-3 量级），先按位置合并
+   重复顶点再导出。开放边表里 `kart_center` / `paddock_complex` 只剩 4 条，就是这一类。
+2. **补端面/裙板**：屋面、座席这类薄壳的四周自由边要补上侧裙或端墙（`main_grandstand`
+   252 条、`umbrella_stand_*` 864 条、`expo_stand` 396 条、`glasstower` 1,136 条）。
+   底部那一圈也要补一个地面封板（我们的水面/地面不会替它挡）。
+3. **去掉 >2 面共用的重复边**：`pit_building`(250)、`comms_tower`(160)、`race_control`(160)
+   有共面重叠面，请删掉重复面（两块面重合会在远处打架出闪）。
+4. 验收标准就一条：`mapconv <地图目录> <输出>.rushmap` 不再报 `开放边 / 同向重复边`。
+
+**摆放（我方已完成，等模型合规即可生效）**：生成器不再手写 yaw，改为按该处赛道切线推导
+——`θ = atan2(sign(lat)·rgt_x, sign(lat)·rgt_z)`，这样**正面（局部 −Z）自动朝回赛道**；
+`lat = 0` 的跨赛道件（发车灯架）取 `θ = atan2(fwd_x, fwd_z)`，长轴自然横跨。
+另外记一笔：本地图的 S/F 线落在维修道中段（pit span 4900→5600 跨过 d=0），所以主直道是
+**跨 d=0** 的，摆在主直道上的楼要用负数 d（或等价地 +lap）。
