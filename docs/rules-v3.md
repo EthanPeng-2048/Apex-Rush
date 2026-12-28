@@ -516,12 +516,29 @@ DSQ 只保留两个纯数值触发。
 - 黄旗/蓝旗是**动态状态**，不是作者数据。把它写进 `zones.csv` 就是给同一个语义造第二份真源
   （AP-01 的同型错误：一份几何/语义只能有一处来源）。→ 所以**不建 `flags.csv`**（见 §3.2）。
 
-### 3.2 `limits.csv`：**新增**（每张图一份，进 `.rushmap`）
+### 3.2 `limits.csv`：每张图一份
 
-为什么它必须在 `.rushmap` 里，而不是在 `config.rushconf`：**限速是赛道的属性**，而且它必须被
-`mapHash` 覆盖（`protocol.md:63,78` 的握手校验）。若放在本机 config 里，两个 `mapHash` 相同、
-`config.rushconf` 不同的客户端会按不同限速判罚——这是"对手无法算出同一个结论"
-（never-again AP-10 的同型错误）。
+为什么它必须是**赛道的属性**、而不是 `config.rushconf` 里的本机设置：限速跟着赛道、并且
+必须被 `mapHash` 覆盖（`protocol.md:63,78` 的握手校验）。若放在本机 config 里，两个
+`mapHash` 相同、`config.rushconf` 不同的客户端会按不同限速判罚——这是"对手无法算出同一个
+结论"（never-again AP-10 的同型错误）。
+
+> **实现现状（2026-12-28，v3.0.1）——与本节最初设想的两处偏差，读代码时别被误导：**
+>
+> 1. **limits 目前没有进 `.rushmap`，因此也不在 `mapHash` 里。**
+>    `EncodeLimitsBlob` / `DecodeLimitsBlobCompat` / `BlobLimitsSource` 三件只有在门禁和
+>    `--drive-test` 里被调用；`Game.cpp` 的 `LoadLimitsForMap(DataRoot, mapName)` **不传 blob**，
+>    所以运行时只走作者源（`<map>/limits.csv`），拿不到就走 `DefaultRuleLimits()`。
+> 2. **不烘进 `.rushmap` 是分层约束，不是漏做**：`.rushmap` 的格式与读写都在引擎
+>    （`rush-engine/src/core/map_io.cpp`），而 `RuleLimits` 是游戏层 `src/game/rules/` 的类型。
+>    让引擎去序列化游戏层的 100 B 结构，等于让下层依赖上层（违反 AGENTS.md 的 L1/L2/L3
+>    单向依赖）。**正确落法需要单独决策**：要么在握手层加一个 `rulesHash`（游戏层把
+>    limits.csv 的内容哈希拼进校验），要么把 limits 提升为引擎层的"地图附加数据"。
+>    在决策之前，跨机一致性靠"两边装同一份 assets"保证，不是靠 mapHash。
+>
+> 已落地的部分：**每张图必须自带 `limits.csv`**（`RuleGates.cpp` 的
+> `rules: every map ships a limits.csv` 断言 `authorFiles == maps.size()`，已用"临时移走
+> 上赛那份 → 2/3 FAIL"自证过判别力）。缺文件不再静默退回默认值。
 
 ```
 # limits.csv —— 规则阈值。只写要覆盖默认值的那几行（与 profile.csv 同一个约定）

@@ -1,0 +1,14 @@
+# limits.csv —— 判罚阈值（docs/rules-v3.md §3.2）
+# key,value,unit,note
+#
+# 只写本赛道**自有**的阈值。规例类阈值（DRS 1 s、蓝旗 1.2 s、碰撞 25/30/60 km/h、
+# 黄旗 0.75 倍速、切弯 2 m……）由 src/game/rules/RuleLimits.h 的默认值给出，这里不
+# 重述——重述等于给自己造第二份真源，改一处漏一处就是两个客户端算出不同判罚。
+#
+# 维修区这套是**赛道属性**（FIA 按赛道发文）：上海国际赛车场 80 km/h，与摩纳哥 /
+# 新加坡的 60 km/h 不同。数值来源与 shanghai_p0 同一条裁定（v3-plan §5 D-02，
+# 用户裁定，不是 FIA 原文引用），两段用同一个值，因为它们是同一条维修区的先后两段。
+pit_speed_kmh,80,km/h,维修区限速（SIC = 80）
+pit_speed_major_kmh,10,km/h,超过 +10 km/h 进 Time10s 档（R-14 分档）
+pit_speed_dsq_factor,2.0,ratio,>2x 限速 → DSQ（R-14）
+pit_line_margin_m,50,m,§3.5 检查 4：限速区离走廊端头至少这么远（进出合流段不判速）

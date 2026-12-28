@@ -1275,8 +1275,9 @@ int RunRulesLimitsDataTest(IPhysicsWorld& world, const Config& config) {
             ++g_fail;
         }
     }
-    Check(authorFiles >= 1, "rules: at least one map ships a limits.csv", static_cast<float>(authorFiles),
-          1.f);
+    Check(authorFiles == static_cast<int>(maps.size()),
+          "rules: every map ships a limits.csv", static_cast<float>(authorFiles),
+          static_cast<float>(maps.size()));
     (void)config;
     return g_fail;
 }
