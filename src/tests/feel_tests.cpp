@@ -103,6 +103,7 @@ private:
 struct Rig {
     IPhysicsWorld& world;
     std::vector<BodyHandle> statics;
+    bool ok = true;   // 有任何一次静态体创建失败 = 场景没跑起来，不能当成"数很小"
 
     BodyHandle AddBox(const Vec3& center, const Vec3& half, float friction,
                       SurfaceType surface) {
@@ -112,7 +113,8 @@ struct Rig {
         desc.friction = friction;
         desc.userData = SurfaceTag(surface);
         const BodyHandle handle = world.CreateBody(desc).value_or(kInvalidBody);
-        if (handle != kInvalidBody) statics.push_back(handle);
+        if (handle == kInvalidBody) ok = false;
+        else statics.push_back(handle);
         return handle;
     }
 
@@ -177,6 +179,10 @@ struct Frame {
     float accelVert = 0.f;    // m/s^2，世界 Y
     std::array<float, 4> load{};
     std::array<float, 4> slipDeg{};
+    std::array<float, 4> compression{};
+    // 轮心自身的垂向加速度 = 车身垂向 + 压缩量二阶导（悬挂长度 = 行程 - 压缩量）。
+    // 这是"悬挂输入"端，冲击传递系数就是拿它当分母，否则分母只能编一个几何量。
+    std::array<float, 4> wheelAccelY{};
     std::array<bool, 4> grounded{};
     std::array<float, 4> contactY{};
 };
@@ -255,8 +261,15 @@ private:
         for (int i = 0; i < 4; ++i) {
             f.load[i] = state.wheels[i].load;
             f.slipDeg[i] = state.wheels[i].slipAngleDeg;
+            f.compression[i] = state.wheels[i].compression;
             f.grounded[i] = state.wheels[i].grounded;
             f.contactY[i] = state.wheels[i].grounded ? state.wheels[i].contactPoint.y : 0.f;
+            const float secondDifference =
+                (f.compression[i] - 2.f * prevCompression_[i] + prevPrevCompression_[i]) /
+                (kDt * kDt);
+            f.wheelAccelY[i] = f.accelVert + secondDifference;
+            prevPrevCompression_[i] = prevCompression_[i];
+            prevCompression_[i] = f.compression[i];
         }
         prevVel_ = state.velocity;
         prevFwd_ = fwd;
@@ -269,6 +282,8 @@ private:
     std::vector<Frame> frames_;
     Vec3 prevVel_{};
     Vec3 prevFwd_{0.f, 0.f, 1.f};
+    std::array<float, 4> prevCompression_{};
+    std::array<float, 4> prevPrevCompression_{};
 };
 
 // ---------------------------------------------------------------------------
@@ -581,7 +596,8 @@ void RunSweepSteer(Rig& rig, float targetKmh, MetricSink& sink) {
     sink.Add("SweepSteer.resonancePeakRatio",
              best >= 0 && gain[0] > 1e-6f ? gain[best] / gain[0] : kNotReached);
 
-    sink.Add("SweepSteer.phaseLag1HzDeg", lag[4]);
+    // 1 Hz 的相位滞后就是上面表里的 SweepSteer.phaseLag1HzDeg —— docs §2 的
+    // "< 30 deg" 判据引用的正是它，不要再单独 Add 一遍（键会重复，JSON 里只剩一个）。
 
     // -3 dB 带宽：相对最低频增益首次跌破 1/sqrt(2) 的频率（log-log 两点插值）。
     float bandwidth = kNotReached;
@@ -838,6 +854,7 @@ constexpr float kRideSettleBandG = 0.10f;
 void RunSingleBump(Rig& rig, MetricSink& sink) {
     std::printf("[feel] SingleBump (%.0f km/h, %.0f mm step on the +X side)\n",
                 static_cast<double>(kBumpSpeedKmh), static_cast<double>(kBumpHeight * 1000.f));
+    rig.AddGround();
     Driver d(rig);
     d.Spawn();
     d.Settle();
@@ -847,10 +864,13 @@ void RunSingleBump(Rig& rig, MetricSink& sink) {
     const float xEdge = base.x + 0.40f;   // 胎内探针在 0.64，留 0.24 m 余量
     const float z0 = base.z + 8.f;
     const float z1 = z0 + 40.f;
-    rig.AddGroundSlab(-2000.f, 2000.f, -2000.f, z0, 0.f);
-    rig.AddGroundSlab(-2000.f, 2000.f, z1, 2000.f, 0.f);
-    rig.AddGroundSlab(-2000.f, xEdge, z0, z1, 0.f);
+    // 预跑用的大地板拆掉，换成"每个 (x, z) 只有一份表面"的分块地面。台阶那侧只有
+    // 上台阶/下台阶两条真实的棱，没有共面接缝，免得接缝本身被记成一次离地。
+    rig.Clear();
+    rig.AddGroundSlab(-2000.f, xEdge, -2000.f, 2000.f, 0.f);
+    rig.AddGroundSlab(xEdge, 2000.f, -2000.f, z0, 0.f);
     rig.AddGroundSlab(xEdge, 2000.f, z0, z1, kBumpHeight);
+    rig.AddGroundSlab(xEdge, 2000.f, z1, 2000.f, 0.f);
 
     d.MarkTraceStart();
     int impact = -1;
@@ -920,24 +940,39 @@ void RunSingleBump(Rig& rig, MetricSink& sink) {
 // ===========================================================================
 // 7. 路肩冲击：40 mm 高、200/300/400 mm 宽的路肩，多个车速通过。
 //
-// 冲击传递系数（无量纲）= 车身垂向加速度峰值 / "轮子要在 w/v 内爬完 h 所需的平均
-// 加速度"。轮子级输入 aIn = 2h/(w/v)^2 就是那个平均值；车身体感只占它的几十分之一
-// 才是悬挂在工作，比例接近 1 就等于没有悬挂。
+// 冲击传递系数（无量纲）= 车身垂向加速度峰值 / **轮心**垂向加速度峰值。
+// 分母必须量轮心（车身 + 压缩量二阶导），不能编一个几何量：第一版用 2h/(w/v)^2
+// 当分母，结果分母只跟路肩宽度有关、分子只跟台阶高度有关，比值就退化成了 1/w^2，
+// 量不到车。比值 << 1 才是悬挂在隔离冲击；接近 1 等于没有悬挂。
 //
 // 车速与宽度是这张表的两个轴，指标名里写全（Kerb.80kmh_200mm.*）。
 
 constexpr float kKerbHeight = 0.04f;
 constexpr float kKerbStartAhead = 20.f;
 
+float WheelAccelMagnitude(const Frame& f) {
+    float peak = 0.f;
+    for (float a : f.wheelAccelY) peak = std::max(peak, std::fabs(a));
+    return peak;
+}
+
+float MaxCompression(const Frame& f) {
+    float peak = 0.f;
+    for (float c : f.compression) peak = std::max(peak, c);
+    return peak;
+}
+
 struct KerbResult {
     float peakBodyG = kNotReached;
     float transmissibility = kNotReached;
     float settleTimeS = kNotReached;
     float maxRiseM = kNotReached;
+    float peakCompressionM = kNotReached;
     float liftoff = kNotReached;
 };
 
 KerbResult MeasureKerb(Rig& rig, float speedKmh, float widthM, bool* reached) {
+    rig.AddGround();
     Driver d(rig);
     d.Spawn();
     d.Settle();
@@ -948,9 +983,10 @@ KerbResult MeasureKerb(Rig& rig, float speedKmh, float widthM, bool* reached) {
     const float z0 = base.z + kKerbStartAhead;
     const float z1 = z0 + widthM;
     // 分块铺地面，路肩顶替那段地面，不摞在地面上（见 RunSingleBump 的说明）。
+    rig.Clear();
     rig.AddGroundSlab(-2000.f, 2000.f, -2000.f, z0, 0.f);
-    rig.AddGroundSlab(-2000.f, 2000.f, z1, 2000.f, 0.f);
     rig.AddGroundSlab(-2000.f, 2000.f, z0, z1, kKerbHeight);
+    rig.AddGroundSlab(-2000.f, 2000.f, z1, 2000.f, 0.f);
 
     d.MarkTraceStart();
     int impact = -1;
@@ -984,15 +1020,15 @@ KerbResult MeasureKerb(Rig& rig, float speedKmh, float widthM, bool* reached) {
         return std::fabs(x.accelVert - reference) > band;
     });
     const float peakAccel = PeakAbs(f, i0, i1, [](const Frame& x) { return x.accelVert; });
-    const float crossingS = widthM / speed;
-    const float wheelLevelAccel = 2.f * kKerbHeight / (crossingS * crossingS);
+    const float peakWheelAccel = PeakAbs(f, i0, i1, WheelAccelMagnitude);
     float highest = f[i0].pos.y;
     for (size_t i = i0; i < i1; ++i) highest = std::max(highest, f[i].pos.y);
 
     out.peakBodyG = peakAccel / 9.81f;
-    out.transmissibility = peakAccel / wheelLevelAccel;
+    out.transmissibility = peakWheelAccel > 1e-3f ? peakAccel / peakWheelAccel : kNotReached;
     out.settleTimeS = lastOut >= 0 ? static_cast<float>(lastOut - impact) * kDt : 0.f;
     out.maxRiseM = highest - f[i0].pos.y;
+    out.peakCompressionM = PeakAbs(f, i0, i1, MaxCompression);
     const int lift = FirstIndexWhere(f, i0, i1, [](const Frame& x) {
         for (bool g : x.grounded) {
             if (!g) return true;
@@ -1022,6 +1058,7 @@ void RunKerb(Rig& rig, MetricSink& sink) {
                 sink.Add(std::string(tag) + "transmissibility", kNotReached);
                 sink.Add(std::string(tag) + "settleTimeS", kNotReached);
                 sink.Add(std::string(tag) + "maxRiseM", kNotReached);
+                sink.Add(std::string(tag) + "peakCompressionM", kNotReached);
                 sink.Add(std::string(tag) + "liftoff", kNotReached);
                 std::printf("[feel] WARN kerb %s never reached\n", tag);
                 continue;
@@ -1030,6 +1067,7 @@ void RunKerb(Rig& rig, MetricSink& sink) {
             sink.Add(std::string(tag) + "transmissibility", r.transmissibility);
             sink.Add(std::string(tag) + "settleTimeS", r.settleTimeS);
             sink.Add(std::string(tag) + "maxRiseM", r.maxRiseM);
+            sink.Add(std::string(tag) + "peakCompressionM", r.peakCompressionM);
             sink.Add(std::string(tag) + "liftoff", r.liftoff);
             worstTransmissibility = std::max(worstTransmissibility, r.transmissibility);
             anyLiftoff = std::max(anyLiftoff, r.liftoff);
@@ -1065,6 +1103,12 @@ int RunFeelSuite(IPhysicsWorld& world, const Config& config, const std::string& 
     RunCornerThrottle(rig, sink);
     RunSingleBump(rig, sink);
     RunKerb(rig, sink);
+
+    // 返回值非 0 只表示"激励本身没跑起来"，不表示"手感不好"（见 tests.h 的契约）。
+    if (!rig.ok) {
+        std::printf("[feel] FAIL a scenario body failed to spawn\n");
+        return 1;
+    }
 
     // 复现性自证（never-again AP-09 的做法：指标自己得能被证伪）：
     // 跑完全部七组之后，同一个场景再测一次。世界不重建、只固定创建顺序；这个数一旦
