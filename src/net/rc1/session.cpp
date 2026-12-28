@@ -1,4 +1,4 @@
-// RC1 session: Hello/Welcome handshake, step epoch, lobby. No physics.
+﻿// RC1 session: Hello/Welcome handshake, step epoch, lobby. No physics.
 
 #include "net/rc1/session.h"
 
@@ -262,6 +262,30 @@ public:
         e.bestMs = p.bestLapMs;
         e.step = p.step;
         events_.push_back(e);
+    }
+
+    void SendPenalty(const PenaltyPacket& p) override {
+        BroadcastControl(EncodePenalty, p);
+        SessionEvent e;
+        e.kind = SessionEventKind::Penalty;
+        e.seat = p.seat;
+        e.value = p.kind;
+        e.step = p.step;
+        events_.push_back(e);
+    }
+
+    void SendFlagState(const FlagStatePacket& p) override {
+        BroadcastControl(EncodeFlagState, p);
+        SessionEvent e;
+        e.kind = SessionEventKind::FlagChanged;
+        e.value = p.kind;
+        e.hostStep = p.hostStep;
+        e.ms = p.sectorMask;
+        events_.push_back(e);
+    }
+
+    void SendPenaltyBoard(const PenaltyBoardPacket& p) override {
+        BroadcastControl(EncodePenaltyBoard, p);
     }
 
     void SendPlayerFinished(const PlayerFinishedPacket& p) override {

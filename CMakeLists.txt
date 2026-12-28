@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(ApexRushOnline VERSION 2.0.0 LANGUAGES CXX C)
+project(ApexRushOnline VERSION 3.0.0 LANGUAGES CXX C)
 
 # C++23: rush-engine / exstl need std::expected (and named modules).
 set(CMAKE_CXX_STANDARD 23)
@@ -170,9 +170,12 @@ add_subdirectory(third_party/enet)
 set(RUSH_ENGINE_RAYLIB_TARGET raylib CACHE STRING "" FORCE)
 add_subdirectory(rush-engine)
 
-# --- Game ---------------------------------------------------------------------
-add_executable(apex-rush
-    src/main.cpp
+# --- Game core (static library) ----------------------------------------------
+# Everything the game and the test binary both need: game logic, net, rules,
+# audio. src/main.cpp is NOT here - it is the product entry point and links
+# apex_core; src/tests/*.cpp is the test entry point and links the same library.
+# That way the 30 headless suites cannot leak into apex-rush.exe.
+add_library(apex_core STATIC
     src/audio/MiniaudioAudio.cpp
     src/game/Game.cpp
     src/game/net/NetCars.cpp
@@ -184,15 +187,42 @@ add_executable(apex-rush
     src/net/transport.cpp
     src/net/discovery.cpp
     src/net/session.cpp
-    src/net/net_selftest.cpp
     src/net/rc1/wire_codec.cpp
     src/net/rc1/session.cpp
-    src/net/rc1/rc1_selftest.cpp
+    src/game/rules/RuleLimits.cpp
+    src/game/rules/RuleGeometry.cpp
+    src/game/rules/RuleSystem.cpp
+    src/game/rules/RuleGates.cpp
 )
 
-target_include_directories(apex-rush PRIVATE src third_party/miniaudio)
-target_compile_definitions(apex-rush PRIVATE APEX_VERSION_STRING="${PROJECT_VERSION}")
-target_link_libraries(apex-rush PRIVATE raylib enet rush::engine)
+# PUBLIC: consumers (apex-rush, apex-tests) include "game/Game.h" & friends the
+# same way this library does, and both must agree on the version string.
+target_include_directories(apex_core PUBLIC src third_party/miniaudio)
+target_compile_definitions(apex_core PUBLIC APEX_VERSION_STRING="${PROJECT_VERSION}")
+target_link_libraries(apex_core PUBLIC raylib enet rush::engine)
+
+# --- Game (player-facing binary: main menu, race, --shot/--menu/--settings,
+# --lap-sim, --dump-scene) -----------------------------------------------------
+add_executable(apex-rush src/main.cpp)
+target_link_libraries(apex-rush PRIVATE apex_core)
+
+# --- Tests (headless suites: --drive-test/--ui-selftest/--net-selftest/...) ---
+# Native only: the web build ships the game page, not the suites.
+if(NOT EMSCRIPTEN)
+    add_executable(apex-tests
+        src/tests/main_tests.cpp
+        src/tests/test_support.cpp
+        src/tests/physics_tests.cpp
+        src/tests/track_tests.cpp
+        src/tests/rules_tests.cpp
+        src/tests/net_tests.cpp
+        src/tests/ui_tests.cpp
+        src/tests/game_tests.cpp
+        src/net/net_selftest.cpp
+        src/net/rc1/rc1_selftest.cpp
+    )
+    target_link_libraries(apex-tests PRIVATE apex_core)
+endif()
 
 # miniaudio is a ~4 MB single-header TU; the audio mixer needs no -O3 and the
 # full optimization costs minutes of compile time.
@@ -213,8 +243,11 @@ endif()
 
 # --- Tests (ctest --preset release) ------------------------------------------
 enable_testing()
-add_test(NAME drive-test COMMAND apex-rush --drive-test)
-set_tests_properties(drive-test PROPERTIES TIMEOUT 900)
+# The gate runs the test binary: apex-rush.exe has no test entry point at all.
+if(TARGET apex-tests)
+    add_test(NAME drive-test COMMAND apex-tests --drive-test)
+    set_tests_properties(drive-test PROPERTIES TIMEOUT 900)
+endif()
 
 # L1 physics unit tests: pure rush-physics-core, no engine / no game.
 # Sources live in the rush-engine submodule; a fresh clone without
@@ -272,14 +305,15 @@ set_tests_properties(${_rpc_gate_tests} PROPERTIES ENVIRONMENT "RPC_NO_VELOCITY_
 
 if(WIN32)
     # iphlpapi: discovery reads the interface table to derive subnet broadcasts.
-    target_link_libraries(apex-rush PRIVATE winmm iphlpapi)
+    target_link_libraries(apex_core PUBLIC winmm iphlpapi)
     # nudge's solver uses large stack frames (upstream builds with 8 MB too).
-    target_link_options(apex-rush PRIVATE "LINKER:/STACK:8388608")
+    # INTERFACE_LINK_OPTIONS so both apex-rush and apex-tests get it.
+    target_link_options(apex_core PUBLIC "LINKER:/STACK:8388608")
 elseif(NOT EMSCRIPTEN)
     # miniaudio dlopen()s its backends (ALSA/PulseAudio) and the C++ thread pool
     # needs pthread (glibc < 2.34 keeps libpthread separate).
     find_package(Threads REQUIRED)
-    target_link_libraries(apex-rush PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
+    target_link_libraries(apex_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
     # Linux keeps the 8 MB main-thread stack by default, so nudge's large
     # solver frames need no extra flag here.
 endif()

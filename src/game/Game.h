@@ -12,6 +12,8 @@ import rush.engine.core;
 import rush.engine.track;
 #include "game/net/NetCars.h"
 #include "game/net/Rc1Cars.h"
+#include "game/rules/RuleLimits.h"
+#include "game/rules/RuleSystem.h"
 #include "net/discovery.h"
 #include "net/identity.h"
 #include "net/rc1/session.h"
@@ -62,6 +64,8 @@ struct Racer {
     float progress = 0.f;  // lap + distance fraction, for ranking
     float stuckTimer = 0.f;
     bool finished = false;
+    // 上一圈是否被判无效（R-10）。显示用：时间照常显示但标 "(INV)"。
+    bool lapInvalid = false;
 };
 
 // The only starting-pose formula in the game: the grid box for a racer's seat.
@@ -146,6 +150,10 @@ public:
     const Track& GetTrack() const { return track_; }
     // Physics world (diagnostics / QA hooks). Null before the first race build.
     const IPhysicsWorld* World() const { return world_.get(); }
+    // 判罚状态机（主机权威）。门禁与 HUD 读这一份；它不持有物理世界。
+    const rules::RuleSystem& Rules() const { return rules_; }
+    // 本场阈值来自哪里（limits.csv / map-blob / defaults）——必须可追溯。
+    const std::string& RuleLimitsOrigin() const { return ruleLimitsOrigin_; }
     // QA hook (--stress): drop every car into one small area at speed so the
     // collision path gets hammered the way a mid-race pile-up does.
     void StressPileUp(float radius, float speed);
@@ -202,11 +210,30 @@ public:
         float lastLapTime = 0.f;
         float bestLapTime = 0.f;
         float raceTime = 0.f;
+        // HUD 名次板 / 小地图要的字段（都不是物理量）：车手名、总进展
+        // （圈数 + 圈内比例，与 Racer::progress 同值）、本圈起始的比赛时刻
+        // （本圈计时 = raceClock − 它）。
+        std::string name;
+        float progress = 0.f;
+        float currentLapStart = 0.f;
         // Aero part health (owned by AeroKit; mirrored for the snapshot/HUD).
         std::array<float, 4> partHealth{1.f, 1.f, 1.f, 1.f};
         float damageTotal = 0.f;
     };
     struct RaceSnapshot {
+        // 判罚状态（docs/rules-v3.md §5.4：成绩类只能来自主机/单机，客户端只显示）。
+        struct RuleView {
+            bool lapInvalid = false;
+            bool offTrack = false;
+            std::uint8_t wheelOut = 0;      // bit0..3 = FL, FR, RL, RR
+            float penaltyMs = 0.f;
+            std::uint8_t driveState = 0;    // rules::DriveState
+            int driveLapsLeft = 0;
+            bool disqualified = false;
+            bool blueFlag = false;
+            bool inYellowSector = false;
+            float pitOverKmh = 0.f;         // > 0 = 在 pit 走廊超速多少
+        };
         std::vector<CarPose> cars;
         // Index into `cars` of this machine's own car (see LocalRacer).
         int localIndex = 0;
@@ -222,6 +249,10 @@ public:
         float phaseTimer = 0.f;
         std::string statusText;
         float statusTimer = 0.f;
+        // 判罚（按 seat 索引；与 cars 平行，HUD 不再自己算规则）
+        std::array<RuleView, 8> rules{};
+        std::uint16_t yellowMask = 0;
+        std::string ruleLimitsOrigin;
     };
     void SetThreadedSim(bool on);
     bool ThreadedSim() const { return threadedSim_; }
@@ -292,6 +323,9 @@ private:
     void StepPhysics(float dt);
     void ProcessCollisionEvents(float dt);
     void UpdateRace(float dt);
+    // 判罚层的输入装配：把已 Publish 的 VehicleState / ContactEvent 采样成规则层
+    // 的结构（物理只 Publish，这里 stage Drain；规则层不反向拉）。
+    void BuildRuleFrame(bool countdown, float secondsToGreen, rules::Frame& out);
     void UpdateCamera(float dt);
     // Sim half of the frame (AI + fixed-step physics + race rules). Runs on
     // the caller thread in inline mode, or on the sim worker when threaded.
@@ -443,6 +477,23 @@ private:
     std::unique_ptr<IPhysicsWorld> world_;
     Track track_;
     std::vector<Racer> racers_;
+
+    // --- 判罚（docs/rules-v3.md）------------------------------------------------
+    // 判定主体是主机/单机；客户端只显示（§5.1）。规则层不碰物理世界：Game 每帧
+    // 把已 Publish 的 VehicleState 采样成 rules::CarSample 推给它（§「物理侧只
+    // Publish，游戏侧 stage Drain」）。
+    rules::RuleSystem rules_;
+    rules::RuleLimits ruleLimits_{};
+    std::string ruleLimitsOrigin_;
+    // 每帧复用，避免在 240 Hz 热路径上分配。
+    std::array<rules::CarSample, 8> ruleCars_{};
+    std::array<rules::ContactSample, 64> ruleContacts_{};
+    // 倒计时期间车手意图（ApplyPlayerIntent 会清零 CarInput，但 R-03 判的是意图）
+    float countdownThrottle_ = 0.f;
+    bool ruleCapWarned_ = false;
+    // ProcessCollisionEvents 每帧 Drain 出来的接触，交给规则层归责（R-06）
+    std::array<ContactEvent, 64> ruleRawContacts_{};
+    int ruleRawContactCount_ = 0;
 
     // Atomic: written by the main thread (pause → Menu) and the sim worker
     // (countdown → Racing → Finished) while both may be live.

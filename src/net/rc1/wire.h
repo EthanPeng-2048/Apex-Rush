@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 // RC1-patch2 wire format (docs/online/system-rc1.md §3, §9).
 // Isolated from v4 (net/protocol/wire.h): different MsgType space, different
@@ -24,7 +24,7 @@ using net::Roster;
 using net::RulesPacket;
 
 // Distinct from v4 kProtocolVersion so a v4 client never speaks RC1 by accident.
-constexpr std::uint8_t kProtoVer = 0x12;   // 0x12: rules block lost `physicsEngine`
+constexpr std::uint8_t kProtoVer = 0x13;   // 0x13: 判罚报文（Penalty/FlagState/PenaltyBoard）+ LapComplete.invalid
 constexpr std::size_t kMaxDatagram = 1200;
 constexpr int kMaxCars = net::kMaxCars;
 
@@ -52,6 +52,11 @@ enum class Msg : std::uint8_t {
     Ping = 0x5A,
     Pong = 0x5B,
     RequestFull = 0x5C,
+    // 判罚（docs/rules-v3.md §5.2）：全部走通道 1 可靠有序，与 LapComplete 同一个
+    // "状态迁移瞬间产生一次 + 可靠有序 = 恰好一次"的模式。
+    Penalty = 0x5D,
+    FlagState = 0x5E,
+    PenaltyBoard = 0x5F,
 };
 
 // Mirrors NetPhase but kept local so RC1 does not depend on v4 numbering drift.
@@ -215,7 +220,42 @@ struct LapCompletePacket {
     std::uint32_t lapTimeMs = 0;
     std::uint32_t bestLapMs = 0;
     std::uint32_t step = 0;
+    // R-10：本圈是否无效（0/1）。无效圈不参与 bestLapMs。
+    std::uint8_t invalid = 0;
 };
+
+// R-01…R-14 的罚则事件（host → broadcast，事件驱动）。body 10 B / 含头 12 B。
+struct PenaltyPacket {
+    std::uint8_t seat = 0;
+    std::uint8_t kind = 0;      // rules::PenaltyKind（0 None … 7 Disqualified）
+    std::uint8_t penalty = 0;   // 同 kind：网络层只带一份，保留两个字段是为了与文档一致
+    std::uint8_t lap = 0;
+    std::uint16_t value = 0;    // 米数 / 超速量 / 毫秒（按 kind 解释），量化到 u16
+    std::uint32_t step = 0;
+};
+
+// 全局旗语（R-07）：bit i = sector i 黄旗。body 8 B / 含头 10 B。
+struct FlagStatePacket {
+    std::uint16_t sectorMask = 0;
+    std::uint8_t kind = 0;      // 0 green / 1 yellow（VSC 将来是新的 kind 值）
+    std::uint8_t reserved = 0;
+    std::uint32_t hostStep = 0;
+};
+
+// 成绩板（完赛一次）：body 1+8×7 = 57 B / 含头 59 B。
+struct PenaltyBoardEntry {
+    std::uint8_t seat = 0;
+    std::uint8_t position = 0;
+    std::uint32_t totalMs = 0;  // 含罚时的总时间
+    std::uint8_t status = 0;    // 0 finished / 1 DSQ / 2 running
+};
+
+struct PenaltyBoardPacket {
+    std::uint8_t count = 0;
+    std::array<PenaltyBoardEntry, kMaxCars> entries{};
+};
+
+
 
 struct PlayerFinishedPacket {
     std::uint8_t seat = 0;
@@ -307,6 +347,16 @@ std::expected<std::size_t, NetError> EncodePlayerFinished(const PlayerFinishedPa
                                                           std::span<std::byte> out);
 std::expected<PlayerFinishedPacket, NetError> DecodePlayerFinished(std::span<const std::byte> in);
 
+std::expected<std::size_t, NetError> EncodePenalty(const PenaltyPacket& p,
+                                                   std::span<std::byte> out);
+std::expected<PenaltyPacket, NetError> DecodePenalty(std::span<const std::byte> in);
+std::expected<std::size_t, NetError> EncodeFlagState(const FlagStatePacket& p,
+                                                     std::span<std::byte> out);
+std::expected<FlagStatePacket, NetError> DecodeFlagState(std::span<const std::byte> in);
+std::expected<std::size_t, NetError> EncodePenaltyBoard(const PenaltyBoardPacket& p,
+                                                        std::span<std::byte> out);
+std::expected<PenaltyBoardPacket, NetError> DecodePenaltyBoard(std::span<const std::byte> in);
+
 std::expected<std::size_t, NetError> EncodeRaceEnd(const RaceEndPacket& p, std::span<std::byte> out);
 std::expected<RaceEndPacket, NetError> DecodeRaceEnd(std::span<const std::byte> in);
 
@@ -348,6 +398,17 @@ constexpr std::size_t kCarReportBodyBytes =
 
 // Header: protoVer(1) + msg(1).
 constexpr std::size_t kMsgHeaderBytes = 2;
+
+// 尺寸断言（docs/rules-v3.md §5.2 的字节账）：Penalty 12 / FlagState 10 /
+// PenaltyBoard 59 / 新 LapComplete 17（含 2 B 头）。
+constexpr std::size_t kLapCompleteBytes = kMsgHeaderBytes + 1 + 1 + 4 + 4 + 4 + 1;
+constexpr std::size_t kPenaltyBytes = kMsgHeaderBytes + 1 + 1 + 1 + 1 + 2 + 4;
+constexpr std::size_t kFlagStateBytes = kMsgHeaderBytes + 2 + 1 + 1 + 4;
+constexpr std::size_t kPenaltyBoardBytes = kMsgHeaderBytes + 1 + kMaxCars * (1 + 1 + 4 + 1);
+static_assert(kPenaltyBytes == 12, "Penalty is 12 B including the header");
+static_assert(kFlagStateBytes == 10, "FlagState is 10 B including the header");
+static_assert(kPenaltyBoardBytes == 59, "PenaltyBoard is 59 B including the header");
+static_assert(kLapCompleteBytes == 17, "LapComplete is 17 B including the header");
 
 static_assert(kMsgHeaderBytes + kWorldFullBodyBytes <= kMaxDatagram,
               "WorldFull must fit one datagram");

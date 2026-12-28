@@ -12,6 +12,7 @@ dist/
 config.ini
 config.rushconf
 .playwright-mcp/
+.verify/
 .deps/
 *.rushmap
 *.rushconf

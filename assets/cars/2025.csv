@@ -1,0 +1,39 @@
+# 2025 规格 F1 —— 一套 CarSpec 数据（engine --lap-sim 的唯一输入）
+#
+# 格式：key,value,unit,source        （# 开头为注释；字段含义见 assets/cars/README.md）
+# 单位与真实依据写在第四列。标"反推"的字段是用标定过程定出来的（依据 + 过程见
+# docs/lap-sim-model.md §4），其余是规则/公开数据。
+#
+# 本文件只描述**车**，不描述赛道与驾驶。同一份实现（rush-engine/modules/lapsim.cppm）
+# 读 2025 与 2026 两份数据，所以两车的差别只可能来自这里。
+
+label,                    2025,              -,      FIA 2025 赛季
+# ---- 质量与几何（FIA 2025 技术规则）------------------------------------------
+mass_kg,                  800,               kg,     规则最小质量含车手（docs/physics-v3.md §2）
+wheelbase_mm,             3600,              mm,     2025 规则轴距上限
+width_mm,                 2000,              mm,     2025 规则车宽上限
+# ---- 轮胎（单轮参考载荷下的峰值摩擦）-----------------------------------------
+tyre_mu_peak,             1.55,              -,      反推：见 docs/lap-sim-model.md §4.1
+tyre_fz_ref_n,            2000,              N,      参考载荷 = 静态单轮载荷 800*9.81/4 = 1962 N
+tyre_load_exp,            0.26,              -,      反推：Fz+50% 时 μ −10.0%（docs R1 窗口 4–12%）
+tyre_mu_lon_ratio,        1.00,              -,      纵向峰值/横向峰值；1.00 = 摩擦椭圆各向同性
+# ---- 气动（Z 模式 = 2025 的唯一模式）-----------------------------------------
+aero_cla_corner,          6.60,              m^2,    Cl*A；250 km/h 下压力/车重 = 2.48（docs R3 2.2–3.2）
+aero_cda_corner,          1.78,              m^2,   Cd*A；反推使大直道尾速 316 km/h（docs 实测限速 327，−3.4%）
+aero_cla_straight_ratio,  0.85,              -,      DRS 开时整机 ClA 系数（后翼失速，公开量级）
+aero_cda_straight_ratio,  0.78,              -,      DRS 开时整机 CdA 系数（公开量级 −22%）
+aero_active,              0,                 bool,   0 = 无主动空力（只有 DRS）
+aero_drs,                 0,                 bool,   杆位单圈无 1 s 内前车 → DRS 不可用（规则），故 0
+aero_actuator_ms,         0,                 ms,     无主动空力 → 无切换时间
+aero_straight_radius_m,   400,               m,      "低阻位只在 R>400 m 的路段启用"（DRS 区等价口径）
+# ---- 动力 ---------------------------------------------------------------------
+power_ice_kw,             620,               kW,     2025 PU 内燃峰值 ≈ 850 hp（公开）
+power_ers_deploy_kw,      129,               kW,     FIA 2025：MGU-K 129 kW / 175 hp
+power_ers_regen_kw,       120,               kW,     MGU-K 制动回收峰值（公开量级，≤ 部署功率）
+ers_energy_mj,            4.0,               MJ,     FIA 2025：ES 每圈部署 4 MJ
+ers_recover_mj,           2.0,               MJ,     FIA 2025：ES 每圈回收 2 MJ
+ers_continuous,           1,                 bool,   1 = 有 MGU-H：MGU-K 由 MGU-H 直供，129 kW 可连续用
+# ---- 传动 / 制动 ---------------------------------------------------------------
+drive_share,              0.545,             -,     后轴静态载荷比（F1 约 54–55%，公开）
+brake_decel_cap_g,        5.5,               g,      F1 峰值制动 ≈ 5.5 g（公开遥测量级）
+rolling_resistance,       0.012,             -,     赛道胎滚阻量级 0.010–0.015

@@ -1,0 +1,7 @@
+# limits.csv —— 判罚阈值（docs/rules-v3.md §3.2）
+# key,value,unit,note
+# 只写要覆盖默认值的那几行；默认值与允许区间见 src/game/rules/RuleLimits.h。
+# 解析是严格的：未知 key / 单位不符 / 越界 / 重复 key 一律报错（不静默丢行）。
+pit_speed_kmh,80,km/h,v3-plan §5 D-02（维修区限速）
+drs_gap_s,1.0,s,R-09：与前车 1 s 内才给 DRS
+cut_gain_min_m,2.0,m,R-02：内侧出界前进不到这个米数不算切弯

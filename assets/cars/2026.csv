@@ -1,0 +1,38 @@
+# 2026 规格 F1 —— 一套 CarSpec 数据（engine --lap-sim 的唯一输入）
+#
+# 格式：key,value,unit,source        （# 开头为注释；字段含义见 assets/cars/README.md）
+# 与 assets/cars/2025.csv 逐字段对照，差别只在这几处：
+#   mass −32 kg / 轴距 3400 / 车宽 1900 / 无 MGU-H（ClA −30%、X 模式 −55% 阻力）
+#   MGU-K 350 kW / 主动空力 Z↔X / ICE 与电近 50:50
+
+label,                    2026,              -,      FIA 2026 赛季
+# ---- 质量与几何 ---------------------------------------------------------------
+mass_kg,                  768,               kg,     2026 规则最小质量（2025 减 30 kg 后再校准，docs §2）
+wheelbase_mm,             3400,              mm,     2026 规则"更短轴距"
+width_mm,                 1900,              mm,     2026 规则"更窄车身"
+# ---- 轮胎（与 2025 同胎族：同供应商同规格窗口）---------------------------------
+tyre_mu_peak,             1.55,              -,      同 2025（无公开数据支持 2026 换胎，标定值沿用）
+tyre_fz_ref_n,            2000,              N,      参考载荷 = 静态单轮载荷 768*9.81/4 = 1884 N（取 2000 便于对照）
+tyre_load_exp,            0.26,              -,      同 2025
+tyre_mu_lon_ratio,        1.00,              -,      同 2025
+# ---- 气动 ---------------------------------------------------------------------
+aero_cla_corner,          5.73,              m^2,   反推 = 6.60*0.868；−30%（4.62）在诚实 ERS 能量账下只有 1:35.7（见 docs §6.2）
+aero_cda_corner,          1.55,              m^2,   反推：Z 模式阻力；与 cla 一起标定，使大直道尾速 329 km/h
+aero_cla_straight_ratio,  0.60,              -,      反推：X 模式前后翼同时变平，整机 ClA −40%
+aero_cda_straight_ratio,  0.499,             -,      X 位 CdA 0.774 m²，比 2025 的 1.78 低 56.5%（docs §2 的 −55%）
+aero_active,              1,                 bool,   1 = Z↔X 主动空力
+aero_drs,                 0,                 bool,   2026 无 DRS（由主动空力取代）
+aero_actuator_ms,         400,               ms,     规则上限 ≤400 ms（一阶/最小驻留时间都按它约束）
+aero_straight_radius_m,   400,               m,      X 模式启用阈值：R>400 m
+# ---- 动力 ---------------------------------------------------------------------
+power_ice_kw,             400,               kW,     2026 PU 内燃 ≈ 535 hp（公开）
+power_ers_deploy_kw,      350,               kW,     FIA 2026：MGU-K 350 kW（无 MGU-H）
+power_ers_regen_kw,       350,               kW,     MGU-K 制动回收峰值 = 部署峰值（同一台电机）
+ers_energy_mj,            8.5,               MJ,     FIA 2026：每圈可部署 8.5 MJ（公开）
+ers_recover_mj,           8.5,               MJ,     FIA 2026：每圈可回收 8.5 MJ（公开）
+ers_continuous,           0,                 bool,   0 = 无 MGU-H：电全部来自 ES，部署 ≤ 回收到的电量
+# ---- 传动 / 制动 ---------------------------------------------------------------
+drive_share,              0.555,             -,      轴距更短 → 后轴载荷比略升（反推 +0.01）
+brake_decel_cap_g,        5.5,               g,      同 2025（制动系统未变）
+rolling_resistance,       0.012,             -,      同 2025
+

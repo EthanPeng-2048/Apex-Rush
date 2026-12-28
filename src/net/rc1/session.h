@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 // RC1 session layer (system-rc1.md §8): host/client FSM around Hello/Welcome
 // with the step epoch. Isolated from v4 net/session.h — different wire, different
@@ -45,6 +45,9 @@ enum class SessionEventKind : std::uint8_t {
     Restart,
     HostGone,
     SessionEnded,
+    // 判罚（docs/rules-v3.md §5.2）
+    Penalty,
+    FlagChanged,
     // S2 data plane
     CarAccepted,     // host: a CarReport was stored into latest
     CarDropped,      // host: seat unknown or step not newer
@@ -119,6 +122,10 @@ public:
     virtual void SendLapComplete(const LapCompletePacket&) {}
     virtual void SendPlayerFinished(const PlayerFinishedPacket&) {}
     virtual void SendRaceEnd(const RaceEndPacket&) {}
+    // 判罚（docs/rules-v3.md §5.2）：可靠有序，一次事件一个包。
+    virtual void SendPenalty(const PenaltyPacket&) {}
+    virtual void SendFlagState(const FlagStatePacket&) {}
+    virtual void SendPenaltyBoard(const PenaltyBoardPacket&) {}
 
     // Host: push one seat's authority sample (inbound CarReport → latest → Delta).
     virtual void PublishCar(const CarReport& report) { (void)report; }

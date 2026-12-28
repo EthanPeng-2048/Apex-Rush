@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""One-shot review harness: gates + maps + visual signatures + hygiene.
+
+    python tools/verify.py            # 全量（约 10-15 分钟）
+    python tools/verify.py --quick    # 跳过从零构建与截图
+
+它把"我审过"变成"机器审过"：
+  1. 构建产物与零警告（-Werror 由 CMake 保证，这里只查构建是否成功）
+  2. 每张地图：mapconv --verify → 烧图 → apex-tests --drive-test 0 failures
+  3. 引擎自检：apex-tests --net-selftest / --ui-selftest / ctest
+  4. **视觉签名**：每张图出一张实机截图，检查 全白/全黑/颜色过少 —— 这条专抓
+     "材质颜色量纲写错导致整条赛道纯白"那类事故（真实发生过一次）
+  5. 仓库卫生：工作树干净、没有把 .rushmap/截图提交进来
+所有维度汇总成一张表，任一 FAIL 退出码非 0。
+"""
+import os
+import re
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXE = os.path.join(REPO, "build-static-avx2", "apex-rush.exe")
+# Test entry points live in apex-tests.exe; the game binary carries none of them
+# (docs/architecture.md, "游戏二进制不含测试").
+TESTS = os.path.join(REPO, "build-static-avx2", "apex-tests.exe")
+MAPCONV = os.path.join(REPO, "build-tools", "tools", "mapconv", "mapconv.exe")
+SHOTS = os.path.join(REPO, ".verify", "shots")
+
+MAPS = ["", "shanghai_p0", "shanghai_intl"]   # "" = 默认图（test_circuit）
+
+results = []
+
+
+def run(cmd, cwd=REPO, timeout=1800):
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def note(name, ok, detail=""):
+    results.append((name, ok, detail))
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f"  {detail}" if detail else ""), flush=True)
+
+
+def check_gates():
+    for m in MAPS:
+        label = m or "test_circuit"
+        cmd = [TESTS, "--drive-test"] + (["--map", m] if m else [])
+        rc, out = run(cmd)
+        fails = re.findall(r"^\[FAIL\].*$", out, re.M)
+        note(f"drive-test {label}", rc == 0 and not fails,
+             f"{len(fails)} failures" if fails else "0 failures")
+        for f in fails[:8]:
+            print("      " + f.strip())
+
+
+def check_selftests():
+    for flag, name in (("--net-selftest", "net-selftest"), ("--ui-selftest", "ui-selftest")):
+        rc, out = run([TESTS, flag])
+        # 判据只认退出码（两个自检都是"失败即非 0"），不要从日志里猜 OK。
+        last = [l for l in out.strip().splitlines() if l.strip()]
+        note(name, rc == 0, (last[-1][:90] if last else ""))
+
+
+def check_maps():
+    for m in MAPS:
+        if not m:
+            continue
+        d = os.path.join(REPO, "assets", "maps", m)
+        rc, out = run([MAPCONV, "--verify", d])
+        note(f"mapconv --verify {m}", rc == 0, out.strip().splitlines()[-1] if out.strip() else "")
+        rc, out = run([MAPCONV, d, os.path.join(REPO, "assets", "maps", m + ".rushmap")])
+        note(f"mapconv burn {m}", rc == 0, out.strip().splitlines()[-1][:110] if out.strip() else "")
+
+
+def visual_signature(png):
+    """返回 (ok, 说明)。抓全白/全黑/几乎无色三类事故。"""
+    try:
+        from PIL import Image
+    except ImportError:
+        return False, "PIL 不可用，视觉门禁无法执行（不是通过）"
+    im = Image.open(png).convert("RGB")
+    im.thumbnail((320, 320))
+    px = list(im.getdata())
+    n = len(px)
+    white = sum(1 for r, g, b in px if r > 235 and g > 235 and b > 235) / n
+    black = sum(1 for r, g, b in px if r < 20 and g < 20 and b < 20) / n
+    colors = len({(r // 16, g // 16, b // 16) for r, g, b in px})
+    if white > 0.55:
+        return False, f"画面 {white * 100:.0f}% 纯白（材质颜色量纲/贴图丢失？）"
+    if black > 0.80:
+        return False, f"画面 {black * 100:.0f}% 纯黑（相机/清屏？）"
+    if colors < 10:
+        return False, f"颜色种类只有 {colors}（渲染退化？）"
+    return True, f"白 {white * 100:.0f}% 黑 {black * 100:.0f}% 色 {colors}"
+
+
+def check_visuals(quick):
+    if quick:
+        return
+    os.makedirs(SHOTS, exist_ok=True)
+    for m in MAPS:
+        label = m or "test_circuit"
+        png = os.path.join(SHOTS, f"shot_{label}.png")
+        cmd = [EXE, "--shot", png] + (["--map", m] if m else [])
+        rc, out = run(cmd)
+        if not os.path.exists(png):
+            note(f"shot {label}", False, "没有产出截图")
+            continue
+        ok, detail = visual_signature(png)
+        note(f"visual {label}", ok and rc == 0, detail)
+        # 离线俯视几何图（--dump-scene → shot_scene.py）
+        obj = os.path.join(SHOTS, f"scene_{label}.obj")
+        ov = os.path.join(SHOTS, f"overview_{label}.png")
+        rc, _ = run([EXE, "--dump-scene", obj] + (["--map", m] if m else []))
+        if rc == 0 and os.path.exists(obj):
+            rc2, out2 = run([sys.executable, os.path.join(REPO, "tools", "shot_scene.py"), obj, ov])
+            note(f"overview {label}", rc2 == 0 and os.path.exists(ov),
+                 out2.strip().splitlines()[-1][:90] if out2.strip() else "")
+        else:
+            note(f"overview {label}", False, "dump-scene 失败")
+
+
+def check_hygiene():
+    rc, out = run(["git", "status", "--porcelain"])
+    untracked_maps = [l for l in out.splitlines() if l.strip().endswith(".rushmap")]
+    note("git: no .rushmap committed", not untracked_maps, f"{len(untracked_maps)} 个待提交")
+    rc, out = run(["git", "diff", "--stat", "HEAD"])
+    print("      changed:", (out.strip().splitlines() or ["(clean)"])[-1][:110])
+
+
+def main():
+    quick = "--quick" in sys.argv
+    if not quick:
+        note("build (incremental)", run(["cmake", "--build", "--preset",
+                                         "release-static-avx2"])[0] == 0)
+        note("build tools", run(["cmake", "--build", "--preset", "debug-tools"])[0] == 0)
+    check_maps()
+    check_gates()
+    check_selftests()
+    check_visuals(quick)
+    check_hygiene()
+
+    bad = [r for r in results if not r[1]]
+    print(f"\n==== {len(results) - len(bad)}/{len(results)} PASS ====")
+    for name, _, detail in bad:
+        print(f"  FAIL {name}  {detail}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

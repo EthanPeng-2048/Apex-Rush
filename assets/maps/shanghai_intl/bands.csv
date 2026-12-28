@@ -1,0 +1,10 @@
+# role, material
+runoff_l_outer,grass
+runoff_l_inner,asphalt_runoff
+kerb_l,kerb
+line_l,line
+asphalt,asphalt
+line_r,line
+kerb_r,kerb
+runoff_r_inner,asphalt_runoff
+runoff_r_outer,grass

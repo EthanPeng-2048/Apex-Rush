@@ -508,6 +508,7 @@ std::expected<std::size_t, NetError> EncodeLapComplete(const LapCompletePacket& 
         w.u32(lc.lapTimeMs);
         w.u32(lc.bestLapMs);
         w.u32(lc.step);
+        w.u8(lc.invalid);
     });
 }
 
@@ -519,6 +520,7 @@ std::expected<LapCompletePacket, NetError> DecodeLapComplete(std::span<const std
         lc.lapTimeMs = r.u32();
         lc.bestLapMs = r.u32();
         lc.step = r.u32();
+        lc.invalid = r.u8();
         return lc;
     });
 }
@@ -671,6 +673,91 @@ std::expected<std::size_t, NetError> EncodeBye(std::span<std::byte> out) {
     PutHeader(w, Msg::Bye);
     if (!w.ok()) return std::unexpected(NetError::PayloadTooLarge);
     return w.size();
+}
+
+// ---- 判罚报文（docs/rules-v3.md §5.2）--------------------------------------
+
+std::expected<std::size_t, NetError> EncodePenalty(const PenaltyPacket& p,
+                                                   std::span<std::byte> out) {
+    return EncodeBody(p, out, Msg::Penalty, [](Writer& w, const PenaltyPacket& pen) {
+        w.u8(pen.seat);
+        w.u8(pen.kind);
+        w.u8(pen.penalty);
+        w.u8(pen.lap);
+        w.u16(pen.value);
+        w.u32(pen.step);
+    });
+}
+
+std::expected<PenaltyPacket, NetError> DecodePenalty(std::span<const std::byte> in) {
+    return DecodeBody<PenaltyPacket>(in, Msg::Penalty, [](Reader& r) {
+        PenaltyPacket pen;
+        pen.seat = r.u8();
+        pen.kind = r.u8();
+        pen.penalty = r.u8();
+        pen.lap = r.u8();
+        pen.value = r.u16();
+        pen.step = r.u32();
+        return pen;
+    });
+}
+
+std::expected<std::size_t, NetError> EncodeFlagState(const FlagStatePacket& p,
+                                                     std::span<std::byte> out) {
+    return EncodeBody(p, out, Msg::FlagState, [](Writer& w, const FlagStatePacket& f) {
+        w.u16(f.sectorMask);
+        w.u8(f.kind);
+        w.u8(f.reserved);
+        w.u32(f.hostStep);
+    });
+}
+
+std::expected<FlagStatePacket, NetError> DecodeFlagState(std::span<const std::byte> in) {
+    return DecodeBody<FlagStatePacket>(in, Msg::FlagState, [](Reader& r) {
+        FlagStatePacket f;
+        f.sectorMask = r.u16();
+        f.kind = r.u8();
+        f.reserved = r.u8();
+        f.hostStep = r.u32();
+        return f;
+    });
+}
+
+std::expected<std::size_t, NetError> EncodePenaltyBoard(const PenaltyBoardPacket& p,
+                                                        std::span<std::byte> out) {
+    return EncodeBody(p, out, Msg::PenaltyBoard, [](Writer& w, const PenaltyBoardPacket& b) {
+        const std::uint8_t count =
+            std::min<std::uint8_t>(b.count, static_cast<std::uint8_t>(kMaxCars));
+        w.u8(count);
+        for (std::uint8_t i = 0; i < count; ++i) {
+            const PenaltyBoardEntry& e = b.entries[i];
+            w.u8(e.seat);
+            w.u8(e.position);
+            w.u32(e.totalMs);
+            w.u8(e.status);
+        }
+    });
+}
+
+std::expected<PenaltyBoardPacket, NetError> DecodePenaltyBoard(std::span<const std::byte> in) {
+    return DecodeBody<PenaltyBoardPacket>(in, Msg::PenaltyBoard, [](Reader& r) {
+        PenaltyBoardPacket b;
+        b.count = r.u8();
+        // count 超出 8 时不再读条目：DecodeBody 的 done() 检查会把剩下的字节判成
+        // Malformed（结尾残余 = 拒绝），所以这一条不会静默通过。
+        if (b.count > kMaxCars) {
+            b.count = 0;
+            return b;
+        }
+        for (std::uint8_t i = 0; i < b.count; ++i) {
+            PenaltyBoardEntry& e = b.entries[i];
+            e.seat = r.u8();
+            e.position = r.u8();
+            e.totalMs = r.u32();
+            e.status = r.u8();
+        }
+        return b;
+    });
 }
 
 std::expected<Msg, NetError> PeekMsg(std::span<const std::byte> in) {

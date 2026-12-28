@@ -1,0 +1,975 @@
+﻿#!/usr/bin/env python3
+"""Authoring tool for the real Shanghai International Circuit (v4 author source).
+
+产物是 **v4 作者源**，直接进 `mapconv`（docs/track-v4.md §4.5）。
+
+数据来源与构造规则见 docs/v3-plan.md §3：
+
+- 形状：OpenStreetMap way 156328670（ODbL 1.0）→ centripetal Catmull-Rom 0.5 m
+  样条 → 整体缩放到官方 **5451.24 m**。OSM 在紧弯处点距 2–8 m，发夹弯是真实存在的。
+- 官方锚点：16 弯 / 7 左 9 右 / 最长直道 1175 m（T13–T14）/ T1 93.90 → T3 31.8 /
+  T11 8.80 → T13 120.55 / T6 18.70 / T14 10.07 / 高程 4.50…11.24（最高在 T2）/
+  上坡 ≤3%、下坡 ≤8% / 宽度 13–15 m（T14-T15 最宽 20 m）。
+- 高程：官方只给锚点与坡度上限，OSM 没有高程 → **坡度段积分**构造，逐 1 m 门禁卡坡度。
+- 起点：原点在终点线，朝向 +Z（与 make_shanghai_p0.py 一致）。
+- 维修区：`+lateral` 侧（引擎右）——OSM 里 `building=garages` 实测就在这一侧。
+
+Usage:
+    python tools/make_shanghai_intl.py --check            # 只打印门禁指标
+    python tools/make_shanghai_intl.py                    # 写作者源
+    python tools/make_shanghai_intl.py --out <dir>        # 写到别的目录（切换前预演，
+                                                          # 不动 assets/maps 下的现行地图）
+"""
+import json
+import math
+import os
+import shutil
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC_GEOJSON = os.path.join(REPO, "tools", "data", "sic_centerline.geojson")
+DEFAULT_OUT_DIR = os.path.join(REPO, "assets", "maps", "shanghai_intl")
+OUT_DIR = DEFAULT_OUT_DIR          # `--out <dir>` 会改写它
+BACKUP_DIR = os.path.join(os.environ.get("TEMP", "."), "apex_verify", "baseline-shanghai_intl")
+
+R_EARTH = 6371000.0
+
+LAP_TARGET = 5451.24
+OFFICIAL_MIN_Y = 4.50
+OFFICIAL_MAX_Y = 11.24
+MAX_UP_GRADE = 0.03
+MAX_DOWN_GRADE = 0.08
+OFFICIAL_BACK_STRAIGHT = 1175.0
+
+HALF_W_NORMAL = 7.00
+HALF_W_WIDE = 10.00
+LINE_W = 0.25
+CAMBER = 0.100
+KERB_W = 1.20
+KERB_H = 0.035
+# 缓冲带宽（内段贴路缘 / 外段接地形）。
+#
+# **硬约束：弯内侧的平台半宽必须留在该处曲率半径以内。** 横向坐标 = 中线沿 +right
+# 偏移，偏移量一旦超过曲率半径，那条带就**穿过曲率中心翻面**：世界坐标里它跑到
+# 圆心另一侧、自交，网格与解析剖面彻底失配（上一版 15/20 的直道基准 + 弯外
+# 30/40，在 R=8.6 m 的 T14 上做出 46.5 m 的内侧半平台 ⇒ 内侧半径 −38 m；门禁
+# 量到的是 4.0 m 的台阶、157° 的折角、975 个带边界洞）。见 `params()` 里的
+# INNER_RADIUS_MARGIN 校验。
+#
+# 数值取真实 SIC 的量级：直道两侧各 5.5 m，弯外侧 16 m 沥青缓冲（SIC 的大片
+# 沥青缓冲区），弯内侧 1 m（真实发夹弯内侧只有路缘）。
+RUNOFF_IN = 1.5
+RUNOFF_OUT = 4.0
+RUNOFF_IN_MID = 5.0        # 弯外侧内段
+RUNOFF_OUT_MID = 11.0      # 弯外侧外段
+RUNOFF_IN_APEX = 0.30      # 弯内侧内段
+RUNOFF_OUT_APEX = 0.50     # 弯内侧外段
+RUNOFF_DROP_IN = 0.10
+RUNOFF_DROP_OUT = 0.10
+# 缓冲带的**横坡**（落差 = 横坡 × 该带宽度）。定值落差在带宽被压到几毫米时会做出
+# 84° 的侧坡：那条带只剩 9 mm 宽、却仍有 100 mm 落差，法线几乎躺平，相邻段之间
+# 就折出 39°（`crease:` 门禁）。按坡度给落差，窄带的坡度与宽带一致。
+RUNOFF_SLOPE = 0.012
+BLEND = 30.0
+# 内侧平台必须离曲率中心至少这么远（米）：内侧半宽 ≤ 曲率半径 − 这个余量。
+INNER_RADIUS_CLEARANCE = 1.2
+# 路缘石同样要留的余量（比缓冲带小：路缘窄、又是赛道本体的一部分）。
+KERB_CLEARANCE = 0.9
+# 维修道首尾各延长这么多米的等宽小段：断面门禁在 d=0 打射线，而开放走廊
+# 的 d=0 正好是第一排格子的边界，射线会从边上漏下去（实测 pit 入口尖点
+# 命中地面网格，比剖面低 0.2 m）。延长以后 d=0 落在平台内部。
+PIT_STUB = 8.0
+# 维修道内沿咬进主赛道外沿的深度（米）。
+PIT_BITE = 0.09
+# 让出右侧缓冲带/路缘的区间比维修道再往前放的余量：剖面关键帧落在折点上
+# （直道 10 m 一个），起点前最后一帧如果还没让出，引擎在两道帧之间插值，咬合缝
+# 在起点处量到主赛道外沿 9.5（要求 7.25）。
+PIT_SUPPRESS_LEAD = 25.0
+# 让出区间结束之后，缓冲带/路缘用 smoothstep 长回来的长度。
+#
+# 这个回落**必须真的发生**：`in_pit_section` 原来只把区间算到出口尖 +10 m，于是
+# 折点 d=160 上 kerb_w 直接是 0.632（一点没让），而 d=150 上还是 0 —— 引擎在两道
+# 帧之间线性插值，出口尖端附近的维修道内沿（常数 7.16）与主赛道右沿（7.32）之间
+# 就张出 0.168 m 的缝。
+PIT_SUPPRESS_DECAY = 130.0
+
+WALL_HEIGHT = 1.20
+WALL_THICK = 0.40
+PIT_WALL_THICK = 0.45
+
+PIT_HALF_MIN = 0.55
+PIT_HALF_MAX = 6.00
+PIT_EDGE = 7.25 - PIT_BITE  # 维修道内沿咬进主赛道右沿（7.25）
+PIT_DROP = 0.045           # 维修道比主赛道**外沿**低 4.5 cm
+PIT_LINE = LINE_W
+# 主赛道外沿（沥青 + 边线 + 路缘都让出去之后）相对中线的高度：pit 平台要贴着
+# 它落 3 cm，否则两条走廊在咬合缝上有 7 cm 的高差（门禁 6 cm）。
+PIT_EDGE_DH = -(CAMBER + CAMBER / HALF_W_NORMAL * LINE_W)
+# 出入口张开段按 FIA 附录 O §7.3 的 1 m / 20 m：平台总宽从 1.6 m 长到 12.5 m，
+# 也就是 10.9 m 的变化，至少要 218 m；这里给 250 m（4.4%）。上一版 150 m 的
+# smoothstep 张开段峰值到 15.7%。
+PIT_ENTRY_RAMP = 250.0
+PIT_PARALLEL = 200.0
+PIT_EXIT_RAMP = 250.0
+# 维修道从 T16 出口（4874）之后开始，到 T1 之前（<173）汇回主赛道。
+PIT_LANE_START = 4900.0
+PIT_KNOT_STEP = 6.0
+
+# 远景地形网格（terrain.csv）的步长、距离权重长度、地面比外沿低多少。
+#
+# 这张网是远景地形的唯一数据源：引擎 `GridHeightAt` 对它做**双线性**插值，10 m 的地
+# 面网格顶点也全部读它。所以它必须处处光滑 —— 任何一道折痕，10 m 的三角形都会在那
+# 里差出弦高（`ground: follows the analytic terrain` 上限 5 cm）。
+TERRAIN_STEP = 15.0
+TERRAIN_FALLOFF = 45.0
+TERRAIN_DROP = 0.12
+TERRAIN_FAR_FALLOFF = 500.0
+TERRAIN_FAR_WEIGHT = 1e-4
+# 带宽的下限：低于这个值的带直接归零（"要么恰好 0，要么 ≥5 cm"，
+# docs/shanghai-intl-status.md §8.9）。
+MIN_BAND_WIDTH = 0.05
+# 弯窗权重在窗外两侧各用多长的 smoothstep 落回 0（缓冲带宽 / 路缘宽各一个）。
+WINDOW_RAMP = 85.0
+KERB_RAMP = 28.0
+
+DENSE_STEP = 0.5
+SMOOTH_PASSES = 16
+SMOOTH_HALF = 4
+SMOOTH_LAMBDA = 0.5
+KNOT_STEP_CORNER = 1.0
+KNOT_STEP_STRAIGHT = 10.0
+CORNER_KAPPA = 1.0 / 300.0
+KNOT_MERGE_TOL = 5e-4
+
+PROFILE_FIELDS = [
+    "half_width_l", "half_width_r", "line_w", "camber", "bank_deg", "kerb_w", "kerb_h",
+    "runoff_in_l", "runoff_in_r", "runoff_out_l", "runoff_out_r", "runoff_drop_in_l",
+    "runoff_drop_in_r", "runoff_drop_out_l", "runoff_drop_out_r", "blend",
+]
+
+BASE = dict(half_width_l=HALF_W_NORMAL, half_width_r=HALF_W_NORMAL, line_w=LINE_W,
+            camber=CAMBER, bank_deg=0.0, kerb_w=0.0, kerb_h=0.0,
+            runoff_in_l=RUNOFF_IN, runoff_in_r=RUNOFF_IN,
+            runoff_out_l=RUNOFF_OUT, runoff_out_r=RUNOFF_OUT,
+            runoff_drop_in_l=RUNOFF_DROP_IN, runoff_drop_in_r=RUNOFF_DROP_IN,
+            runoff_drop_out_l=RUNOFF_DROP_OUT, runoff_drop_out_r=RUNOFF_DROP_OUT,
+            blend=BLEND)
+
+PUBLISHED_RADII = {1: 93.90, 3: 31.80, 6: 18.70, 11: 8.80, 13: 120.55, 14: 10.07}
+
+# 16 弯的编号表（官方描述 + 实测几何对齐）：(编号, 起点 d, 长度 m, 官方半径或 None)
+# 起点按 0.5 m 样条实测的弯道区域给出；官方只公布了 6 个半径。
+CORNER_TABLE = [
+    (1, 173.5, 250.0, 93.90),     # 螺线收缩弯起点（T1）
+    (2, 300.0, 120.0, None),      # 螺线中段
+    (3, 420.0, 100.0, 31.80),     # 螺线最紧处（T3）
+    (4, 523.0, 214.0, None),      # 收缩弯后的左向回弯
+    (5, 1007.5, 36.0, None),      # 出弯小折角
+    (6, 1247.0, 68.0, 18.70),     # 低速右弯
+    (7, 1594.5, 274.0, None),     # 高速左弯（T7-T8 组合）
+    (8, 1947.0, 185.5, None),
+    (9, 2204.0, 65.0, None),
+    (10, 2323.5, 50.0, None),
+    (11, 2806.5, 59.5, 8.80),     # 全场最紧的左弯（展宽螺线起点）
+    (12, 2867.0, 271.0, None),    # 展宽段
+    (13, 3145.0, 106.5, 120.55),  # 展宽段终点，接大直道
+    (14, 4461.5, 50.5, 10.07),    # 大直道尽头的发夹弯
+    (15, 4562.5, 23.0, None),
+    (16, 4844.5, 29.5, None),
+]
+
+# 高程锚点：官方只给 4.50 / 11.24（T2）与坡度上限。"T1–T3 从坡顶冲下坡"按官方描述摆放。
+ELEV_KEYS = [
+    (0.0, 8.60), (350.0, 11.24), (560.0, 10.00), (800.0, 6.80), (1100.0, 5.60),
+    (1500.0, 5.20), (2000.0, 4.80), (2600.0, 4.50), (3200.0, 4.70), (3600.0, 4.90),
+    (4700.0, 5.00), (5000.0, 5.40), (5250.0, 6.20), (5451.24, 8.60),
+]
+
+# 建筑摆放（proto, d, lateral, yaw_deg, scale, y_offset）。
+# d/lateral 由 OSM 实测换算（维修楼横向 +27…+59、纵向 −322…0；A 看台在维修楼之后）。
+# `y` 是**地形之上的偏移**（引擎：position.y + TerrainHeightAt），不是绝对标高——填绝对
+# 标高会让整栋楼浮起 5–11 m（docs/buildings-shanghai.md 抓到）。原型长边沿本地 X，
+# 摆在赛道 +X 侧要 +90°、−X 侧要 −90°。
+PROPS = [
+    ("pit_building", -161.0, 43.0, 90.0, 1.0, 0.0),
+    ("main_grandstand", -360.0, 78.0, 90.0, 1.0, 0.0),
+    ("control_tower", -40.0, 78.0, 90.0, 1.0, 0.0),
+    ("paddock", -300.0, 130.0, 90.0, 1.0, 0.0),
+    ("north_grandstand", 20.0, -44.0, -90.0, 1.0, 0.0),
+    ("north_grandstand", 140.0, -38.0, -90.0, 1.0, 0.0),
+    ("north_grandstand", 260.0, -32.0, -90.0, 1.0, 0.0),
+    ("start_gantry", 6.0, 0.0, 0.0, 1.0, 0.0),
+    ("billboard", 60.0, 24.0, 90.0, 1.0, 0.0),
+    ("billboard", 260.0, -22.0, -90.0, 1.0, 0.0),
+    ("tyre_wall", 330.0, 30.0, 90.0, 1.0, 0.0),
+]
+
+
+# =======================================================================
+# 几何
+# =======================================================================
+def load_geojson():
+    d = json.load(open(SRC_GEOJSON, encoding="utf-8"))
+    return [(c[1], c[0]) for c in d["features"][0]["geometry"]["coordinates"]]
+
+
+def project(latlon):
+    lat0 = sum(p[0] for p in latlon) / len(latlon)
+    lon0 = sum(p[1] for p in latlon) / len(latlon)
+    k = R_EARTH * math.cos(math.radians(lat0))
+    return [(math.radians(lon - lon0) * k, math.radians(lat - lat0) * R_EARTH) for lat, lon in latlon]
+
+
+def centripetal_cr_closed(pts, step):
+    n = len(pts)
+    alpha = 0.5
+    out = []
+    for i in range(n):
+        p0, p1, p2, p3 = pts[(i - 1) % n], pts[i], pts[(i + 1) % n], pts[(i + 2) % n]
+        t0 = 0.0
+        t1 = t0 + max(1e-6, math.dist(p0, p1)) ** alpha
+        t2 = t1 + max(1e-6, math.dist(p1, p2)) ** alpha
+        t3 = t2 + max(1e-6, math.dist(p2, p3)) ** alpha
+        m = max(1, int(round(math.dist(p1, p2) / step)))
+        for j in range(m):
+            t = t1 + (t2 - t1) * (j / m)
+
+            def lerp(a, b, ta, tb):
+                w = (t - ta) / (tb - ta)
+                return (a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w)
+
+            out.append(lerp(lerp(lerp(p0, p1, t0, t1), lerp(p1, p2, t1, t2), t0, t2),
+                            lerp(lerp(p1, p2, t1, t2), lerp(p2, p3, t2, t3), t1, t3), t1, t2))
+    return out
+
+
+def arc_lengths(pts):
+    n = len(pts)
+    seg = [math.dist(pts[i], pts[(i + 1) % n]) for i in range(n)]
+    s = [0.0]
+    for v in seg[:-1]:
+        s.append(s[-1] + v)
+    return s, seg, sum(seg)
+
+
+def curvature_closed(pts, step, half_m):
+    n = len(pts)
+    half = max(1, int(round(half_m / step)))
+    k = []
+    for i in range(n):
+        a, b = pts[(i - half) % n], pts[(i + half) % n]
+        h1 = math.atan2(b[1] - pts[i][1], b[0] - pts[i][0])
+        h0 = math.atan2(pts[i][1] - a[1], pts[i][0] - a[0])
+        d = h1 - h0
+        while d > math.pi:
+            d -= 2 * math.pi
+        while d < -math.pi:
+            d += 2 * math.pi
+        k.append(d / (2 * half * step))
+    return k
+
+
+def rotate_to_origin(pts, d_sf, step):
+    i0 = int(round(d_sf / step)) % len(pts)
+    pts = pts[i0:] + pts[:i0]
+    # 把切线方向转到 +Z：R(phi) * (fx, fz) = (0, 1) => phi = atan2(fx, fz)
+    phi = math.atan2(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+    ca, sa = math.cos(phi), math.sin(phi)
+    ox, oz = pts[0]
+    return [((x - ox) * ca - (z - oz) * sa, (x - ox) * sa + (z - oz) * ca) for x, z in pts]
+
+
+def smooth_closed(pts, passes, half, lam):
+    """低通平滑：OSM 折线的每个顶点都是一个小折角（1–5°），引擎的自适应采样
+    会把它当曲率尖峰，结果单个格要切 128 片、`tessellate:` 三条门禁全红。
+    这里用 ±half 点的邻域平均做几遍（支撑 ~6 m），形状改动在厘米级。
+    """
+    n = len(pts)
+    cur = list(pts)
+    for _ in range(passes):
+        nxt = []
+        for i in range(n):
+            ax = az = 0.0
+            for j in range(-half, half + 1):
+                a = cur[(i + j) % n]
+                ax += a[0]
+                az += a[1]
+            k = 2 * half + 1
+            ax /= k
+            az /= k
+            nxt.append((cur[i][0] + (ax - cur[i][0]) * lam, cur[i][1] + (az - cur[i][1]) * lam))
+        cur = nxt
+    return cur
+
+
+def build_geometry():
+    xy = project(load_geojson())
+    dense = centripetal_cr_closed(xy, DENSE_STEP)
+    dense = smooth_closed(dense, SMOOTH_PASSES, SMOOTH_HALF, SMOOTH_LAMBDA)
+    _, _, raw_total = arc_lengths(dense)
+    scale = LAP_TARGET / raw_total
+    dense = [(x * scale, z * scale) for x, z in dense]
+    return rotate_to_origin(dense, 312.0 * scale, DENSE_STEP)
+
+
+_GEOM = {}
+
+
+def geom():
+    if not _GEOM:
+        dense = build_geometry()
+        s, seg, total = arc_lengths(dense)
+        _GEOM.update(dense=dense, s=s, total=total, k=curvature_closed(dense, DENSE_STEP, 4.0))
+    return _GEOM
+
+
+def index_at(s, d):
+    d = d % s[-1]
+    lo, hi = 0, len(s)
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if s[mid] <= d:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def frame_at(dense, d):
+    """position, forward, right(=+lateral) at true arc length d.
+
+    不能用 `index * DENSE_STEP`：centripetal CR 每段按 round(seg/step) 采样，
+    实际点距与 0.5 m 有累积偏差（250 段累计可达几十米），把索引当弧长会把
+    维修道中心线整体挪出赛道（实测偏了 158 m）。
+    """
+    g = geom()
+    s, total = g["s"], g["total"]
+    dense = g["dense"]
+    d = d % total
+    i = index_at(s, d)
+    a, b = dense[i], dense[(i + 1) % len(dense)]
+    seg = math.dist(a, b) or 1.0
+    t = clamp((d - s[i]) / seg, 0.0, 1.0)
+    pos = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+    fx, fz = b[0] - a[0], b[1] - a[1]
+    L = math.hypot(fx, fz) or 1.0
+    fx, fz = fx / L, fz / L
+    return pos, (fx, fz), (fz, -fx)
+
+
+def curvature_at(d):
+    g = geom()
+    return g["k"][index_at(g["s"], d) % len(g["k"])]
+
+
+# =======================================================================
+# 高程
+# =======================================================================
+def elevation(d, lap):
+    d = d % lap
+    keys = ELEV_KEYS
+    for (d0, h0), (d1, h1) in zip(keys, keys[1:]):
+        if d0 <= d <= d1:
+            t = (d - d0) / (d1 - d0)
+            return h0 + (h1 - h0) * (t * t * (3 - 2 * t))
+    return keys[-1][1]
+
+
+def grade_report(lap):
+    up = (0.0, 0.0)
+    down = (0.0, 0.0)
+    step = 1.0
+    d = 0.0
+    while d < lap:
+        g = (elevation(d + step, lap) - elevation(d, lap)) / step
+        if g > up[0]:
+            up = (g, d)
+        if g < down[0]:
+            down = (g, d)
+        d += step
+    return up, down
+
+
+# =======================================================================
+# 参数场
+# =======================================================================
+def clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+def smoothstep(t):
+    t = clamp(t, 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def pit_span(lap):
+    """Unwrapped pit span: (start_d, parallel_start, parallel_end, end_d) in 'd' metres."""
+    del lap
+    start = PIT_LANE_START
+    p0 = start + PIT_ENTRY_RAMP
+    p1 = p0 + PIT_PARALLEL
+    end = p1 + PIT_EXIT_RAMP
+    return start, p0, p1, end
+
+
+def pit_suppress_span(lap):
+    """主赛道右侧**让出缓冲带与路缘**的 unwrapped 区间 [d0, d1]。
+
+    必须覆盖**整条维修道**（含首尾 PIT_STUB），不是只到出口尖：pit 平台的内沿是
+    常数 PIT_EDGE，而主赛道右沿 = 7.25 + 路缘 + 缓冲。只要维修道还存在的弧长上
+    主赛道右沿长起来，咬合缝就会张开——出口尖之后那 8 m stub 正是这个情况
+    （实测 d=710.4 处 mainEdge=7.32、pit 内沿 7.16，缝隙 0.168 m，门禁 0.12）。
+    """
+    start, _, _, end = pit_span(lap)
+    return start - PIT_SUPPRESS_LEAD, end + PIT_STUB
+
+
+def pit_half(d, span):
+    """维修道沥青半宽。
+
+    **线性**张开，不是 smoothstep：FIA 的判据是 20 m 窗口内的总宽变化，smoothstep
+    的峰值斜率是平均值的 1.5 倍，1 m/20 m 的预算会被它自己吃掉三分之一。
+    """
+    s, p0, p1, e = span
+    if d <= s or d >= e:
+        return 0.0
+    if d < p0:
+        return PIT_HALF_MIN + (PIT_HALF_MAX - PIT_HALF_MIN) * clamp((d - s) / PIT_ENTRY_RAMP, 0.0, 1.0)
+    if d < p1:
+        return PIT_HALF_MAX
+    return PIT_HALF_MIN + (PIT_HALF_MAX - PIT_HALF_MIN) * clamp((e - d) / PIT_EXIT_RAMP, 0.0, 1.0)
+
+
+def corner_windows():
+    return [(c[1], c[1] + c[2], c[3]) for c in CORNER_TABLE]
+
+
+def heading_at(d):
+    g = geom()
+    _, fwd, _ = frame_at(g["dense"], d)
+    return math.atan2(fwd[1], fwd[0])
+
+
+def turn_deg(d0, d1):
+    t = heading_at(d1) - heading_at(d0)
+    while t > math.pi:
+        t -= 2 * math.pi
+    while t < -math.pi:
+        t += 2 * math.pi
+    return math.degrees(t)
+
+
+def min_radius_at(d):
+    """d 附近**最不利**的局部半径：六个跨度各量一次总转角，取最小。
+
+    单一半径窗口不够：±4 m 的平滑曲率在 T14 只量到 18.3 m，而 2 m 跨度上是 8.6 m
+    ——平台的横向外延只要超过后者，内侧带就翻面。
+    """
+    g = geom()
+    total = g["total"]
+    best = 1e9
+    for half in (1.0, 2.0, 3.0, 4.0, 6.0, 8.0):
+        t = abs(turn_deg((d - half) % total, (d + half) % total))
+        if t > 1e-6:
+            best = min(best, 2.0 * half / math.radians(t))
+    return best
+
+
+_RADIUS = {}
+
+
+def radius_table(lap):
+    """每 1 m 一个 min_radius_at，建一次复用（sin/cos 级别的开销在这里）。"""
+    if "r" not in _RADIUS:
+        n = int(lap) + 1
+        _RADIUS["r"] = [min_radius_at(float(i)) for i in range(n)]
+    return _RADIUS["r"]
+
+
+def design_radius(d, lap, window=14.0):
+    """±window 米内的**最小**半径（滑窗），下游用它算内侧平台预算。
+
+    为什么不直接用 min_radius_at(d)：它在发夹弯顶点附近一变就是 20 m → 13.8 m，
+    内侧平台预算跟着变，缓冲带外沿沿弧长来回扫，那条带就有了几十个百分点的
+    **纵向**坡度。相邻两格的平面法线因此相对折 7.8°（`crease:` 门禁 5°）。
+    取滑窗最小值以后预算在整段弯里恒定，外沿是直的。
+    """
+    r = radius_table(lap)
+    n = len(r)
+    i0 = int(math.floor(d)) - int(window)
+    cnt = 2 * int(window) + 1
+    best = 1e9
+    for k in range(cnt):
+        v = r[(i0 + k) % n]
+        if v < best:
+            best = v
+    return best
+
+
+def converge(base, items):
+    """多条弯窗对同一侧提出的宽度要求 → 一个连续值。
+
+    `value = base·(1−W) + (Σ wᵢ·vᵢ / Σ wᵢ)·W`，W = max wᵢ。
+
+    为什么不能继续用 `max(base, base + (v−base)·w)`：base 是直道基准，`max`
+    只会**加宽**，弯内侧"缩到 1 m"永远被 base 吞掉（实测直道基准 15 m 时，内侧
+    无论窗口权重多少都留在 15 m），于是内侧平台宽得离谱、翻面。加权平均对窗口
+    顺序不敏感、在 w→0 时退化成 base，两端都连续。
+    """
+    if not items:
+        return base
+    tot = sum(w for w, _ in items)
+    if tot <= 1e-9:
+        return base
+    avg = sum(w * v for w, v in items) / tot
+    wmax = max(w for w, _ in items)
+    return base * (1.0 - wmax) + avg * wmax
+
+
+def build_params_fn(lap):
+    wins = [(d0, (d1 - d0) % lap or lap, r) for (d0, d1, r) in corner_windows()]
+    ramp = WINDOW_RAMP        # 缓冲带宽度过渡
+    kerb_ramp = KERB_RAMP     # 路缘宽度过渡（1.2 m / 28 m = 0.043 m/m，门禁 0.20）
+    pit_ramp = 130.0
+
+    def weight(d, d0, d1, ramp):
+        """窗内恒 1；窗外**两侧**各 ramp 米 smoothstep 到 0（沿弧长，环形）。
+
+        两条都要：① 窗内的斜坡会在窗口末端与外部斜坡叠出 1.0 的跳变（实测 kerb
+        做出 0.81 m/m 的台阶）；② 只写在 d1 之后那一段，窗口**起点前**就没有
+        过渡——权重在 d0 处从 0 直接跳到 1（同样 0.82 m/m）。
+        """
+        span = (d1 - d0) % lap
+        rel = (d - d0) % lap
+        if rel <= span:
+            return 1.0
+        past = rel - span
+        if past < ramp:
+            return smoothstep(1.0 - past / ramp)
+        before = lap - rel
+        if before < ramp:
+            return smoothstep(1.0 - before / ramp)
+        return 0.0
+
+    # 每个弯窗的**常量**预算：路缘可用宽度、内侧缓冲可用宽度、外侧缓冲宽度。
+    # 关键点是"常量"：这些量如果按 d 逐点算（用 design_radius(d)），发夹弯顶点
+    # 附近一变就是几米，缓冲带外沿沿弧长来回扫 —— 实测半宽连续门禁 0.45 m/m、
+    # 路缘 0.62 m/m（上限 0.30 / 0.20）。按窗口算常量、再用窗口自己的 smoothstep
+    # 权重收敛，剖面就只剩作者写下的那几个过渡段。
+    win_geom = []
+    for (d0, spanw, radius) in wins:
+        mid = (d0 + spanw * 0.5) % lap
+        R = design_radius(mid, lap)
+        side_turn = turn_deg((mid - 8.0) % lap, (mid + 8.0) % lap)
+        ins = "l" if side_turn > 0 else "r"
+        out = "r" if ins == "l" else "l"
+        hw_in = HALF_W_NORMAL
+        kerb_val = clamp(R - hw_in - LINE_W - KERB_CLEARANCE, 0.0, KERB_W)
+        room_in = max(0.0, R - hw_in - LINE_W - kerb_val - INNER_RADIUS_CLEARANCE)
+        scale_in = clamp(room_in / (RUNOFF_IN_APEX + RUNOFF_OUT_APEX), 0.0, 1.0)
+        # 弯外侧的缓冲按**实际**局部半径给：半径越小，车越慢，需要的缓冲越少。
+        r_eff = min(radius if radius else 80.0, max(R, 12.0))
+        wide_out = clamp(8.0 + r_eff * 0.18, RUNOFF_IN_MID, RUNOFF_IN_MID + 6.0)
+        # "太紧"的弯：内侧连 1.2 m 的路缘都放不下（实测只有 T14，R=8.1）。
+        # 这种弯要在整个窗口内把内侧缓冲**和**路缘都压成 0，且必须压到**恰好** 0：
+        # 多个弯窗的权重在窗口边界上互相渗透，加权平均会留下 5 cm 量级的宽度，
+        # 那条带就变成长宽比 1:100 的针 —— 法线被纵向坡度支配，相邻两格折出
+        # 173°（实测）。所以另起一个"抑制窗"，用路缘自己的 28 m 过渡乘上去。
+        tight = kerb_val < KERB_W - 1e-6
+        win_geom.append((d0, spanw, ins, out, kerb_val,
+                         RUNOFF_IN_APEX * scale_in, RUNOFF_OUT_APEX * scale_in,
+                         wide_out, wide_out + (RUNOFF_OUT_MID - RUNOFF_IN_MID), tight))
+    # T14/T15 加宽段：**外侧固定**（在窗口中心定一次）。按逐点曲率符号切换会让
+    # 加宽在窗口中间从一侧跳到另一侧 —— 半宽 3 m 的跳变（连续门禁 0.30 m/m）。
+    wide_side = "l" if turn_deg(4440.0 % lap, 4600.0 % lap) < 0 else "r"
+
+    def params(d, in_pit=False):
+        p = dict(BASE)
+        dd = d % lap
+        # 弯道：路缘 + 缓冲带。每一侧把**所有重叠窗口**的要求收集起来再收敛，
+        # 于是"最宽的那个窗口说了算"与"不超过曲率半径"能同时成立。
+        acc_in = {"l": [], "r": []}
+        acc_out = {"l": [], "r": []}
+        acc_kerb = []
+        tight_mask = {"l": 0.0, "r": 0.0}
+        for (d0, spanw, ins, out, kerb_val, rin, rout, wout_in, wout_out, tight) in win_geom:
+            w = weight(dd, d0, d0 + spanw, ramp)
+            if w <= 0:
+                continue
+            acc_kerb.append((weight(dd, d0, d0 + spanw, kerb_ramp), kerb_val))
+            acc_in[ins].append((w, rin))
+            acc_out[ins].append((w, rout))
+            acc_in[out].append((w, wout_in))
+            acc_out[out].append((w, wout_out))
+            if tight:
+                tight_mask[ins] = max(tight_mask[ins],
+                                      weight(dd, d0, d0 + spanw, kerb_ramp))
+        for side in ("l", "r"):
+            p[f"runoff_in_{side}"] = converge(BASE[f"runoff_in_{side}"], acc_in[side])
+            p[f"runoff_out_{side}"] = converge(BASE[f"runoff_out_{side}"], acc_out[side])
+        for side in ("l", "r"):
+            if tight_mask[side] > 0.0:
+                keep = 1.0 - tight_mask[side]
+                p[f"runoff_in_{side}"] *= keep
+                p[f"runoff_out_{side}"] *= keep
+        p["kerb_w"] = converge(0.0, acc_kerb) * (1.0 - max(tight_mask["l"], tight_mask["r"]))
+        p["kerb_h"] = KERB_H * (p["kerb_w"] / KERB_W) if KERB_W > 0 else 0.0
+        # T14/T15 宽段（官方：弯道 T14/T15 加宽到 20 m）。只加宽外侧：T14 实测
+        # 半径 8.2 m（官方 10.07，OSM 折线本身更紧），20 m 对称加宽会让内侧边线
+        # 的偏移 10.25 m 超过半径、整条内侧带翻面。
+        w = weight(dd, 4420.0, 4620.0, 70.0)
+        if w > 0:
+            hw = p[f"half_width_{wide_side}"]
+            p[f"half_width_{wide_side}"] = hw + (HALF_W_WIDE - hw) * w
+        # 维修区段：右侧不留缓冲、不要路缘（pit 平台直接贴赛道边）。
+        if in_pit:
+            sd0, sd1 = pit_suppress_span(lap)
+            wp = weight(dd, sd0 % lap, sd1 % lap, pit_ramp)
+            if wp > 0:
+                for key in ("runoff_in_r", "runoff_out_r", "kerb_w", "kerb_h",
+                            "runoff_drop_in_r", "runoff_drop_out_r"):
+                    p[key] = p[key] * (1.0 - wp)
+        # 毫米级的带不是带（docs/shanghai-intl-status.md §8.9）：宽度从 0 连续长回来
+        # 时会经过 1 mm 的针（实测 kerb 在 0.0011 m，全图 120 个样品落在 (0, 5 cm)）。
+        # 那条针只有 1 mm 却仍占一个带的宽度预算：细分要为它切一片、门的射线跨在它两侧
+        # 打到的是同一条边、弦高与折角都被它的横向量纲支配。**要么恰好 0，要么 ≥5 cm**：
+        # 5 cm 以下直接归零（同时归零它自己的落差），5 cm 以上不动。
+        for side in ("l", "r"):
+            for key in (f"runoff_in_{side}", f"runoff_out_{side}"):
+                if p[key] < MIN_BAND_WIDTH:
+                    p[key] = 0.0
+        if p["kerb_w"] < MIN_BAND_WIDTH:
+            p["kerb_w"] = 0.0
+        p["kerb_h"] = KERB_H * (p["kerb_w"] / KERB_W) if KERB_W > 0 else 0.0
+        # 落差按各自带宽的横坡给（见 RUNOFF_SLOPE）。
+        for side in ("l", "r"):
+            p[f"runoff_drop_in_{side}"] = RUNOFF_SLOPE * p[f"runoff_in_{side}"]
+            p[f"runoff_drop_out_{side}"] = RUNOFF_SLOPE * p[f"runoff_out_{side}"]
+        return p
+
+    return params
+
+
+def in_pit_section(d, span, lap):
+    """d（主赛道绝对弧长，无环绕）是否落在维修区跨线上。
+
+    维修区跨终点线：unwrapped 区间 [4900, 5600]，在 [0, 148] 那一段要 +lap 才对得上。
+    上一版写成 `x = d if d >= s else d + lap`：4880 这种"起点**之前**、还没跨线"的
+    弧长被加了一圈，落到 10331 —— 于是维修区起点前的最后几米完全没让出缓冲带，
+    主赛道外沿在咬合缝处还是 9.35 m（门禁要它等于 7.25）。
+
+    判定的上界是**让出区间的上界 + 回落长度**：区间本身在调整，这里必须跟着它走，
+    不能写死一个常数——写死的那一版把回落段整个排除在外，于是让出量在出口尖之后
+    一跳从 1 变成 0。
+    """
+    del span
+    d0, d1 = pit_suppress_span(lap)
+    mid = 0.5 * (d0 + d1)
+    x = d + round((mid - d) / lap) * lap
+    return d0 <= x <= d1 + PIT_SUPPRESS_DECAY
+
+
+# =======================================================================
+# 写盘
+# =======================================================================
+def fmt(v):
+    t = f"{v:.4f}".rstrip("0").rstrip(".")
+    return "0" if t in ("", "-0") else t
+
+
+# 逐字段的落盘容差。`runoff_drop_*` 是**由带宽推出来的**（RUNOFF_SLOPE × 宽度），
+# 容差必须比宽度小一个量级，否则会出现"宽度写了、落差没写"的错配：引擎拿上一帧
+# 的落差配这一帧的宽度，带宽被压到 1 mm 时那道落差还在，那条带就成了一条竖直的
+# 针（实测 T14 内侧：0.001 m 宽却有 0.001 m 落差，相邻两格法线折 9°、最高 148°）。
+FIELD_TOL = {k: (1e-6 if k.startswith("runoff_drop") else KNOT_MERGE_TOL)
+             for k in PROFILE_FIELDS}
+
+
+def same_params(a, b):
+    return all(abs(a[k] - b[k]) <= KNOT_MERGE_TOL for k in PROFILE_FIELDS)
+
+
+def backup_existing():
+    # `--out` 到预演目录时**不许**碰 BACKUP_DIR：那是仓库现行地图的基线，写进去会
+    # 把别人的对照基线换成预演产物。
+    if os.path.abspath(OUT_DIR) != os.path.abspath(DEFAULT_OUT_DIR):
+        return
+    if os.path.isdir(OUT_DIR) and not os.path.isdir(BACKUP_DIR):
+        shutil.copytree(OUT_DIR, BACKUP_DIR)
+
+
+def write_map(check_only=False, no_pit=False):
+    g = geom()
+    dense, s_dense, total = g["dense"], g["s"], g["total"]
+    lap = LAP_TARGET
+    params = build_params_fn(lap)
+    span = pit_span(lap)
+
+    # ---- 折点：弯里 4 m、直道 16 m
+    knots = []
+    d = 0.0
+    while d < lap:
+        step = KNOT_STEP_CORNER if abs(curvature_at(d)) > CORNER_KAPPA else KNOT_STEP_STRAIGHT
+        pos, _, _ = frame_at(dense, d)
+        knots.append((d, pos[0], pos[1]))
+        d += step
+    # ---- 维修区折点（unwrapped）
+    pit_knots = []
+    if not no_pit:
+        ext0 = span[0] - PIT_STUB
+        ext1 = span[3] + PIT_STUB
+        dd = ext0
+        while dd <= ext1:
+            pos, fwd, rgt = frame_at(dense, dd % lap)
+            # 中心线用的半宽必须与 profile.csv 里写的那一份**一致**：pit_half 在
+            # 首尾尖点上是 0，而剖面写的是 max(PIT_HALF_MIN, pit_half)。两边不一致
+            # 时维修道内沿在入口/出口各偏进 0.55 m（实测咬合缝 6.95 vs 主赛道 7.25）。
+            half = max(PIT_HALF_MIN, pit_half(dd, span))
+            # 维修道内沿 = 中线 − (half + line_w)（剖面里沥青两侧还有 PIT_LINE 边线），
+            # 所以要落在 PIT_EDGE 上，中线必须再往 +lateral 让一个 PIT_LINE。
+            # 漏掉这一项时内沿在 6.90，比主赛道外沿（7.25）**深进** 35 cm，咬合门禁
+            # 要求的是 5 cm 量级。
+            lat = PIT_EDGE + half + PIT_LINE
+            pit_knots.append((dd, pos[0] + rgt[0] * lat, pos[1] + rgt[1] * lat))
+            dd += PIT_KNOT_STEP
+
+    up, down = grade_report(lap)
+    print(f"lap={lap:.2f}  dense={len(dense)} (true total {total:.2f} m)")
+    print(f"main knots={len(knots)}  pit knots={len(pit_knots)}")
+    ys = [elevation(x, lap) for x in [i * 1.0 for i in range(int(lap))]]
+    print(f"elevation min={min(ys):.2f} max={max(ys):.2f}")
+    print(f"grades: up {up[0] * 100:+.2f}% @ {up[1]:.0f} m, down {down[0] * 100:+.2f}% @ {down[1]:.0f} m")
+    print(f"pit span: {span[0]:.0f} -> {span[1]:.0f}..{span[2]:.0f} -> {span[3]:.0f}")
+
+    if check_only:
+        return 0
+
+    backup_existing()
+    os.makedirs(OUT_DIR, exist_ok=True)
+
+    # centerline.csv
+    with open(os.path.join(OUT_DIR, "centerline.csv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# x, z, y, corridor, closed, terrain_blend  (SIC, OSM-derived shape, ODbL)\n")
+        for (d, x, z) in knots:
+            f.write(f"{x:.3f},{z:.3f},{elevation(d, lap):.3f},main,1,1\n")
+        for (d, x, z) in pit_knots:
+            f.write(f"{x:.3f},{z:.3f},{elevation(d % lap, lap) + PIT_EDGE_DH - PIT_DROP:.3f},"
+                    f"pit,0,1\n")
+
+    # profile.csv
+    with open(os.path.join(OUT_DIR, "profile.csv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# corridor, u, key=value ...\n")
+        prev = None
+        for (d, _, _) in knots:
+            p = params(d, (not no_pit) and in_pit_section(d, span, lap))
+            if prev is None or not same_params(prev, p) or any(
+                    abs(p[k] - prev[k]) > FIELD_TOL[k] for k in PROFILE_FIELDS):
+                kv = ",".join(f"{key}={fmt(p[key])}" for key in PROFILE_FIELDS
+                              if prev is None or abs(p[key] - prev[key]) > FIELD_TOL[key])
+                if kv:
+                    f.write(f"main,{(d / lap) % 1.0:.9g},{kv}\n")
+                prev = p
+        # pit：宽度沿维修道变化，逐折点落帧
+        for idx, (dd, _, _) in enumerate(pit_knots):
+            half = max(PIT_HALF_MIN, pit_half(dd, span))
+            u = (dd - ext0) / (ext1 - ext0)
+            f.write(f"pit,{u:.9g},half_width_l={fmt(half)},half_width_r={fmt(half)}"
+                    f",camber=0,kerb_w=0,kerb_h=0,runoff_in_l=0,runoff_in_r=0"
+                    f",runoff_out_l=0,runoff_out_r=0,runoff_drop_in_l=0,runoff_drop_in_r=0"
+                    f",runoff_drop_out_l=0,runoff_drop_out_r=0,blend=30\n")
+
+    # bands.csv（9 条，顺序即契约）
+    with open(os.path.join(OUT_DIR, "bands.csv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# role, material\n")
+        for role, mat in [("runoff_l_outer", "grass"), ("runoff_l_inner", "asphalt_runoff"),
+                          ("kerb_l", "kerb"), ("line_l", "line"), ("asphalt", "asphalt"),
+                          ("line_r", "line"), ("kerb_r", "kerb"),
+                          ("runoff_r_inner", "asphalt_runoff"), ("runoff_r_outer", "grass")]:
+            f.write(f"{role},{mat}\n")
+
+    # walls.csv
+    with open(os.path.join(OUT_DIR, "walls.csv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# corridor, u0, u1, side, offset, height, thickness, material\n")
+        u = lambda d: (d % lap) / lap
+        f.write(f"main,0,1,left,0,{WALL_HEIGHT},{WALL_THICK},wall\n")
+        # 右侧：维修区出入口两段敞开（真实 pit entry/exit 靠白线和分流岛，没有横在
+        # 路边的硬墙）。区间必须按**环绕**写：维修道停在 [span0, span3]，其中
+        # span3 = 5600 已经越过一圈（= lap + 148.76），直接取 u 会得到 1.027 ——
+        # 上一版就是这样写出一行 u0 > u1，被当成 0..1 全段，于是入口段也有墙
+        # （门禁量到首个墙面 7.25 m，要求 > 15）。
+        end_u = u(span[3])          # 出口尖（跨线后折算回 [0,1)）
+        f.write(f"main,{end_u:.9g},{u(span[0]):.9g},right,0,{WALL_HEIGHT},{WALL_THICK},wall\n")
+        # 平行段：贴主赛道外沿的 pit wall，更厚。
+        f.write(f"main,{u(span[1]):.9g},{u(span[2]):.9g},right,0,{WALL_HEIGHT},"
+                f"{PIT_WALL_THICK},wall\n")
+        # 维修道自己那道**外侧墙**（远离主赛道那一侧 = 维修道剖面的 +lateral 端）。
+        # 没有它，入口张开段的横向射线会一路打空：门禁 `pit: the entry throat is
+        # open` 量的就是"从主赛道中线朝维修道打，越过整条维修道才碰到墙"。
+        f.write(f"pit,0,1,right,0,{WALL_HEIGHT},{PIT_WALL_THICK},wall\n")
+
+    # zones.csv
+    with open(os.path.join(OUT_DIR, "zones.csv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# kind, start_frac, end_frac[, corridor]\n")
+        f.write(f"drs,0.002,0.075\n")           # 主直道 DRS
+        f.write(f"drs,{3600 / lap:.6f},{4400 / lap:.6f}\n")   # 大直道 DRS（T13–T14）
+        f.write("sector,0.0,0.3333\n")
+        f.write("sector,0.3333,0.6667\n")
+        f.write("sector,0.6667,0.9999\n")
+        if not no_pit:
+            f.write(f"pit_speed,{0.02:.4f},{0.98:.4f},pit\n")
+
+    # markings.csv（起终点棋盘格）
+    with open(os.path.join(OUT_DIR, "markings.csv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# corridor, u0, u1, kind, lateral0, lateral1, material[, material2]\n")
+        f.write(f"main,0,{1.6 / lap:.9g},checker,{-7.0},{7.0},marking,marking_dark\n")
+
+    # materials.csv（与内置表同 id 显式写出）
+    with open(os.path.join(OUT_DIR, "materials.csv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# id, friction, restitution, r,g,b,a, alt_period, alt_r,alt_g,alt_b,alt_a, surface\n")
+        rows = [
+            # 颜色是 **0–1 浮点**（map_csv.cpp 用 stof 直接读，写 58 会被截到 1.0 → 全白；
+            # 实机截图就是这样白掉一整条赛道的）。
+            ("asphalt", 1.00, 0.02, 0.23, 0.23, 0.24, 1, 0, 0.23, 0.23, 0.24, 1, "road"),
+            ("line", 1.00, 0.02, 0.91, 0.91, 0.89, 1, 0, 0.91, 0.91, 0.89, 1, "road"),
+            ("kerb", 0.95, 0.03, 0.77, 0.16, 0.15, 1, 8, 0.93, 0.93, 0.91, 1, "road"),
+            ("asphalt_runoff", 0.80, 0.02, 0.38, 0.39, 0.42, 1, 0, 0.38, 0.39, 0.42, 1, "road"),
+            ("grass", 0.55, 0.01, 0.24, 0.46, 0.23, 1, 0, 0.24, 0.46, 0.23, 1, "grass"),
+            ("gravel", 0.30, 0.02, 0.69, 0.63, 0.50, 1, 0, 0.69, 0.63, 0.50, 1, "gravel"),
+            ("wall", 0.40, 0.10, 0.69, 0.70, 0.71, 1, 8, 0.59, 0.60, 0.61, 1, "wall"),
+            ("marking", 1.00, 0.02, 0.94, 0.94, 0.93, 1, 0, 0.94, 0.94, 0.93, 1, "road"),
+            ("marking_dark", 1.00, 0.02, 0.16, 0.16, 0.17, 1, 0, 0.16, 0.16, 0.17, 1, "road"),
+        ]
+        for r in rows:
+            f.write(",".join(str(v) for v in r) + "\n")
+
+    # environment.csv
+    with open(os.path.join(OUT_DIR, "environment.csv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("sky_top,0.20,0.38,0.72\n")
+        f.write("sky_bottom,0.72,0.80,0.88\n")
+        f.write("fog,0.74,0.78,0.82\n")
+        f.write("fog_density,0.0012\n")
+        f.write("sun_dir,0.42,0.62,0.32\n")
+        f.write("sun_intensity,1.25\n")
+        f.write("ambient,0.44,0.48,0.55\n")
+
+    # terrain.csv：bbox + 250 m，TERRAIN_STEP 步长。
+    #
+    # 这张网是远景地形的**唯一数据源**：引擎 `GridHeightAt` 对它做双线性插值，
+    # `TerrainHeightAt` 在平台外沿 `blend` 米之外完全接管它，地面网格（10 m）的顶点
+    # 也全部读它。所以它必须是**处处光滑**的：任何一道折痕，10 m 的三角形都会在
+    # 那里差出弦高（`ground: follows the analytic terrain` 上限 5 cm）。
+    #
+    # 高度口径：**按距离加权的均值**的"赛道外沿高度 − TERRAIN_DROP"。
+    #
+    #   h(x,z) = Σ bᵢ·chᵢ / Σ bᵢ − TERRAIN_DROP,
+    #   bᵢ = exp(−(dᵢ/TERRAIN_FALLOFF)²) + 1e-4·exp(−(dᵢ/500)²)
+    #
+    # 试过的口径，全部记下来（前三条是这条线踩过的坑）：
+    #   1) `min(150 m 半径内所有路面高程) − 1.2`：逐点取最小，分片脊线把地形切成
+    #      一块块斜坡，10 m 的地面渲染网格追不上 —— 加密封到 15 m 反而更糟（1.63→2.64 m）。
+    #   2) `最近样品的路面高程 − 1.2`：两段赛道等距的地方最近样品会在两者之间跳，
+    #      高程差多少就有多少米的悬崖（实测 3.5 m），10 m 三角形照样追不上。
+    #   3) `150 m 圈内 softmin`（上一版）：圈内连续，但 `d² ≤ R²` 是**硬截断** ——
+    #      样品一出圈就整块丢掉，「圈里只有高点」与「圈里还有低点」的相邻两格差
+    #      4.89 m（实测 T2 高点 x=273 z=329：10.27 与 5.38，全图 47 对相邻差 >1 m）。
+    #      而且圈半径 150 m 太大：圈内的**局部最低**说了算，T2/T3 坡顶旁边把 150 m
+    #      外的低处样品也拉进来，网格比局部外沿低 3~4 m，解析面要在 blend 里补这
+    #      3~4 m —— 那一段二阶导 10 m 网格追不上（实测残差 1.85 m）。
+    #   4) `高斯距离权重 + softmin`：截断没了，但 softmin 本质仍是"取最小"，一个
+    #      遥远低点只要权重不是 0 就能压倒近处高点 —— T3 坡顶（10.8）与回程腿
+    #      （6.6）相距 50 m，网格照样被拉到 6.6，解析面又要补 4 m（实测残差 1.0 m）。
+    #   5) **现在**：高斯距离权重的**加权平均**。近处的样品凭权重说话，两条腿之间
+    #      的地形是一条 10.8 → 6.6 的连续过渡（约 50 m 走 4 m，8% 的坡，是真的地形），
+    #      而不是"取较低那条腿再让解析面去补"。残差 1.85 → 0.90 m，剩下的 0.90 m
+    #      出在 `TerrainHeightAt` 的"最近边外延"（见 docs/shanghai-intl-status.md §7.1），
+    #      不是这张网能改的。
+    #      远处那个**永不衰减**的宽核只负责让远景格有定义：只有一个核时 F 一小远景
+    #      就整格下溢到 den=0（实测 F=15 直接 NaN）；也顺手把哨兵值 828.48 堵死
+    #      （值恒落在 chᵢ 的值域里）。
+    xs = [p[0] for p in dense]
+    zs = [p[1] for p in dense]
+    x0, x1 = min(xs) - 250.0, max(xs) + 250.0
+    z0, z1 = min(zs) - 250.0, max(zs) + 250.0
+    edge_step = 2.0
+    edge_h = []
+    dd = 0.0
+    while dd < lap:
+        pr = params(dd, False)
+        drop = CAMBER + RUNOFF_SLOPE * max(pr["runoff_in_l"] + pr["runoff_out_l"],
+                                           pr["runoff_in_r"] + pr["runoff_out_r"])
+        edge_h.append(elevation(dd, lap) - drop)
+        dd += edge_step
+    coarse = [(s_dense[i], dense[i]) for i in range(0, len(dense), max(1, int(10.0 / DENSE_STEP)))]
+    import numpy as np
+    cx = np.array([p[0] for _, p in coarse], dtype=np.float64)
+    cz = np.array([p[1] for _, p in coarse], dtype=np.float64)
+    ch = np.array([edge_h[min(len(edge_h) - 1, int(sd / edge_step))] for sd, _ in coarse],
+                  dtype=np.float64)
+    step = TERRAIN_STEP
+    nx = int((x1 - x0) / step) + 1
+    nz = int((z1 - z0) / step) + 1
+    gx = x0 + np.arange(nx) * step
+    gz = z0 + np.arange(nz) * step
+    h = np.empty((nz, nx))
+    for iz in range(nz):
+        d2 = (cx[None, :] - gx[:, None]) ** 2 + (cz[None, :] - gz[iz]) ** 2
+        # 双尺度核：近处的高斯决定"贴着哪条赛道的哪一段"，远处那个**永不衰减到 0**
+        # 的宽核只保证远景格有定义（权重恒等 → 远景收敛到全图平均高度）。
+        # 只有近处那个核时，F 一小远景格就整格下溢到 den=0（实测 F=15 直接 NaN）。
+        b = np.exp(-d2 / (TERRAIN_FALLOFF * TERRAIN_FALLOFF)) + \
+            TERRAIN_FAR_WEIGHT * np.exp(-d2 / (TERRAIN_FAR_FALLOFF * TERRAIN_FAR_FALLOFF))
+        h[iz] = (b @ ch) / b.sum(axis=1) - TERRAIN_DROP
+    if not np.all(np.isfinite(h)):
+        raise RuntimeError("terrain grid has non-finite heights")
+    if np.abs(h).max() > 1e3:
+        raise RuntimeError(f"terrain grid out of range: |h|max = {np.abs(h).max():.1f}")
+    print(f"terrain grid={nx}x{nz} step={step:.0f} m  "
+          f"range {h.min():.2f}..{h.max():.2f}")
+    with open(os.path.join(OUT_DIR, "terrain.csv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# x, z, y\n")
+        for iz in range(nz):
+            z = gz[iz]
+            for ix in range(nx):
+                f.write(f"{gx[ix]:.1f},{z:.1f},{h[iz][ix]:.2f}\n")
+
+    # props.csv（原型存在才写）
+    prop_dir = os.path.join(OUT_DIR, "props")
+    if os.path.isdir(prop_dir) and any(f.endswith(".obj") for f in os.listdir(prop_dir)):
+        with open(os.path.join(OUT_DIR, "props.csv"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("# proto, x, z, y, yaw_deg, scale\n")
+            for (proto, d, lat, yaw, sc, y_off) in PROPS:
+                if not os.path.exists(os.path.join(prop_dir, proto + ".obj")):
+                    continue
+                pos, _, rgt = frame_at(dense, d % lap)
+                x = pos[0] + rgt[0] * lat
+                z = pos[1] + rgt[1] * lat
+                f.write(f"{proto},{x:.2f},{z:.2f},{y_off:.2f},{yaw:.1f},{sc}\n")
+
+    print(f"wrote {OUT_DIR}")
+    return 0
+
+
+def parse_out_dir(argv):
+    """`--out <dir>` / `--out=<dir>`：写到哪里。缺省是仓库里的现行地图。"""
+    for i, a in enumerate(argv):
+        if a == "--out":
+            if i + 1 >= len(argv):
+                raise SystemExit("--out needs a directory")
+            return os.path.abspath(argv[i + 1])
+        if a.startswith("--out="):
+            return os.path.abspath(a.split("=", 1)[1])
+    return None
+
+
+def main():
+    global OUT_DIR
+    check_only = "--check" in sys.argv
+    no_pit = "--no-pit" in sys.argv
+    out = parse_out_dir(sys.argv)
+    if out is not None:
+        OUT_DIR = out
+    return write_map(check_only, no_pit)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

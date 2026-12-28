@@ -23,9 +23,9 @@ cmake --build --preset release-static
 cmake --preset debug-tools
 cmake --build --preset debug-tools
 
-# 门禁 / 基准
-build\apex-rush.exe --drive-test    # 物理/赛道回归，0 failures 才算过
-build\apex-rush.exe --bench 100     # 百车分段计时
+# 门禁 / 基准（测试在独立的 apex-tests.exe 里，游戏二进制不含测试入口）
+build\apex-tests.exe --drive-test   # 物理/赛道回归，0 failures 才算过
+build\apex-tests.exe --bench 100    # 百车分段计时
 
 # Web / WASM（先 source emsdk_env）
 cmake --preset web
@@ -54,8 +54,8 @@ sudo apt install clang lld ninja-build cmake git pkg-config \
 CC=clang-24 CXX=clang++-24 cmake --preset release-linux
 cmake --build --preset release-linux     # → build-linux/apex-rush
 ctest --preset release-linux             # rpc-* 物理测试，无需显示器
-./build-linux/apex-rush --rc1-selftest   # RC1 协议/会话自检（无头）
-./build-linux/apex-rush --net-selftest   # v4 网络自检
+./build-linux/apex-tests --rc1-selftest   # RC1 协议/会话自检（无头）
+./build-linux/apex-tests --net-selftest   # v4 网络自检
 ```
 
 - 静态运行时在 Linux 上表示 `-static-libstdc++ -static-libgcc`（preset

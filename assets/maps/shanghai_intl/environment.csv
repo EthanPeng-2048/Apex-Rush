@@ -1,0 +1,7 @@
+sky_top,0.20,0.38,0.72
+sky_bottom,0.72,0.80,0.88
+fog,0.74,0.78,0.82
+fog_density,0.0012
+sun_dir,0.42,0.62,0.32
+sun_intensity,1.25
+ambient,0.44,0.48,0.55

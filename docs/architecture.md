@@ -148,7 +148,25 @@ RPC 重构进度与基准见 [rpc-refactor.md](rpc-refactor.md)。
 | `debug-tools` | `build-tools/` | 游戏 + mapconv |
 | `web` | `build-web/` | Emscripten WASM（无 pthread → Job/线程强制串行） |
 
-ctest：`drive-test` 调用 `apex-rush --drive-test`（超时 900 s）。
+### 8.1 两个二进制：游戏与测试分家
+
+测试代码不进游戏二进制（用户 2026-12-28 裁定）。CMake 里是三个目标：
+
+| 目标 | 内容 | 入口 |
+|------|------|------|
+| `apex_core`（静态库） | `src/` 下除 `main.cpp` 与 `tests/` 的全部源文件（Game / rules / net / audio） | — |
+| `apex-rush`（EXE） | `src/main.cpp` + `apex_core` | 菜单 / 比赛 / `--shot` / `--menu` / `--settings` / `--lap-sim` / `--dump-scene` / `--version` / `--player` / `--net-*` / `--game-port` |
+| `apex-tests`（EXE） | `src/tests/*.cpp` + `src/net/net_selftest.cpp` + `src/net/rc1/rc1_selftest.cpp` + `apex_core` | `--drive-test` / `--ui-selftest` / `--net-selftest` / `--rc1-selftest` / `--net-disco-probe` / `--bench` / `--stress` |
+
+- 测试套件按领域分文件：`physics_tests` / `track_tests` / `rules_tests` / `net_tests` / `ui_tests` / `game_tests`，
+  共用 `tests/test_support.cpp`（`MakeWorld` / `MakeTestWorld`），声明集中在 `tests/tests.h`。
+- `apex-rush` 收到旧的测试旗帜会**明说并退出 2**（不是静默忽略）：静默忽略会让人以为门禁在跑。
+- `apex-tests` 只在本机（非 Emscripten）构建；`src/game/ScriptedInput.h` 是两者共用的脚本输入夹具
+  （游戏的 `--dump-scene` / 无窗口 LAN 也要它）。
+- 门禁/自检一律调 `apex-tests.exe`；`--shot` / `--dump-scene` 仍调 `apex-rush.exe`（`tools/verify.py`）。
+  发行包只含 `apex-rush.exe`（`tools/package_win.ps1` 里有"不许打包 apex-tests"的断言）。
+
+ctest：`drive-test` 调用 `apex-tests --drive-test`（超时 900 s）。
 
 ---
 

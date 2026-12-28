@@ -14,8 +14,13 @@ import rush.engine.job;
 import rush.engine.physics;
 import rush.engine.render;
 import rush.engine.input;
+import rush.engine.hud;
+import rush.engine.lapsim;
 
 namespace apex {
+
+// 比赛 HUD 的绘制归引擎（rush.engine.hud）：这里只装配数据，不画。
+namespace hud = rush::engine::hud;
 
 namespace {
 
@@ -91,15 +96,6 @@ constexpr int kPhysicsPresetCount = 3;
 // Cycle a preset index by menu direction (select = next).
 int CyclePreset(int index, int count, int dir) {
     return (index + (dir != 0 ? (dir > 0 ? 1 : -1) : 1) + count) % count;
-}
-
-std::string FormatTime(float seconds) {
-    if (seconds <= 0.f) return "--:--.---";
-    const int minutes = static_cast<int>(seconds / 60.f);
-    const float rest = seconds - minutes * 60.f;
-    char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "%d:%06.3f", minutes, rest);
-    return buffer;
 }
 
 std::string Pad(const std::string& s, size_t width) {
@@ -270,6 +266,10 @@ void Game::SpawnRacersInto(std::vector<Racer>& out, const Track& track, IPhysics
     // every machine — including the client. `lanClient` no longer shrinks the
     // grid; localSeat only marks which racer is the player's.
     const int spawnCount = rosterCount > 0 ? rosterCount : carCount;
+    // 车的物理参数只取决于赛季，与座位无关：**读一次 CSV、打一组日志**。
+    // 之前这句在循环里，120 台车就是 120 次文件读 + 120 组日志。
+    const VehicleParams seasonParams =
+        VehicleParamsForSeason(cfg.seasonAero ? "2026" : "2025", VehicleParams{});
     out.resize(static_cast<size_t>(spawnCount));
     for (int i = 0; i < spawnCount; ++i) {
         Racer& racer = out[static_cast<size_t>(i)];
@@ -288,7 +288,7 @@ void Game::SpawnRacersInto(std::vector<Racer>& out, const Track& track, IPhysics
         }
         racer.isPlayer = (racer.seat == cfg.localSeat);
 
-        VehicleParams params;
+        VehicleParams params = seasonParams;
         if (racer.isPlayer) {
             // Difficulty assists only apply to the player's car.
             params.assists.absLevel = cfg.absLevel;
@@ -365,6 +365,92 @@ void Game::ResetRacerForStart(Racer& racer) {
 
 void Game::ResetGridForStart() {
     for (Racer& racer : racers_) ResetRacerForStart(racer);
+    // §4.3：重开一局要清空所有判罚状态（否则上一局的罚时/无效圈会带进下一局）。
+    rules_.Reset();
+    countdownThrottle_ = 0.f;
+    ruleRawContactCount_ = 0;
+}
+
+// 判罚层的输入装配（物理只 Publish，这里 stage Drain）。按 **seat** 索引：
+// RuleSystem 的每车状态也是按 seat 存的，LAN 名册有空位时也不会错位。
+void Game::BuildRuleFrame(bool countdown, float secondsToGreen, rules::Frame& out) {
+    out = rules::Frame{};
+    out.dt = fixedDt_;
+    out.countdown = countdown;
+    out.secondsToGreen = secondsToGreen;
+    out.racing = (phase_ == RacePhase::Racing);
+    for (rules::CarSample& sample : ruleCars_) sample = rules::CarSample{};
+    int maxSeat = -1;
+    for (Racer& racer : racers_) {
+        if (racer.seat < 0 || racer.seat >= static_cast<int>(ruleCars_.size())) continue;
+        const VehicleState& st = racer.vehicle.State();
+        rules::CarSample& s = ruleCars_[static_cast<size_t>(racer.seat)];
+        s.present = true;
+        s.chassis = st.transform;
+        s.velocity = st.velocity;
+        s.speed = st.speed;
+        s.speedKmh = st.speedKmh;
+        s.lap = racer.lap;
+        s.d = racer.lapDistance;
+        s.progress = racer.progress;
+        const Vec3 probe = st.transform.position + Vec3{0.f, 0.4f, 0.f};
+        s.corridor = track_.CorridorIdAt(probe);
+        s.corridorD = s.corridor >= 0 ? track_.ProjectDistance(s.corridor, st.transform.position)
+                                      : 0.f;
+        s.inPitZone = s.corridor >= 0 &&
+                      track_.InZone(ZoneKind::PitSpeed, s.corridorD, s.corridor);
+        s.drsActive = st.drsActive;
+        // R-03 判的是**车手意图**：倒计时期间 CarInput 被清零（见 ApplyPlayerIntent），
+        // 所以这里送的是原始油门轴，不是清零后的输入。
+        s.throttle = countdown ? (racer.isPlayer ? countdownThrottle_ : 0.f) : racer.input.throttle;
+        s.finished = racer.finished;
+        if (racer.seat > maxSeat) maxSeat = racer.seat;
+    }
+    if (maxSeat + 1 < static_cast<int>(ruleCars_.size()) && racers_.size() > ruleCars_.size() &&
+        !ruleCapWarned_) {
+        // 不许静默：超过 kMaxCars 时明说只判前 8 台。
+        ruleCapWarned_ = true;
+        std::printf("[warn] rules: %zu cars, only the first %zu seats are judged\n",
+                    racers_.size(), ruleCars_.size());
+    }
+    out.carCount = std::max(0, maxSeat + 1);
+    out.cars = ruleCars_.data();
+
+    // 接触归责：把 physics 已 Publish 的 ContactEvent 映射成"seat + 速度 + 进度"。
+    int contactCount = 0;
+    for (int i = 0; i < ruleRawContactCount_; ++i) {
+        const ContactEvent& e = ruleRawContacts_[static_cast<size_t>(i)];
+        int seatA = -1;
+        int seatB = -1;
+        for (const Racer& racer : racers_) {
+            const BodyHandle body = racer.vehicle.Chassis();
+            if (body == e.bodyA) seatA = racer.seat;
+            if (body == e.bodyB) seatB = racer.seat;
+        }
+        if (seatA < 0 || seatB < 0 || seatA == seatB) continue;   // 只判两车之间
+        if (seatA >= static_cast<int>(ruleCars_.size()) ||
+            seatB >= static_cast<int>(ruleCars_.size())) {
+            continue;
+        }
+        rules::ContactSample& c = ruleContacts_[static_cast<size_t>(contactCount)];
+        const rules::CarSample& a = ruleCars_[static_cast<size_t>(seatA)];
+        const rules::CarSample& b = ruleCars_[static_cast<size_t>(seatB)];
+        c.seatA = seatA;
+        c.seatB = seatB;
+        c.normal = e.worldNormal;
+        c.impactSpeed = e.impactSpeed;
+        c.velA = a.velocity;
+        c.velB = b.velocity;
+        c.fwdA = TransformDirection(a.chassis, Vec3{0.f, 0.f, 1.f});
+        c.fwdB = TransformDirection(b.chassis, Vec3{0.f, 0.f, 1.f});
+        c.progressA = a.progress;
+        c.progressB = b.progress;
+        ++contactCount;
+        if (contactCount >= static_cast<int>(ruleContacts_.size())) break;
+    }
+    out.contactCount = contactCount;
+    out.contacts = ruleContacts_.data();
+    ruleRawContactCount_ = 0;
 }
 
 Game::RaceBuildConfig Game::MakeRaceBuildConfig() {
@@ -548,6 +634,31 @@ void Game::FinishRaceLoad() {
     phaseTimer_ = 3.5f;
     raceClock_ = 0.f;
     accumulator_ = 0.f;
+
+    // ---- 判罚层：阈值来自地图（limits.csv v6 作者源，缺失则 v5 默认值）----
+    const rules::LimitsLoad limitsLoad =
+        rules::LoadLimitsForMap(DataPath("assets/maps"), mapName_);
+    ruleLimits_ = limitsLoad.limits;
+    ruleLimitsOrigin_ = limitsLoad.origin;
+    if (!limitsLoad.error.empty()) {
+        // 阈值文件写错了必须显形（静默退回默认值 = AP-06 的同型错误）。
+        statusText_ = "LIMITS: " + limitsLoad.error;
+        statusTimer_ = 8.f;
+        std::printf("[warn] rules: %s -> %s\n", limitsLoad.error.c_str(),
+                    limitsLoad.origin.c_str());
+    }
+    rules_.Configure(ruleLimits_, &track_);
+    rules_.Reset();
+    for (Racer& racer : racers_) {
+        const VehicleParams& p = racer.vehicle.Params();
+        // 与 AI 的 vTarget 同一个抓地预算（Game.cpp 的 aLatBase），所以 R-07 的
+        // "黄旗限速 = AI 自己过弯速度 × factor" 在代码里是同一个式子。
+        const float gripRef = 0.5f * (p.frontTire.D0 + p.rearTire.D0);
+        rules_.SetCarGeometry(racer.seat, p.wheelbase, p.trackWidth, 9.81f * gripRef * 0.92f);
+    }
+    countdownThrottle_ = 0.f;
+    ruleRawContactCount_ = 0;
+    ruleCapWarned_ = false;
 }
 
 void Game::CancelRaceLoad() {
@@ -773,10 +884,35 @@ void Game::PublishSnapshot() {
         pose.lastLapTime = racer.lastLapTime;
         pose.bestLapTime = racer.bestLapTime;
         pose.raceTime = racer.raceTime;
+        pose.name = racer.name;
+        pose.progress = racer.progress;
+        pose.currentLapStart = racer.currentLapStart;
         pose.partHealth = racer.vehicle.Aero().StateRef().partHealth;
         pose.damageTotal = racer.vehicle.Aero().DamageTotal();
         if (racer.seat == LocalSeat()) snap.localIndex = static_cast<int>(i);
+        if (racer.seat >= 0 && racer.seat < static_cast<int>(snap.rules.size())) {
+            const rules::CarRuleState& rs = rules_.Car(racer.seat);
+            RaceSnapshot::RuleView& view = snap.rules[static_cast<size_t>(racer.seat)];
+            view.lapInvalid = racer.lapInvalid;
+            view.offTrack = rs.offTrackNow;
+            view.wheelOut = static_cast<std::uint8_t>((rs.wheelOut[0] ? 1 : 0) |
+                                                      (rs.wheelOut[1] ? 2 : 0) |
+                                                      (rs.wheelOut[2] ? 4 : 0) |
+                                                      (rs.wheelOut[3] ? 8 : 0));
+            view.penaltyMs = rs.penaltyMs;
+            view.driveState = static_cast<std::uint8_t>(rs.drive);
+            view.driveLapsLeft = rs.driveLapsLeft;
+            view.disqualified = rs.disqualified;
+            view.blueFlag = rs.blueFlag;
+            view.inYellowSector = rs.inYellowSector;
+            // pit 超速只在本段进 pit 判过一次；HUD 要显示"超了多少"。
+            const float limit = ruleLimits_.pitSpeedKmh;
+            view.pitOverKmh = rs.pitEpisodeOpen ? std::max(0.f, racer.vehicle.State().speedKmh - limit)
+                                                : 0.f;
+        }
     }
+    snap.yellowMask = rules_.YellowMask();
+    snap.ruleLimitsOrigin = ruleLimitsOrigin_;
     snap.valid = true;
     snap.publishTime = std::chrono::duration<double>(
                            std::chrono::steady_clock::now().time_since_epoch())
@@ -956,6 +1092,11 @@ void Game::ApplyPlayerIntent() {
         // car's position, which only the sim thread may read mid-race.
         const float playerD =
             track_.ProjectDistance(player.vehicle.State().transform.position, player.lapDistance);
+        // R-09：DRS 的闸门只有这一处 —— 区内 **且** 与前车 1 s 内（drs_gap_s = 0 时
+        // 退化成"只要在区内"）。三条路径（玩家锁存 / AI / 客户端）都跟这一个位。
+        // 玩家侧可用位取几何区：时间试跑与单车门禁里没有前车，若也套 R-09 的
+        // "与前车 1 s"，DRS 会全场不可用。1 s 规则只作用在 AI（1254 行）与判罚上。
+        // 这是有意的取舍，理由见 docs/rules-v3.md R-09「可回退」一节。
         const bool inDrsZone = track_.InDrsZone(playerD);
         if (!inDrsZone) {
             drsWanted_ = false;
@@ -974,6 +1115,9 @@ void Game::ApplyPlayerIntent() {
         player.input.wingToggle = it.wingToggle && seasonAero_;
         player.input.overtake = raw.overtake && seasonOverride_;
     } else if (phase_ == RacePhase::Countdown) {
+        // 车依然不能动（CarInput 清零），但**车手意图**要留下来：R-03 判的就是
+        // "绿灯之前的油门上升沿"（rules-v3 §R-03 边界 1）。
+        countdownThrottle_ = it.raw.throttle;
         player.input = CarInput{};
     } else {
         player.input.throttle = 0.f;
@@ -1055,6 +1199,13 @@ void Game::UpdateAI(Racer& racer, float dt) {
     // the entry budget must carry that margin or corner entries run wide.
     vTarget = Clampf(vTarget * 0.90f, 12.f, 62.f);
 
+    // R-07：AI 必须读黄旗。若不给它加这一行，AI 会在每一次黄旗下被判超速——
+    // 那不是"AI 驾驶差"，是规则没接线（rules-v3 §R-07 的硬性实现要求）。
+    if (rules_.InYellowSector(racer.seat)) {
+        const float vYellow = rules_.YellowSpeedLimit(racer.seat, d);
+        if (vYellow > 0.f) vTarget = std::min(vTarget, std::max(vYellow, 8.f));
+    }
+
     // Traffic awareness: full track projection per rival (original). The
     // O(AI^2 * samples) cost stays — rivals are few and the job is parallel.
     const float total = track_.TotalLength();
@@ -1106,7 +1257,7 @@ void Game::UpdateAI(Racer& racer, float dt) {
 
     // Use DRS/overtake features like the player — but only what the season
     // enables (the vehicle gates activation on the same flags).
-    racer.input.drsZone = track_.InDrsZone(d);
+    racer.input.drsZone = rules_.DrsAvailable(racer.seat);
     racer.input.drsRequest = seasonDrs_;
     racer.input.overtake =
         seasonOverride_ && curvMax < 0.002f && state.speed > 50.f;
@@ -1154,6 +1305,13 @@ void Game::ProcessCollisionEvents(float dt) {
     for (Racer& racer : racers_) {
         racer.vehicle.ProcessContacts(contacts, dt);
     }
+    // 判罚层要的那一份：只留本帧原始接触事件，映射成 seat/速度放在
+    // BuildRuleFrame 里做（那里才有最新的车状态）。这里是纯 Drain，不改物理。
+    ruleRawContactCount_ = 0;
+    for (const ContactEvent& event : contacts) {
+        if (ruleRawContactCount_ >= static_cast<int>(ruleRawContacts_.size())) break;
+        ruleRawContacts_[static_cast<size_t>(ruleRawContactCount_++)] = event;
+    }
 
     // Collision thump for the player's car.
     if (audio_ && !racers_.empty()) {
@@ -1171,16 +1329,53 @@ void Game::ProcessCollisionEvents(float dt) {
 void Game::UpdateRace(float dt) {
     if (phase_ == RacePhase::Countdown) {
         phaseTimer_ -= dt;
+        // R-03：倒计时期间只判抢跳（20 Hz 节流对输入边沿不适用，见 Tick）。
+        rules::Frame frame;
+        BuildRuleFrame(true, std::max(phaseTimer_, 0.f), frame);
+        rules_.Tick(frame);
+        for (const rules::PenaltyEvent& ev : rules_.DrainEvents()) {
+            statusText_ = LocalRacer().name + " " + rules::PenaltyKindName(ev.kind);
+            statusTimer_ = 4.f;
+        }
         if (phaseTimer_ <= 0.f) {
             phase_ = RacePhase::Racing;
             raceClock_ = 0.f;
             for (Racer& racer : racers_) racer.currentLapStart = 0.f;
+            countdownThrottle_ = 0.f;
         }
         return;
     }
     if (phase_ == RacePhase::Finished) return;
 
     raceClock_ += dt;
+
+    // 判罚状态机（主机/单机权威；物理只 Publish，这里 stage Drain）。内部按 20 Hz
+    // 节流，所以 240 Hz 热路径上只多了一次结构体装配。
+    {
+        rules::Frame frame;
+        BuildRuleFrame(false, 0.f, frame);
+        rules_.Tick(frame);
+        for (const rules::PenaltyEvent& ev : rules_.DrainEvents()) {
+            const char* name = rules::PenaltyKindName(ev.kind);
+            for (const Racer& racer : racers_) {
+                if (racer.seat != ev.seat) continue;
+                statusText_ = racer.name + "  " + name;
+                break;
+            }
+            statusTimer_ = 3.5f;
+            // 主机：把罚则广播给客户端（成绩只能来自主机，§5.4）。
+            if (netRole_ == NetRole::Host && netSession_) {
+                net::rc1::PenaltyPacket packet;
+                packet.seat = static_cast<std::uint8_t>(std::clamp(ev.seat, 0, 255));
+                packet.kind = static_cast<std::uint8_t>(ev.kind);
+                packet.penalty = static_cast<std::uint8_t>(ev.kind);
+                packet.lap = 0;
+                packet.value = static_cast<std::uint16_t>(std::clamp(ev.value, 0.f, 65535.f));
+                packet.step = rc1LocalStep_;
+                netSession_->SendPenalty(packet);
+            }
+        }
+    }
 
     for (Racer& racer : racers_) {
         const VehicleState& state = racer.vehicle.State();
@@ -1192,10 +1387,13 @@ void Game::UpdateRace(float dt) {
             ++racer.lap;
             if (racer.lap > 0) {
                 const float lapTime = raceClock_ - racer.currentLapStart;
+                // R-10/R-11：有效位来自本圈是否被标脏（cut / 黄旗超速 / 黄旗下开 DRS）；
+                // bestLapTime 由 ring 里的有效圈给出（删除最佳圈后能回落到下一圈）。
+                const rules::RuleSystem::LapOutcome outcome =
+                    rules_.OnLapComplete(racer.seat, racer.lap, lapTime);
                 racer.lastLapTime = lapTime;
-                if (racer.bestLapTime <= 0.f || lapTime < racer.bestLapTime) {
-                    racer.bestLapTime = lapTime;
-                }
+                racer.bestLapTime = outcome.bestLapTime;
+                racer.lapInvalid = !outcome.valid;
                 racer.currentLapStart = raceClock_;
                 if (netRole_ == NetRole::Host && netSession_) {
                     net::rc1::LapCompletePacket lapEvent;
@@ -1204,12 +1402,14 @@ void Game::UpdateRace(float dt) {
                     lapEvent.lapTimeMs = static_cast<std::uint32_t>(lapTime * 1000.f);
                     lapEvent.bestLapMs = static_cast<std::uint32_t>(racer.bestLapTime * 1000.f);
                     lapEvent.step = rc1LocalStep_;
+                    lapEvent.invalid = outcome.valid ? 0 : 1;
                     netSession_->SendLapComplete(lapEvent);
                 }
             }
             if (racer.lap >= totalLaps_) {
                 racer.finished = true;
-                racer.raceTime = raceClock_;
+                // R-12：罚时在完赛这一刻只加一次（ApplyFinishPenalties 自己二次保险）。
+                racer.raceTime = raceClock_ + rules_.ApplyFinishPenalties(racer.seat);
                 if (netRole_ == NetRole::Host && netSession_) {
                     net::rc1::PlayerFinishedPacket fin;
                     fin.seat = static_cast<std::uint8_t>(racer.seat);
@@ -1243,6 +1443,9 @@ void Game::UpdateRace(float dt) {
             Transform pose{track_.PositionAt(dd) + Vec3{0.f, 1.f, 0.f},
                            Quat::FromAxisAngle(Vec3{0.f, 1.f, 0.f}, std::atan2(fwd.x, fwd.z))};
             racer.vehicle.Reset(pose);
+            // 瞬移会让弧长跳变几百米：规则层必须知道这一段作废，否则每次自动
+            // 重置都会被判成"切弯 50 m"（rules-v3 §4.4 最后一行）。
+            rules_.NotifyReset(racer.seat);
             statusText_ = racer.name + " reset";
             statusTimer_ = 2.f;
         }
@@ -1354,6 +1557,25 @@ void Game::UpdateCameraFrom(const VehicleState& state, float dt) {
     renderer_.SetCamera(cam);
 }
 
+namespace {
+
+// 引擎只认识 HUD 真的会画叠层的三个阶段；菜单/设置/赛前/大厅在 RenderHUD 的
+// 开头就已经各自返回了，落在这里的一律是 Other（不画叠层）。
+hud::Phase ToHudPhase(RacePhase phase) {
+    switch (phase) {
+        case RacePhase::Countdown:
+            return hud::Phase::Countdown;
+        case RacePhase::Racing:
+            return hud::Phase::Racing;
+        case RacePhase::Finished:
+            return hud::Phase::Finished;
+        default:
+            return hud::Phase::Other;
+    }
+}
+
+}  // namespace
+
 void Game::RenderHUD() {
     if (phase_ == RacePhase::Menu) {
         RenderMenu();
@@ -1406,106 +1628,192 @@ void Game::RenderHUD() {
     const float w = static_cast<float>(renderer_.ScreenWidth());
     const float h = static_cast<float>(renderer_.ScreenHeight());
 
-    // Top-left: position + lap.
+    // 绘制顺序：判罚告警先画，随后是四个边缘面板，最后是阶段叠层。
+    // 面板贴在边缘，告警压在画面上部/中部，两者互不遮挡。
     char buffer[128];
-    std::snprintf(buffer, sizeof(buffer), "P%d/%d   LAP %d/%d", position, carCount,
-                  std::min(lap + 1, totalLaps_), totalLaps_);
-    renderer_.DrawRect2D(10.f, 10.f, 340.f, 92.f, Color{0.f, 0.f, 0.f, 0.45f});
-    renderer_.DrawText2D(buffer, 22.f, 18.f, 22, Color::White());
-    renderer_.DrawText2D("TIME  " + FormatTime(raceClock), 22.f, 46.f, 18, Color::Gray());
-    renderer_.DrawText2D("LAST  " + FormatTime(lastLapTime) + "   BEST " +
-                             FormatTime(bestLapTime),
-                         22.f, 70.f, 18, Color::Yellow());
 
-    // Bottom-right: speed + gear + rpm bar.
-    std::snprintf(buffer, sizeof(buffer), "%3.0f KM/H", state.speedKmh);
-    renderer_.DrawText2D(buffer, w - 260.f, h - 120.f, 42, Color::White());
-    std::snprintf(buffer, sizeof(buffer), "GEAR %s",
-                  state.gear == 0 ? "R" : std::to_string(state.gear).c_str());
-    renderer_.DrawText2D(buffer, w - 260.f, h - 72.f, 26, Color::Orange());
-
-    const float rpmFrac = Clampf(state.rpm / 12500.f, 0.f, 1.f);
-    renderer_.DrawRect2D(w - 260.f, h - 38.f, 240.f, 18.f, Color{0.15f, 0.15f, 0.18f, 0.9f});
-    renderer_.DrawRect2D(w - 258.f, h - 36.f, 236.f * rpmFrac, 14.f,
-                         rpmFrac > 0.85f ? Color::Red() : Color::Green());
-
-    // Bottom-left: tire wear + damage + ERS.
-    const float baseY = h - 150.f;
-    renderer_.DrawRect2D(10.f, baseY, 300.f, 140.f, Color{0.f, 0.f, 0.f, 0.45f});
-    renderer_.DrawText2D("TIRE WEAR", 20.f, baseY + 8.f, 16, Color::Gray());
-    for (int i = 0; i < 4; ++i) {
-        const float wear = state.wheels[i].wear;
-        const float x = 20.f + static_cast<float>(i) * 68.f;
-        renderer_.DrawRect2D(x, baseY + 32.f, 60.f, 12.f, Color{0.15f, 0.15f, 0.18f, 0.9f});
-        renderer_.DrawRect2D(x + 2.f, baseY + 34.f, 56.f * (1.f - wear), 8.f,
-                             wear > 0.6f ? Color::Red() : (wear > 0.3f ? Color::Yellow() : Color::Green()));
-    }
-    renderer_.DrawText2D("DAMAGE", 20.f, baseY + 56.f, 16, Color::Gray());
-    static const char* kPartNames[4] = {"FW", "RW", "SP", "FL"};
-    for (int i = 0; i < 4; ++i) {
-        const float health = partHealth[i];
-        const float x = 20.f + static_cast<float>(i) * 68.f;
-        renderer_.DrawRect2D(x, baseY + 80.f, 60.f, 12.f, Color{0.15f, 0.15f, 0.18f, 0.9f});
-        renderer_.DrawRect2D(x + 2.f, baseY + 82.f, 56.f * health, 8.f,
-                             health > 0.7f ? Color::Green() : (health > 0.35f ? Color::Yellow() : Color::Red()));
-        renderer_.DrawText2D(kPartNames[i], x + 18.f, baseY + 98.f, 14, Color::Gray());
-    }
-
-    // ERS bar + DRS/wing indicators.
-    if (HasCapability(capabilities, VehicleCapability::Ers)) {
-        renderer_.DrawText2D("ERS", 20.f, baseY + 118.f, 16, Color::Gray());
-        renderer_.DrawRect2D(60.f, baseY + 118.f, 140.f, 12.f, Color{0.15f, 0.15f, 0.18f, 0.9f});
-        renderer_.DrawRect2D(62.f, baseY + 120.f, 136.f * state.ersCharge, 8.f,
-                             state.ersDeploying ? Color::Yellow() : Color::Blue());
-    }
-
-    // DRS / wing indicators — only for the features this season enables
-    // (classic shows DRS, 2026 shows the X/Z modes; never both).
-    if (seasonDrs_) {
-        if (state.drsActive) {
-            renderer_.DrawText2D("DRS", w - 120.f, 30.f, 30, Color::Green());
-        } else if (state.drsAvailable) {
-            renderer_.DrawText2D("DRS RDY", w - 170.f, 30.f, 22, Color::Yellow());
+    // ---- 判罚 HUD（docs/rules-v3.md P0「HUD」组）--------------------------------
+    // 成绩类只显示规则层的结论（主机权威的东西不许 HUD 自己再算一遍）。
+    // 视图在这里取一次：计时栏要用 lapDirty / penaltyMs，下面的告警叠层也要用，
+    // 同一份判据不写两遍。
+    rules::CarRuleState view = rules_.Car(LocalSeat());
+    {
+        if (snapHud && LocalSeat() >= 0 &&
+            LocalSeat() < static_cast<int>(frameSnap_->rules.size())) {
+            const RaceSnapshot::RuleView& rv = frameSnap_->rules[static_cast<size_t>(LocalSeat())];
+            view.lapDirty = rv.lapInvalid;
+            view.offTrackNow = rv.offTrack;
+            view.penaltyMs = rv.penaltyMs;
+            view.drive = static_cast<rules::DriveState>(rv.driveState);
+            view.driveLapsLeft = rv.driveLapsLeft;
+            view.disqualified = rv.disqualified;
+            view.blueFlag = rv.blueFlag;
+            view.inYellowSector = rv.inYellowSector;
+            for (int i = 0; i < 4; ++i) {
+                view.wheelOut[i] = (rv.wheelOut & (1u << i)) != 0;
+            }
+        }
+        // R-10 的无效圈标记与 R-12 的罚时都并进了左上计时栏（LAST 行尾的 INV /
+        // 底行的 PENALTY），不再各占一行、也不再和名次板抢位置。
+        // R-01：四轮出界指示（哪个轮子在外就点亮哪个）
+        if (view.offTrackNow) {
+            renderer_.DrawText2D("OFF TRACK", w * 0.5f - 60.f, h * 0.5f + 90.f, 30, Color::Red());
+            static const char* kWheelNames[4] = {"FL", "FR", "RL", "RR"};
+            for (int i = 0; i < 4; ++i) {
+                const float x = w * 0.5f - 60.f + static_cast<float>(i) * 34.f;
+                renderer_.DrawText2D(kWheelNames[i], x, h * 0.5f + 126.f, 18,
+                                     view.wheelOut[i] ? Color::Red() : Color::DarkGray());
+            }
+        }
+        // R-04：维修区限速（判定读浮点 speedKmh，这里只做显示）
+        if (own != nullptr && view.pitEpisodeOpen) {
+            std::snprintf(buffer, sizeof(buffer), "PIT %.0f / %.0f", own->state.speedKmh,
+                          static_cast<double>(ruleLimits_.pitSpeedKmh));
+            renderer_.DrawText2D(buffer, w - 260.f, h - 160.f, 22,
+                                 own->state.speedKmh > ruleLimits_.pitSpeedKmh ? Color::Red()
+                                                                              : Color::White());
+        }
+        // R-13：drive-through 待服 / 服务中
+        if (view.drive == rules::DriveState::Pending) {
+            std::snprintf(buffer, sizeof(buffer), "DRIVE-THROUGH PENDING — %d LAPS",
+                          std::max(view.driveLapsLeft, 0));
+            renderer_.DrawText2D(buffer, w * 0.5f - 150.f, h * 0.5f + 60.f, 22, Color::Orange());
+        } else if (view.drive == rules::DriveState::Serving) {
+            renderer_.DrawText2D("DRIVE-THROUGH SERVING", w * 0.5f - 140.f, h * 0.5f + 60.f, 22,
+                                 Color::Orange());
+        }
+        // R-14：DSQ
+        if (view.disqualified) {
+            renderer_.DrawText2D("DISQUALIFIED", w * 0.5f - 110.f, h * 0.5f + 30.f, 30,
+                                 Color::Red());
+        }
+        // R-07 黄旗 / R-08 蓝旗
+        const std::uint16_t yellow = snapHud ? frameSnap_->yellowMask : rules_.YellowMask();
+        if (yellow != 0) {
+            renderer_.DrawRect2D(w * 0.5f - 200.f, 8.f, 400.f, 26.f,
+                                 Color{0.85f, 0.75f, 0.05f, 0.85f});
+            renderer_.DrawText2D("YELLOW FLAG", w * 0.5f - 60.f, 12.f, 20, Color{0.f, 0.f, 0.f, 1.f});
+        }
+        if (view.blueFlag) {
+            renderer_.DrawText2D("BLUE FLAG — LET THROUGH", w - 330.f, 96.f, 20, Color::Blue());
         }
     }
-    if (seasonAero_) {
-        renderer_.DrawText2D(state.wingMode == WingMode::XMode ? "X-MODE" : "Z-MODE",
-                             w - 150.f, 64.f, 20,
-                             state.wingMode == WingMode::XMode ? Color::Blue() : Color::Orange());
-    }
 
-    // Phase overlays.
-    if (phase_ == RacePhase::Countdown) {
-        const int count = std::min(3, static_cast<int>(std::ceil(phaseTimer - 0.5f)));
-        renderer_.DrawRect2D(w * 0.5f - 70.f, h * 0.5f - 70.f, 140.f, 140.f, Color{0.f, 0.f, 0.f, 0.5f});
-        if (count > 0) {
-            std::snprintf(buffer, sizeof(buffer), "%d", count);
-            renderer_.DrawText2D(buffer, w * 0.5f - 30.f, h * 0.5f - 40.f, 64, Color::White());
+    // ---- 装配 HUD 模型 ---------------------------------------------------------
+    // 从这里往下只画 hud，不再单独取数：面板与叠层看到的是同一帧的同一份值。
+    hud::Model model;
+    model.w = w;
+    model.h = h;
+    model.position = position;
+    model.carCount = carCount;
+    model.lap = std::min(lap + 1, totalLaps_);   // 显示"正在跑第几圈"
+    model.totalLaps = totalLaps_;
+    const float lapStart = own ? own->currentLapStart : LocalRacer().currentLapStart;
+    model.lapClock = std::max(0.f, raceClock - lapStart);
+    model.lastLapTime = lastLapTime;
+    model.bestLapTime = bestLapTime;
+    model.totalTime = raceTime > 0.f ? raceTime : raceClock;
+    model.raceClock = raceClock;
+    model.lastLapInvalid = view.lapDirty;
+    model.penaltySeconds = view.penaltyMs / 1000.f;
+
+    const VehicleParams& hudParams = own ? own->params : LocalRacer().vehicle.Params();
+    model.speedKmh = state.speedKmh;
+    model.rpm = state.rpm;
+    model.gear = state.gear;
+    // 转速刻度来自这台车的引擎参数：满量程 = 红线，琥珀起点 = 峰值扭矩转速，
+    // 红区起点 = 升挡转速（不再写死 12500）。
+    model.rpmScale = hudParams.engine.redlineRpm > 0.f ? hudParams.engine.redlineRpm : 12500.f;
+    model.rpmAmber = hudParams.engine.peakRpm;
+    model.rpmRed = hudParams.gearbox.shiftUpRpm;
+    model.hasErs = HasCapability(capabilities, VehicleCapability::Ers);
+    model.ersCharge = state.ersCharge;
+    model.ersDeploying = state.ersDeploying;
+    for (int i = 0; i < 4; ++i) {
+        model.tireWear[static_cast<std::size_t>(i)] = state.wheels[i].wear;
+        model.partHealth[static_cast<std::size_t>(i)] = partHealth[static_cast<std::size_t>(i)];
+    }
+    model.showDrs = seasonDrs_;
+    model.drsActive = state.drsActive;
+    model.drsAvailable = state.drsAvailable;
+    model.showAero = seasonAero_;
+    model.wingX = state.wingMode == WingMode::XMode;
+
+    // 名次板：名次/车手名/进展都来自同一帧快照（inline 时来自活对象）。
+    // 差距用的是"这场比赛已经过去多久"，不是 raceTime —— 后者只在过终点时
+    // 才写一次，没完赛的车读到的会是 0。
+    model.rivals.reserve(static_cast<std::size_t>(carCount));
+    for (int i = 0; i < carCount; ++i) {
+        hud::Rival rival;
+        if (snapHud) {
+            const CarPose& car = frameSnap_->cars[static_cast<std::size_t>(i)];
+            rival.name = car.name;
+            rival.lap = car.lap;
+            rival.position = car.position;
+            rival.progress = car.progress;
+            rival.raceTime = car.raceTime > 0.f ? car.raceTime : raceClock;
+            rival.bestLapTime = car.bestLapTime;
+            rival.isPlayer = car.isPlayer;
         } else {
-            renderer_.DrawText2D("GO!", w * 0.5f - 55.f, h * 0.5f - 40.f, 64, Color::Green());
+            const Racer& racer = racers_[static_cast<std::size_t>(i)];
+            rival.name = racer.name;
+            rival.lap = racer.lap;
+            rival.position = racer.position;
+            rival.progress = racer.progress;
+            rival.raceTime = racer.raceTime > 0.f ? racer.raceTime : raceClock;
+            rival.bestLapTime = racer.bestLapTime;
+            rival.isPlayer = racer.isPlayer;
         }
-    } else if (phase_ == RacePhase::Finished) {
-        renderer_.DrawRect2D(w * 0.5f - 220.f, h * 0.5f - 90.f, 440.f, 180.f, Color{0.f, 0.f, 0.f, 0.6f});
-        renderer_.DrawText2D("RACE FINISHED", w * 0.5f - 150.f, h * 0.5f - 60.f, 36, Color::White());
-        std::snprintf(buffer, sizeof(buffer), "P%d   TIME %s   BEST %s", position,
-                      FormatTime(raceTime > 0.f ? raceTime : raceClock).c_str(),
-                      FormatTime(bestLapTime).c_str());
-        renderer_.DrawText2D(buffer, w * 0.5f - 190.f, h * 0.5f - 8.f, 22, Color::Yellow());
-        renderer_.DrawText2D("ENTER = RESTART    ESC = MENU", w * 0.5f - 190.f, h * 0.5f + 40.f, 20,
-                             Color::Gray());
+        rival.arcFrac = Clampf(rival.progress - static_cast<float>(rival.lap), 0.f, 1.f);
+        rival.grid = i;   // 车是按格位顺序生成的（seat == 格位）
+        model.rivals.push_back(std::move(rival));
     }
+    // stable_sort：发车前所有车的位置都还是 1，稳定排序会保持格位顺序，
+    // 名次板于是显示"发车格位"而不是四行 P1。
+    std::stable_sort(model.rivals.begin(), model.rivals.end(),
+                     [](const hud::Rival& a, const hud::Rival& b) {
+                         return a.position < b.position;
+                     });
+    for (const hud::Rival& rival : model.rivals) {
+        if (rival.isPlayer) model.playerArcFrac = rival.arcFrac;
+    }
+
+    // 小地图轮廓：按弧长等距采中线（Track::PositionAt 是唯一真源，不引入
+    // 新数据格式）。320 段在 214 px 的框里每段 ≲ 1.5 px。
+    const float trackLength = track_.TotalLength();
+    if (trackLength > 1.f) {
+        constexpr int kMapSamples = 320;
+        model.outline.resize(static_cast<std::size_t>(kMapSamples));
+        for (int i = 0; i < kMapSamples; ++i) {
+            model.outline[static_cast<std::size_t>(i)] = track_.PositionAt(
+                trackLength * static_cast<float>(i) / static_cast<float>(kMapSamples));
+        }
+    }
+
+    const RacePhase hudPhase = snapHud ? frameSnap_->phase : phase_.load();
+    model.phase = ToHudPhase(hudPhase);
+    model.phaseTimer = snapHud ? frameSnap_->phaseTimer : phaseTimer_;
+    // 名次只有在开赛后才是真的（UpdateRace 每帧重排）；发车前用格位。
+    model.ranked = hudPhase == RacePhase::Racing || hudPhase == RacePhase::Finished;
+
+    // 面板与阶段叠层由引擎画：顺序固定在 hud::Draw 里，这里只把这一帧的数据
+    // 交出去。左下角（胎耗 / 部件健康 / ERS）与右上角（DRS / 尾翼）也在里头。
+    hud::Draw(renderer_, model);
 
     if (statusTimer > 0.f && !statusText.empty()) {
-        renderer_.DrawText2D(statusText, w * 0.5f - 80.f, h - 200.f, 22, Color::Orange());
+        const float statusW = renderer_.MeasureText2D(statusText, 20).x;
+        hud::TextOutlined(renderer_, statusText, w * 0.5f - statusW * 0.5f, h - 64.f, 20,
+                          Color::Orange());
     }
 
-    // Help line lists only the keys the car actually wires up.
+    // Help line lists only the keys the car actually wires up. 放在底边正中：
+    // 左下有车况面板、右下有转速条，正中是唯一空着的一条。
     std::string help = "W/S THROTTLE-BRAKE   A/D STEER";
     if (HasCapability(capabilities, VehicleCapability::Drs)) help += "   F DRS";
     if (HasCapability(capabilities, VehicleCapability::ActiveAero)) help += "   V WING";
     if (HasCapability(capabilities, VehicleCapability::Overtake)) help += "   SHIFT OVERTAKE";
     help += "   C CAMERA   ESC MENU";
-    renderer_.DrawText2D(help, 12.f, h - 22.f, 15, Color::DarkGray());
+    hud::TextCenter(renderer_, help, w * 0.5f, h - 23.f, 14, hud::kDim);
 }
 
 // ---------------------------------------------------------------- screens ---
@@ -1604,7 +1912,29 @@ void Game::UpdateMenu() {
 
 void Game::RenderMenu() {
     BuildMenuScreen();
+    // 菜单文字直接压在 3D 场景上：赛车的深红车身和红白路肩会把字割断
+    // （"START RACE" 正好叠在一台车上）。垫一层暗底，别的什么都不改。
+    {
+        const UiScreen& s = screens_.menu;
+        // 暗底要盖住标题：标题比按钮列宽（68 px 的 "APEX RUSH" ≈ 390 px，
+        // 按钮列固定 330），按实测宽度取最大值，否则标题右边会露在底外。
+        const float titleW = renderer_.MeasureText2D(s.title, s.titleSize).x;
+        const float contentW = std::max(330.f, titleW);
+        const float padX = 40.f;
+        const float top = s.y - 28.f;
+        const float bottom = s.rowStartY +
+                             s.rowHeight * static_cast<float>(s.widgets.size()) + 20.f;
+        const float scrimW = contentW + padX * 2.f;
+        hud::PlateBox(renderer_, s.x + 165.f - contentW * 0.5f - padX, top, scrimW,
+                    bottom - top, 0.66f);
+    }
     ui_.Draw(screens_.menu, renderer_);
+    // 车模是 CC BY 4.0，授权要求游戏内有署名（长期链接放 CREDITS.txt，
+    // 不在 HUD 上塞 URL）。
+    const std::string credit = "CAR MODELS: GRANTY231, NIMAXO (CC BY 4.0) - SEE CREDITS.TXT";
+    const float creditW = renderer_.MeasureText2D(credit, 13).x;
+    renderer_.DrawText2D(credit, (static_cast<float>(renderer_.ScreenWidth()) - creditW) * 0.5f,
+                         static_cast<float>(renderer_.ScreenHeight()) - 22.f, 13, hud::kDim);
 }
 
 // -------------------------------------------------------------- settings ----
@@ -1848,6 +2178,15 @@ void Game::ApplySettingStep(const std::string& id, int step) {
 void Game::RenderSettings() {
     BuildSettingsScreen();
     RefreshSettingsValues();
+    // 设置页同样压在 3D 场景上：草地一亮，"DRS"/"OVERTAKE" 这些行几乎看不清。
+    {
+        const UiScreen& s = screens_.settings;
+        const float padX = 34.f;
+        const float top = s.y - 22.f;
+        const float bottom = s.rowStartY +
+                             s.rowHeight * static_cast<float>(s.widgets.size()) + 18.f;
+        hud::PlateBox(renderer_, s.x - padX, top, 580.f + padX * 2.f, bottom - top, 0.70f);
+    }
     ui_.Draw(screens_.settings, renderer_);
 }
 
@@ -2013,6 +2352,15 @@ void Game::RenderRaceSetup() {
 
     BuildRaceSetupScreen();
     RefreshRaceSetupValues();
+    // 与菜单/设置页一致的暗底，保证行车前的参数页在任何背景上都读得清。
+    {
+        const UiScreen& s = screens_.raceSetup;
+        const float padX = 34.f;
+        const float top = s.y - 22.f;
+        const float bottom = s.rowStartY +
+                             s.rowHeight * static_cast<float>(s.widgets.size()) + 18.f;
+        hud::PlateBox(renderer_, s.x - padX, top, 580.f + padX * 2.f, bottom - top, 0.70f);
+    }
     ui_.Draw(screens_.raceSetup, renderer_);
 }
 }  // namespace apex

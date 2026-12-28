@@ -87,3 +87,22 @@ class UiController {
 - **滚动列表**：房间列表按当前规模（LAN 1–8 个房间）一屏够用；需要分页时按页切片重建 widgets，不做滚动视口。
 - **布局引擎/主题系统**：行高与列宽是 screen 上的几个标量，够用；主题只保留一套配色常量。
 - **即时模式 API**：控件层是持有式数据，不是 IMGUI。理由见 §3 规则 1。
+
+## 7. 比赛 HUD（`rush.engine.hud`，同属 L2）
+
+控制台 / 菜单是"行+控件"，比赛 HUD 是"面板+叠层"，所以拆成独立模块而不是塞进 `rush.engine.ui`：
+
+| 层 | 负责 | 不负责 |
+|----|------|--------|
+| 引擎 `rush.engine.hud` | 转播色板、2D 原语（描边/细线/小地图轮廓/圆点）、面板布局、阶段叠层、**绘制顺序** | 认识赛道/物理/判罚、决定某台车有哪些系统 |
+| 游戏 L3 | 取数并填 `hud::Model`（名次/圈速/胎耗/DRS/阶段…），然后 `hud::Draw(renderer_, model)` | 画任何面板、排面板顺序 |
+
+1. 唯一入口 `void hud::Draw(IRenderer&, const Model&)`；面板顺序（计时 → 名次 → 小地图 → 车况图 →
+   速度 → 辅助 → 阶段叠层）固定在 `Draw` 内，游戏侧只有一次调用（`Game.cpp` 的 `RenderHUD`）。
+2. `hud::Model` 全是**已算好的显示量**，没有 `Racer`/`VehicleState`/`Track` 这类游戏对象；
+   业务判据（圈速是否有效、罚时多少、这台车有没有 ERS/DRS）在 L3 决定，引擎只显示。
+3. 换一份 HUD 实现 = 换 `rush-engine/src/ui/hud.cpp` 这一个实现单元（`Model` 的字段就是契约）。
+   要改观感只动色板常量与面板内部，不需要碰游戏层。
+4. 阶段叠层只在 `hud::Phase::{Countdown, Racing, Finished}` 上出现；菜单/设置/赛前/大厅在
+   `Game::RenderHUD` 开头就各自返回，映射见 `ToHudPhase()`。
+
