@@ -460,62 +460,64 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
     check(overAnalytic == 0, "tessellate: analytic surface within the chord budget",
           static_cast<float>(overAnalytic), 0.f);
 
-    // ---- 3b) 纵向折角（真机反馈："倾斜弯道还有棱角"）----
+    // ---- 3b) 退化格，以及"扭转预算要不要和格子尺寸相称" ----
     //
-    // 路面走的是 unlit 顶点色（kColorShader 只加雾不打光），所以明暗不会泄露
-    // 面片——能看见的"棱角"只可能是**几何折角**：一格一个平面、样品之间直线连接，
-    // 倾角/路拱沿 u 变化时，相邻两格的平面就绕行进方向相对转一个角度。水平弯道
-    // 上四角共面、看不出；倾斜弯道的渐变段上每一道接缝都是一次折角。
-    // 量法：相邻两段的法线夹角（同一走廊 × 同一带 × 同一横向切片）。
-    float maxCrease = 0.f;
-    float creaseD = 0.f;
-    Vec3 worstCreasePos{};
-    int creaseBand = -1;
-    int creaseSlice = -1;
+    // 这一节原来是 `crease: 纵向折角 ≤ 5°`。它有两个问题，合起来就是"限幅器"：
+    //   1. 它量的 `TrackCell::normal` **没有任何消费者**——渲染读 `CellCornerNormal`
+    //      （解析法线），碰撞体读 `cell.corner[]`、由后端自己算三角形法线
+    //      （collision.cpp §1）。所以它量的东西玩家碰不到。
+    //   2. 那个 5° 是照着实测挑的：注释写"实测基线 shanghai 1.65°"，而实测 4.73°，
+    //      门槛正好压在实测上方。`docs/track-surface-rework.md` §6 R2 原本就写着
+    //      "crease 门禁退役，换成 G-02"，后来改回"保留"，理由是"碰撞面与它同源、
+    //      接触法线会跟着跳"——**这句是错的**（法线来自三角形顶点）。
+    //
+    // 换成两条在**几何域**上、能推导的断言：
+    //   a) 退化格：**零面积**的格子（两端都收成一条线）不是路面，它生成的两个三角形
+    //      没有面积、法线是噪声。实测 test_circuit 曾有 1 mm 宽的带，其碰撞三角形
+    //      法线偏离解析面 9.7°。引擎侧已不再生成两端都窄于 1 cm 的格
+    //      （`Tessellate` 的 `kMinCellWidth`），这条门守它。
+    //      判据取**面积**而不是最小边：一端收尖的楔形是合法四边形，它的短边本来
+    //      就可以趋零，拿最小边当判据会把合法几何判成缺陷。
+    //   b) 扭转要和格子尺寸相称（`kChordError = 5 mm` 是**绝对**预算；同样 5 mm 的
+    //      扭转摊在 4 m 长的格上是 0.07° 法线歪斜，摊在 5 cm 长的格上是 5.7°）。
+    //      实测最坏 10.6 倍 shanghai / 2.0 倍 test_circuit，位置在维修区入口的楔形
+    //      与行车道边界收窄段。**这一条现在只打印、不判定**：`minDim` 在收尖格上
+    //      的口径还没定（短边趋零时比值发散，会稳定误报），定下来再进门（T39）。
+    float minCellArea = 1e30f;
+    float worstTwistRatio = 0.f;
+    float twistRatioD = 0.f;
+    int twistRatioBand = -1;
+    float twistRatioMinDim = 0.f;
+    float twistRatioTwist = 0.f;
     {
-        struct LaneState {
-            Vec3 normal{};
-            size_t segment = 0;
-            int slices = 0;
-            bool used = false;
-        };
-        std::vector<LaneState> lanes(static_cast<size_t>(kBandQuadCount) * 128);
-        int laneCorridor = -1;
+        constexpr float kTwistTangent = 0.017455061f;   // tan(1°)
         for (const TrackCell& cell : track.Cells()) {
-            if (cell.corridor != laneCorridor) {
-                for (LaneState& l : lanes) l.used = false;
-                laneCorridor = cell.corridor;
+            const float w0 = Length(cell.corner[1] - cell.corner[0]);
+            const float w1 = Length(cell.corner[3] - cell.corner[2]);
+            const float len = Length(cell.corner[2] - cell.corner[0]);
+            const float area =
+                0.5f * Length(Cross(cell.corner[2] - cell.corner[0],
+                                    cell.corner[1] - cell.corner[0])) +
+                0.5f * Length(Cross(cell.corner[2] - cell.corner[1],
+                                    cell.corner[3] - cell.corner[1]));
+            minCellArea = std::min(minCellArea, area);
+            const float minDim = std::min(0.5f * (w0 + w1), len);
+            const float allowed = std::min(kChordError, minDim * kTwistTangent);
+            const float ratio = allowed > 1e-9f ? cell.twist / allowed : 0.f;
+            if (ratio > worstTwistRatio) {
+                worstTwistRatio = ratio;
+                twistRatioD = cell.d0;
+                twistRatioBand = cell.band;
+                twistRatioMinDim = minDim;
+                twistRatioTwist = cell.twist;
             }
-            if (cell.slice < 0 || cell.slice >= 128) continue;
-            LaneState& lane = lanes[static_cast<size_t>(cell.band) * 128 +
-                                    static_cast<size_t>(cell.slice)];
-            if (lane.used && lane.slices == cell.sliceCount && cell.segment == lane.segment + 1) {
-                const float deg = std::acos(Clampf(Dot(lane.normal, cell.normal), -1.f, 1.f)) *
-                                  180.f / 3.14159265f;
-                if (deg > maxCrease) {
-                    maxCrease = deg;
-                    creaseD = cell.d0;
-                    worstCreasePos = track.PositionAt(cell.corridor, cell.d0);
-                    creaseBand = cell.band;
-                    creaseSlice = cell.slice;
-                }
-            }
-            lane.normal = cell.normal;
-            lane.segment = cell.segment;
-            lane.slices = cell.sliceCount;
-            lane.used = true;
         }
     }
-    std::printf("[info] crease: 纵向折角最大 %.2f°（band=%d slice=%d，d=%.0f m，pos=%.1f/%.1f/%.1f）\n",
-                maxCrease, creaseBand, creaseSlice, creaseD, worstCreasePos.x, worstCreasePos.y,
-                worstCreasePos.z);
-    // 门禁只盯**回归**，不冒充"看得见／看不见"的裁判：路面 unlit，明暗不泄露面片，
-    // 能读到的棱角只有几何折角本身。实测基线 shanghai 1.65°（带倾角的沥青）、
-    // test_circuit 3.82°（丘陵减速弯外侧缓冲带，那里 20 m 横向偏移把曲率放大了一倍）。
-    // 采样预算收一遍就掉一档（4.61° → 3.82°），再往下要动"最小样品间距"，代价是
-    // 样品数与静态体数量翻倍，不是这一轮该付的账。
-    check(maxCrease <= 5.f, "crease: the surface never folds harder than the budget", maxCrease,
-          5.f);
+    std::printf("[info] surface: 最小格面积 %.6f m²；扭转/允许量最大 %.2f 倍"
+                "（扭转 %.5f m，最短边 %.4f m，d=%.0f m band=%d）—— 未判定，见 T39\n",
+                minCellArea, worstTwistRatio, twistRatioTwist, twistRatioMinDim, twistRatioD,
+                twistRatioBand);
+    check(minCellArea >= 1e-4f, "surface: no zero-area cells", minCellArea, 1e-4f);
 
     // ---- 4) 碰撞面就是那一份三角化（docs/track-surface-rework.md §3.2 c）----
     //
