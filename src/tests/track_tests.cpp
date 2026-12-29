@@ -312,6 +312,69 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
     check(maxBankRate <= 1.00f, "profile: bank angle is continuous", maxBankRate, 1.00f);
     check(maxKerbRate <= 0.20f, "profile: kerb width is continuous", maxKerbRate, 0.20f);
 
+    // ---- 1b) 平台不许翻面：横向偏移必须留在曲率半径以内 ----
+    //
+    // 世界坐标 = 中线 + right·L。偏移量 |L| 达到该处的曲率半径时，那条带穿过
+    // 曲率中心**翻面**：世界坐标里它跑到对面去，相距几米的两片平台叠在同一块
+    // 地面上。上赛 d≈530 实测：band 0 的内侧边界在 −22.6 m，而那段半径只有
+    // 6~8 m，于是 d=529 与 d=532 的两片平台重合、相差 13.6 mm，两片的外沿之间
+    // 还差 0.39 m。弦高、接缝台阶、外沿台阶这几条门禁在那里全被它放大。
+    //
+    // 判据是偏移映射 (s, L) → (x, z) 的雅可比：沿 s 求导得 T + L·dRight/ds，
+    // 它与 right 张成的行列式 = 1 + L·(dRight/ds · T)。带宽沿 s 变化只会**剪切**
+    // 这个映射，不改变它的单射性——拿相邻样品各自的外沿点连线去判会把剪切误判成
+    // 翻面（test_circuit 在 R=315 m、偏移 23.5 m 上就那样误报过一次）。
+    // 0 是数学奇点，所以判据是**零容差**。
+    float worstJacobian = 1.f;
+    int foldCi = -1;
+    float foldD = 0.f;
+    int foldSide = -1;
+    float foldLat = 0.f;
+    float foldRadius = 1e6f;
+    int foldCount = 0;
+    for (int ci = 0; ci < track.CorridorCount(); ++ci) {
+        const TrackCorridor& c = track.CorridorAt(ci);
+        const size_t n = c.samples.size();
+        if (n < 3) continue;
+        for (size_t i = 0; i < n; ++i) {
+            const size_t prev = (i > 0) ? i - 1 : (c.closed ? n - 1 : i);
+            const size_t next = (i + 1 < n) ? i + 1 : (c.closed ? 0 : i);
+            if (prev == i || next == i) continue;
+            float ds = c.samples[next].distance - c.samples[prev].distance;
+            if (c.closed && ds < 0.f) ds += c.length;
+            if (ds < 1e-3f) continue;
+            const Vec3 dRight = (c.samples[next].right - c.samples[prev].right) * (1.f / ds);
+            const float shear = Dot(dRight, c.samples[i].forward);
+            const CrossProfile cp = track.BandsAt(ci, c.samples[i].distance);
+            if (!cp.valid) continue;
+            for (int side = 0; side < 2; ++side) {
+                const float L = cp.lateral[side == 0 ? 0 : kBandBoundaryCount - 1];
+                const float jac = 1.f + L * shear;
+                if (jac < worstJacobian) {
+                    worstJacobian = jac;
+                    foldCi = ci;
+                    foldD = c.samples[i].distance;
+                    foldSide = side;
+                    foldLat = L;
+                    foldRadius = std::fabs(shear) > 1e-9f ? 1.f / std::fabs(shear) : 1e6f;
+                }
+                if (jac <= 0.f) {
+                    ++foldCount;
+                    if (foldCount <= 6) {
+                        std::printf("[info] fold: ci=%d side=%d d=%.1f lat=%.2f jacobian=%.3f "
+                                    "radius=%.1f\n",
+                                    ci, side, c.samples[i].distance, L, jac,
+                                    std::fabs(shear) > 1e-9f ? 1.f / std::fabs(shear) : 1e6f);
+                    }
+                }
+            }
+        }
+    }
+    std::printf("[info] profile: 偏移雅可比最小 %.3f（ci=%d side=%d d=%.1f lat=%.2f，该处半径 "
+                "%.1f m），翻面的样品 %d 个 / 共 %d 个\n",
+                worstJacobian, foldCi, foldSide, foldD, foldLat, foldRadius, foldCount, checked);
+    check(worstJacobian > 0.f, "profile: platform never folds over itself", worstJacobian, 0.f);
+
     // ---- 2) 墙要素：展开数量与要素表一致，且整条区间都在可驶表面之外 ----
     int expectedStrips = 0;
     for (const WallSegment& w : map.walls) {
@@ -674,7 +737,19 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
                     }
                     // 墙是独立要素，立在缓冲带上合法（pit 隔墙就立在砾石带上）。
                     if (SurfaceFromTag(hit.userData) == SurfaceType::Wall) continue;
-                    if (hit.point.y > want.height + 0.01f) ++deckPokes;
+                    if (hit.point.y > want.height + 0.01f) {
+                        if (deckPokes < 4) {
+                            // 命中类 + 表面函数高度：分清“函数自己就在路面上方”
+                            // （地形 / 隔壁平台）和“网格比函数还高”（弦高 / 粗网格）。
+                            std::printf("[info] deck poke: ci=%d d=%.1f lat=%.2f class=%d "
+                                        "want %.4f got %.4f function %.4f\n",
+                                        ci, d, want.lateral,
+                                        static_cast<int>(SurfaceFromTag(hit.userData)),
+                                        want.height, hit.point.y,
+                                        track.TerrainHeightAt(origin.x, origin.z));
+                        }
+                        ++deckPokes;
+                    }
                 }
             }
         }
@@ -1103,6 +1178,32 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     int rideProbes = 0;
     int rideSeams = 0;
     int rideGaps = 0;
+    // 最坏的两个现场各记一处。只看总数时返工还得先猜是"三角化把面偏了"还是
+    // "射线踩在隔壁走廊/地形上"——这两种的修法完全不同。
+    struct RideSite {
+        int ci = -1;
+        float seam = 0.f;
+        float lateral = 0.f;
+        float got = 0.f;
+        float want = 0.f;
+        int surface = -1;
+        int foreignCi = -1;   // 另一条走廊的解析面能解释这个高度时，是哪一条
+    };
+    RideSite worstSagSite;
+    RideSite worstSeamSite;
+    auto foreignCorridor = [&track](int ci, const Vec3& probe, float hitY) {
+        for (int cj = 0; cj < track.CorridorCount(); ++cj) {
+            if (cj == ci) continue;
+            if (track.CorridorAt(cj).samples.size() < 2) continue;
+            const float d = track.ProjectDistance(cj, probe);
+            const Vec3 c = track.PositionAt(cj, d);
+            const Vec3 fwd = track.ForwardAt(cj, d);
+            const float lat = Dot(probe - c, Normalize(Cross(Vec3{0.f, 1.f, 0.f}, fwd)));
+            const ProfileHit h = track.ProfileAt(cj, d, lat);
+            if (h.inside && std::fabs(h.height - hitY) < 2e-3f) return cj;
+        }
+        return -1;
+    };
     {
         constexpr float kHalfSpan = 0.005f;
         constexpr int kLines = 5;
@@ -1170,13 +1271,24 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
                         }
                         col[side] = hit.point.y;
                         ana[side] = a.height;
-                        maxSag = std::max(maxSag, std::fabs(hit.point.y - a.height));
+                        const float sag = std::fabs(hit.point.y - a.height);
+                        if (sag > maxSag) {
+                            maxSag = sag;
+                            worstSagSite = RideSite{
+                                ci, seam, lateral, hit.point.y, a.height,
+                                static_cast<int>(SurfaceFromTag(hit.userData)),
+                                foreignCorridor(ci, origin, hit.point.y)};
+                        }
                         ++rideProbes;
                     }
                     if (!usable) continue;
                     ++rideSeams;
-                    maxSeamStep = std::max(
-                        maxSeamStep, std::fabs((col[1] - col[0]) - (ana[1] - ana[0])));
+                    const float stepErr = std::fabs((col[1] - col[0]) - (ana[1] - ana[0]));
+                    if (stepErr > maxSeamStep) {
+                        maxSeamStep = stepErr;
+                        worstSeamSite =
+                            RideSite{ci, seam, lateral, col[1] - col[0], ana[1] - ana[0], -1, -1};
+                    }
                 }
             }
         }
@@ -1272,6 +1384,19 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
                 "worst seam step %.5f m (= %.3f m/s at 240 Hz), worst sag %.4f m\n",
                 rideProbes, rideSeams, rideGaps, safetyHits, maxSeamStep, maxSeamStep * 240.f,
                 maxSag);
+    std::printf("[info] ride sag at ci=%d seam=%.1f lat=%.3f: got %.4f want %.4f class=%d "
+                "foreign=%d\n",
+                worstSagSite.ci, worstSagSite.seam, worstSagSite.lateral, worstSagSite.got,
+                worstSagSite.want, worstSagSite.surface, worstSagSite.foreignCi);
+    // 命中不是路面时把“这是谁的表面”打出来：路面网格自己偏了，还是踩在隔壁走廊 / 地面 / 另一层平台上；
+    // 后者各有各的门禁，前者才是这一条要抓的。
+    if (worstSagSite.ci >= 0) {
+        std::printf("[info] ride sag: 命中的表面类 %d，另一条走廊能解释它吗 %d\n",
+                    worstSagSite.surface, worstSagSite.foreignCi);
+    }
+    std::printf("[info] ride seam at ci=%d seam=%.1f lat=%.3f: mesh %.4f analytic %.4f\n",
+                worstSeamSite.ci, worstSeamSite.seam, worstSeamSite.lateral, worstSeamSite.got,
+                worstSeamSite.want);
     check(vertexMisses == 0, "surface: every render vertex has a collision surface",
           static_cast<float>(vertexMisses), 0.f);
     check(vertexError <= kFloatIdentity, "surface: collision passes through every render vertex",
@@ -1460,7 +1585,10 @@ int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config) {
           static_cast<float>(meshPokes), 0.f);
     check(brokeThrough == 0, "terrain: never pokes through the road surface",
           static_cast<float>(brokeThrough), 0.f);
-    check(worstMargin > 0.02f, "terrain: keeps a gap under the road", worstMargin, 0.02f);
+    // 外沿那一点的设计间隙就是 kTerrainApronDroop（平台外沿两侧给同一个高度），
+    // 阈值不能写成另一个独立常数：那样这条门禁量的就不再是设计要求。
+    check(worstMargin >= kTerrainApronDroop - 1e-4f, "terrain: keeps a gap under the road",
+          worstMargin, kTerrainApronDroop);
     check(cliff == 0, "terrain: no cliff at the corridor edge", static_cast<float>(cliff), 0.f);
 
     // ---- V4-P2 标线：每条标线都必须落在可驶表面上 ----
@@ -1561,6 +1689,21 @@ int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config) {
                 }
             }
         }
+    }
+    if (worstApronCi >= 0) {
+        const Vec3 at{worstApronX, worstApronEdge, worstApronZ};
+        const SurfacePoint sp = track.SurfacePointAt(at);
+        const Track::TerrainSample ts = track.TerrainSampleAt(at.x, at.z);
+        std::printf("[info] apron surface: onProfile=%d corridor=%d lateral=%.2f blendT=%.2f "
+                    "height=%.3f terrainHeightAt=%.3f corridorIdAt=%d\n",
+                    sp.onProfile ? 1 : 0, sp.corridor, sp.lateral, sp.blendT, sp.height,
+                    ts.height, track.CorridorIdAt(at, 1.5f));
+        // 用的是哪个样品、点在外沿哪一侧：外沿落下 0.39 m 时，第一件事是分清“地形算错了”
+        // 和“这条剖面自己的外沿就那么低”（相邻样品的外沿会差一米）。
+        std::printf("[info] apron ref: corridor=%d inside=%d signedEdge=%.3f left=%d "
+                    "edgeLat=%.2f edgeDh=%.3f slope=%.4f lowDh=%.3f y=%.3f\n",
+                    ts.corridor, ts.inside ? 1 : 0, ts.signedEdge, ts.onLeft ? 1 : 0, ts.edgeLat,
+                    ts.edgeDh, ts.slope, ts.lowDh, ts.center.y);
     }
     std::printf("[info] apron: %d 个外沿采样，%d 个有台阶（最大 %.3f m，允许 %.3f；ci=%d "
                 "side=%d d=%.1f edge=%.2f terrain=%.2f at (%.1f,%.1f)）\n",
