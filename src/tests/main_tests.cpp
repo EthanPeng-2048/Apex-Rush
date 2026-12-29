@@ -53,6 +53,9 @@ int Usage() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // 无缓冲：门禁输出经常被管道接走（verify.py），而全缓冲会把崩溃前打印的
+    // 现场全部丢掉——只剩一个 0xC0000005 退出码，什么也定位不了。
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     bool driveTest = false;
     std::string mapOverride;   // --map <name>: 门禁换地图
     bool netSelfTest = false;

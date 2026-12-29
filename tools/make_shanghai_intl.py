@@ -240,10 +240,20 @@ def load_geojson():
 
 
 def project(latlon):
+    """经纬度 → 引擎世界坐标 = (**东**, **−北**)。
+
+    为什么 z 取 −north：引擎 up = +y，而右手代数里 x×y=z。真实世界是东×北 = 上；
+    把 east→x、north→z 代进去得到 x×z = −y，也就是**一次反射** —— 整张地图成了
+    真实赛道的镜像，上赛被跑成逆时针、T1 变左手弯（玩家报的"赛道做反了"）。
+    取 z = −north 后 east×north ↦ x×(−z) = +y，嵌入保定向。
+
+    守门的是 `assert_world_orientation()`（出锅前断言，镜像的图不许落盘）。
+    """
     lat0 = sum(p[0] for p in latlon) / len(latlon)
     lon0 = sum(p[1] for p in latlon) / len(latlon)
     k = R_EARTH * math.cos(math.radians(lat0))
-    return [(math.radians(lon - lon0) * k, math.radians(lat - lat0) * R_EARTH) for lat, lon in latlon]
+    return [(math.radians(lon - lon0) * k, -math.radians(lat - lat0) * R_EARTH)
+            for lat, lon in latlon]
 
 
 def centripetal_cr_closed(pts, step):
@@ -733,6 +743,38 @@ def backup_existing():
         shutil.copytree(OUT_DIR, BACKUP_DIR)
 
 
+def assert_world_orientation(lap, lap_line):
+    """外部事实断言：真上赛是**顺时针**赛道，起终点直道尽头是右手 T1–T2（"蜗牛"弯）。
+
+    这不是从数据里量出来的，而是这条真赛道的属性；用它抓"整张地图被镜像"。
+    2026-12 真发生过：project() 用 east→x、north→z，在引擎的右手代数里带了一次
+    反射，赛道被跑成逆时针、T1 变左手弯。那种状态下**几何完全自洽**——drive-test
+    全绿，只有玩家一眼看出赛道是反的。所以这条断言必须在这里（数据出锅前）。
+
+    判据不依赖任何"heading 变大是左还是右"的约定，只用引擎自己的代数：
+    车辆几何右 = forward × up（src/tests/game_tests.cpp:404、
+    src/tests/track_tests.cpp:2204）。f0 → f1 指向右侧 ⟺ Dot(Cross(f0,f1), up) < 0；
+    在 (x,z) 平面上 Cross(f0,f1).y = fz0·fx1 − fx0·fz1。
+    """
+    d = 0.0
+    while d + 12.0 < lap:
+        _, f0, _ = frame_at(None, (lap_line + d) % lap)
+        _, f1, _ = frame_at(None, (lap_line + d + 12.0) % lap)
+        cross_y = f0[1] * f1[0] - f0[0] * f1[1]
+        turn = math.degrees(math.asin(clamp(cross_y, -1.0, 1.0)))
+        if abs(turn) > 3.0:
+            if cross_y >= 0.0:
+                raise SystemExit(
+                    f"[FAIL] 世界朝向：计时线后 d={lap_line + d:.0f} m 的第一个弯转向 "
+                    f"{turn:+.2f}°（左手），而真上赛 T1 是右手弯 —— 整张地图被镜像了。"
+                    "查 project() 的 east/north 映射（必须是 z = −north）。")
+            print(f"[ok] 世界朝向：计时线后第一个弯 d={lap_line + d:.0f} m 转向 "
+                  f"{turn:+.2f}°（右手，与真上赛一致）")
+            return
+        d += 2.0
+    raise SystemExit("[FAIL] 世界朝向：计时线后 12 m 内找不到弯，无法验证朝向")
+
+
 def write_map(check_only=False, no_pit=False):
     g = geom()
     dense, s_dense, total = g["dense"], g["s"], g["total"]
@@ -740,6 +782,8 @@ def write_map(check_only=False, no_pit=False):
     # 计时线：地图显式声明（centerline.csv 第 7 列 → 引擎 Corridor::lapLine），
     # 因为 u=0 不是 S/F。谁跟线绑定（棋盘格 / 发车灯架 / 引擎的发车格）就用它。
     lap_line = g["lap_line"]
+    # 出锅前先验朝向：镜像的图不许落盘（外部事实：真上赛 T1 是右手弯）。
+    assert_world_orientation(lap, lap_line)
     params = build_params_fn(lap)
     span = pit_span(lap)
 
@@ -890,7 +934,9 @@ def write_map(check_only=False, no_pit=False):
         f.write("sky_bottom,0.72,0.80,0.88\n")
         f.write("fog,0.74,0.78,0.82\n")
         f.write("fog_density,0.0012\n")
-        f.write("sun_dir,0.42,0.62,0.32\n")
+        # 世界坐标是 (东, −北)，太阳的 z 分量与地理方位角**反号**：影子朝向
+        # 必须跟着世界一起翻，否则"镜像"会从光照里露出来。
+        f.write("sun_dir,0.42,0.62,-0.32\n")
         f.write("sun_intensity,1.25\n")
         f.write("ambient,0.44,0.48,0.55\n")
 
