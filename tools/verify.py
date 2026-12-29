@@ -53,6 +53,23 @@ def check_gates():
             print("      " + f.strip())
 
 
+def check_lapsim():
+    """圈速标尺（docs/physics-v3.md §4、docs/lap-sim-trace.md）。
+
+    这条以前**不在日常门里** —— 唯一的圈速判据是一条手动命令，`--quick` 永远绿。
+    现在它和 drive-test 同级：`--lap-sim --map shanghai_intl` 的判据是退出码 +
+    有没有 [FAIL]。注意必须带 `--map shanghai_intl`，否则跑的是 1.9 km 的
+    test_circuit，会得到一个 33 秒的假圈速。
+    """
+    rc, out = run([EXE, "--lap-sim", "--map", "shanghai_intl"])
+    fails = re.findall(r"^\[FAIL\].*$", out, re.M)
+    passes = re.findall(r"^\[PASS\] lap: (.{0,60})", out, re.M)
+    note("lap-sim shanghai_intl", rc == 0 and not fails,
+         f"{len(fails)} failures" if fails else (passes[0] if passes else "OK"))
+    for f in fails[:4]:
+        print("      " + f.strip())
+
+
 def check_selftests():
     for flag, name in (("--net-selftest", "net-selftest"), ("--ui-selftest", "ui-selftest"),
                        # 音频 DSP 的无头判据（docs/audio.md §5）：退出码即判据结果，
@@ -139,6 +156,7 @@ def main():
         note("build tools", run(["cmake", "--build", "--preset", "debug-tools"])[0] == 0)
     check_maps()
     check_gates()
+    check_lapsim()
     check_selftests()
     check_visuals(quick)
     check_hygiene()

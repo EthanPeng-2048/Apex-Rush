@@ -1,5 +1,7 @@
 #include "game/Game.h"
 
+#include "game/AssistLevels.h"
+
 #include <algorithm>
 #include <vector>
 #include <cctype>
@@ -44,36 +46,11 @@ std::string MapDisplayName(const std::string& id) {
     return out;
 }
 
-// Assist levels are stored as "off" / "sport" / "full"; legacy "true"/"false"
-// values map to sport / off so old config files keep working.
-AssistLevel ParseAssistLevel(const Config& config, const char* key, AssistLevel fallback) {
-    std::string v = config.GetString("assists", key, "");
-    for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (v == "full" || v == "2") return AssistLevel::Full;
-    if (v == "sport" || v == "true" || v == "1") return AssistLevel::Sport;
-    if (v == "off" || v == "false" || v == "0") return AssistLevel::Off;
-    return fallback;
-}
+// 辅助档的解析/默认值/显示名统一在 AssistLevels.h（唯一真源）。
 
 // Aero force rules live in the engine's AeroKit now (part health → area,
 // DRS / X-Z wing mode / pitch balance). The game only applies damage via
 // Vehicle::ProcessContacts.
-
-const char* AssistLevelName(AssistLevel level) {
-    switch (level) {
-        case AssistLevel::Full:
-            return "FULL";
-        case AssistLevel::Sport:
-            return "SPORT";
-        default:
-            return "OFF";
-    }
-}
-
-// Playability target: steering aid fully on, the rest at Sport.
-AssistLevel DefaultAssistLevel(const char* key) {
-    return std::strcmp(key, "steer") == 0 ? AssistLevel::Full : AssistLevel::Sport;
-}
 
 void SaveAssistLevel(Config& config, const char* key, AssistLevel level) {
     config.SetString("assists", key,
