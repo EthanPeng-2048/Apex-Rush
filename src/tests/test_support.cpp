@@ -68,6 +68,19 @@ VehicleParams SeasonCarParams(const Config& config) {
     if (overtake) params.capabilities |= VehicleCapability::Overtake;
     if (cfg.GetBool("season", "ers", overtake)) params.capabilities |= VehicleCapability::Ers;
 
+    // APEX_FEEL_ABS=off|sport|full：只改制动辅助档，别的都不动。存在的理由是把
+    // "ABS 吃掉多少制动"变成一个可复现的对照实验（docs/feel-metrics.md §6 O-2）：
+    // 同一套七组激励跑两遍，再用 tools/feel_diff.py 对着看。真实 F1 没有 ABS，
+    // 所以"默认档该是什么"必须由数字回答，不能由印象回答。
+    if (const char* overrideAbs = std::getenv("APEX_FEEL_ABS")) {
+        const AssistLevel level = std::strcmp(overrideAbs, "off") == 0    ? AssistLevel::Off
+                                  : std::strcmp(overrideAbs, "sport") == 0 ? AssistLevel::Sport
+                                  : std::strcmp(overrideAbs, "full") == 0  ? AssistLevel::Full
+                                                                           : AssistLevel::Sport;
+        std::printf("[car-data] feel: APEX_FEEL_ABS=%s overrides the abs assist\n", overrideAbs);
+        params.assists.absLevel = level;
+    }
+
     std::printf("[car-data] feel car = season %s (assets/cars/%s.csv), systems 0x%02x\n",
                 season.c_str(), season.c_str(), static_cast<unsigned>(params.capabilities));
     return params;

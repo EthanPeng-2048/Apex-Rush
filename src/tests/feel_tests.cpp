@@ -748,6 +748,19 @@ void RunBraking(Rig& rig, MetricSink& sink) {
     sink.Add("Braking.pitchPeakDeg",
              SignedExtreme(f, 0, n, [](const Frame& x) { return x.pitchDeg; }));
     sink.Add("Braking.stopTimeS", f[n - 1].t);
+    // 车头转了多少度 + 实际走了多远。两个数一起看才分得清"停住了"和"甩着停的"：
+    // `stopDistanceM` 是起终点的直线距离，锁死前轮打滑/转头时它会比实际路径短得多
+    // （实测 ABS=Off 时 28.7 m 的直线距离要用 6.1 s，路径长度一眼看出是滑不是停）。
+    // 无 ABS 的 100% 阶跃制动本来就该甩尾 —— 这两条是"轮胎到边缘了没有"的观测，
+    // 不是判据（docs/feel-metrics.md §6 O-2）。
+    float heading = 0.f;
+    float path = 0.f;
+    for (size_t i = 0; i < n; ++i) {
+        heading += f[i].yawRateDeg * kDt;
+        path += f[i].speed * kDt;
+    }
+    sink.Add("Braking.headingChangeDeg", std::fabs(heading));
+    sink.Add("Braking.pathLengthM", path);
 }
 
 // ===========================================================================

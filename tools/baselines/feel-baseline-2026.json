@@ -81,6 +81,8 @@
   "Braking.decelBuildTimeS": 0.133333,
   "Braking.pitchPeakDeg": -0.950347,
   "Braking.stopTimeS": 2,
+  "Braking.headingChangeDeg": 0.73962,
+  "Braking.pathLengthM": 24.8092,
   "CornerThrottle.speed0Kmh": 79.899,
   "CornerThrottle.speedEndKmh": 139.551,
   "CornerThrottle.beta0Deg": -0.582048,
