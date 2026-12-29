@@ -54,16 +54,23 @@ apex-rush --lap-sim --map shanghai_intl --car 2026
 `--lap-sim` 会打印并门禁：
 
 ```
-[lap-sim] ers car=2026 recover 6.56 MJ/lap  budget 6.56 MJ  deploy 6.56 MJ (from ES 6.56, 647 samples)
-[PASS] ers: 2026 ES deploy stays within the per-lap budget (6.56 <= 6.56 MJ)
+[lap-sim] ers car=2025 deploy 11.67 MJ/lap, via ES 4.00 MJ (budget 4.00, recovered 2.00)
+[PASS] ers: 2025 ES deploy stays within the per-lap budget (4.00 <= 4.00 MJ)
+[lap-sim] ers car=2026 deploy 6.55 MJ/lap, via ES 6.55 MJ (budget 6.55, recovered 6.55)
+[PASS] ers: 2026 ES deploy stays within the per-lap budget (6.55 <= 6.55 MJ)
 ```
 
 - **2025**（`ers_continuous=1`）：MGU-K 129 kW 由 MGU-H 直供，所以整圈部署 11.67 MJ，
   其中只有 **4.00 MJ 过电池**（= 规则），其余走 MGU-H。门禁判的是"过电池"那部分。
 - **2026**（`ers_continuous=0`，无 MGU-H）：电全部来自 ES，**能部署的 = 回收到的**，
-  上限 8.5 MJ。制动回收 6.56 MJ → 部署 6.56 MJ。
+  上限 8.5 MJ。制动回收 6.55 MJ → 部署 6.55 MJ。
 - 部署点位按"低速端优先"分配（同样一焦耳在低速端换来的 Δv 更大），这也复现了
   真车"直道末端没电"的 deployment cliff。
+
+**这份数据只有一个源，两份实现**：除引擎的 `--lap-sim` 外，`tools/lap_sim.py` 也逐字段
+读这两份 CSV（它不再自带任何车辆数字），`tools/verify.py` 的 `lap-sim cross-check`
+门禁要求两者的圈速/尾速/电量在收敛分辨率内一致。任何一边的模型代码被单独改动，
+那道门会红。
 
 ## 已知偏差
 

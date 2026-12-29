@@ -241,7 +241,14 @@ assets/maps/<map>/
   materials.csv             # 不变（id 为键，索引按顺序）
   markings.csv              # corridor, u0, u1, kind, lateral0, lateral1, material[, material2]
   zones.csv / props.csv / props/<proto>.obj / terrain.csv / environment.csv                # 不变
+  lap_reference.csv         # season, window_lo_s, window_hi_s, pole_s, source（圈速标尺）
 ```
+
+`lap_reference.csv` 是**门禁阈值**，不是物理输入：`apex-rush --lap-sim` 与
+`tools/lap_sim.py`（独立实现）都读这一份，判"这个几何 + 这台车应该跑多少"。杆位是
+真车在这条赛道上的事实，窗口是"模型允许差多少"的声明，两者都属于标尺。写在两边
+代码里就是两份真源（改一处漏一处，同一个剖面会得到不同的 PASS），所以做成数据。
+缺文件时 `--lap-sim` 直接 FAIL —— 没有标尺就不能声称标定过。
 
 `markings.csv` 是要素表（与 `walls.csv` 同一套区间语义，V4-P2）：`kind` 只有 `solid`
 （单色横带）与 `checker`（起跑格，横向按约 0.55 m 一格交替 `material` / `material2`）；

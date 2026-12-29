@@ -70,6 +70,78 @@ def check_lapsim():
         print("      " + f.strip())
 
 
+def check_lapsim_script():
+    """`tools/lap_sim.py` 必须自己站得住：车数据与引擎完全一致，圈速落在真实杆位窗口里。
+
+    为什么要有这一条：这个脚本曾经自带一整套车参数（`mu0 1.50` vs CSV 的 1.55、
+    `cda_z 2.00` vs 1.78、功率用"轮上"口径而 CSV 是轴上……），还让 2025 在杆位圈
+    开了 DRS —— 它跑的其实是**另一台车**（2026 极速 369 km/h，真车约 330），
+    而它当时的圈速窗口照样 PASS，因为两套错法凑出了同一个圈速。
+
+    判据**零容差**，两条都是"要么相等要么不等"：
+      1. 脚本报告的 mass / ClA / CdA / P 与引擎逐字相同 —— 它们是同一份
+         `assets/cars/*.csv`，不同就说明有一边在读别的东西；
+      2. 脚本的圈速落在 `assets/maps/<map>/lap_reference.csv` 的窗口里 —— 窗口是
+         数据（"模型允许差多少"的声明），不是我在这里挑的容差。
+
+    圈速/尾速/电量的**两者差值**只打印、不判定：两条几何管线（引擎在 `.rushmap`
+    走廊折线上插值，取样点还被 `profile.csv` 的剖面场预算牵着走；脚本在作者折点的
+    样条上插值）不是同一套离散化，逐点会差到几 km/h 而圈速只差 0.15%。要收敛它
+    得把剖面场采样一起搬过去（T38），不是在这里挑一个容差把它盖住。
+    `tools/lapsim_diff.py` 是量这个差的工具。
+    """
+    rc, out = run([EXE, "--lap-sim", "--map", "shanghai_intl"])
+    if rc != 0:
+        note("lap-sim script", False, "引擎 --lap-sim 没跑起来")
+        return
+    eng = {}
+    season = None
+    for line in out.splitlines():
+        m = re.search(r"\[lap-sim\] car=(\d{4}) map=.* mass=(\d+) kg  ClA=([\d.]+) "
+                      r"CdA=([\d.]+) P=(\d+) kW", line)
+        if m:
+            season = m.group(1)
+            eng[season] = dict(mass=m.group(2), cla=m.group(3), cda=m.group(4), power=m.group(5))
+            continue
+
+    rc, out = run([sys.executable, os.path.join(REPO, "tools", "lap_sim.py"),
+                   "--map", "shanghai_intl"])
+    if rc != 0:
+        note("lap-sim script", False, "tools/lap_sim.py 没跑起来")
+        if out.strip():
+            print("      " + out.strip().splitlines()[-1][:110])
+        return
+
+    got = {}
+    season = None
+    bad = []
+    for line in out.splitlines():
+        m = re.search(r"\[lap-sim:(\d{4})\] map=.* mass=(\d+) kg  ClA=([\d.]+) "
+                      r"CdA=([\d.]+)  P=(\d+) kW", line)
+        if m:
+            season = m.group(1)
+            got[season] = dict(mass=m.group(2), cla=m.group(3), cda=m.group(4), power=m.group(5))
+            continue
+        if "FAIL" in line and "window" in line:
+            bad.append(line.strip())
+
+    if set(got) != set(eng) or not got:
+        note("lap-sim script", False, f"赛季对不上：引擎 {sorted(eng)} / 脚本 {sorted(got)}")
+        return
+    for s in sorted(got):
+        for key in ("mass", "cla", "cda", "power"):
+            if got[s][key] != eng[s][key]:
+                bad.append(f"{s}: {key} 引擎 {eng[s][key]} vs 脚本 {got[s][key]}")
+    note("lap-sim script", not bad,
+         " / ".join(bad) if bad else "车数据与引擎逐字一致，两季圈速都在真实杆位窗口内")
+    for b in bad:
+        print("      " + b)
+    # 差值只打印（不判定）：它是两条几何管线的离散化差，记在这里方便看趋势。
+    for line in out.splitlines():
+        if "model-pole" in line:
+            print("      script: " + line.strip()[:100])
+
+
 def check_feel():
     """手感基线回归：`--feel` 的 158 项必须逐项对齐 `tools/baselines/`。
 
@@ -188,6 +260,7 @@ def main():
     check_maps()
     check_gates()
     check_lapsim()
+    check_lapsim_script()
     check_feel()
     check_selftests()
     check_visuals(quick)

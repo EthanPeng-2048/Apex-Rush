@@ -49,14 +49,9 @@ std::string FmtLap(float t) {
     return buf;
 }
 
-struct LapWindow {
-    const char* car;
-    float lo, hi, pole;
-};
-constexpr LapWindow kLapWindows[] = {
-    {"2025", 89.5f, 92.5f, 90.641f},   // 2025 上赛杆位 1:30.641（Piastri）
-    {"2026", 91.0f, 94.0f, 92.064f},   // 2026 上赛杆位 1:32.064（Antonelli）
-};
+// 圈速标尺（杆位 + 窗口）是**赛道数据**，在 assets/maps/<map>/lap_reference.csv：
+// 引擎与 tools/lap_sim.py 都读那一份，所以同一个剖面不会在两边得到不同的 PASS。
+// 这里只留"两套车之间的差值"这条纯门禁判定 —— 它不引用任何外部事实。
 constexpr float kLapDeltaLo = 0.8f;   // 2026 必须比 2025 慢 0.8–2.5 s
 constexpr float kLapDeltaHi = 2.5f;
 
@@ -148,16 +143,27 @@ int RunLapSimCommand(Config& config, const std::string& carFilter,
     Track track;
     track.BuildTessellation(map);
 
-    int failures = 0;
-    float lapByCar[2] = {-1.f, -1.f};
-    for (size_t ci = 0; ci < std::size(kLapWindows); ++ci) {
-        const LapWindow& win = kLapWindows[ci];
-        if (!carFilter.empty() && carFilter != win.car) continue;
+    const std::string refPath =
+        DataPath("assets/maps/" + mapName + "/lap_reference.csv");
+    auto refs = LoadLapReference(refPath);
+    if (!refs) {
+        std::printf("[lap-sim] FAIL lap reference: %s\n",
+                    refs.error().message.c_str());
+        return 1;
+    }
+    const std::vector<LapReference> windows = *refs;
 
-        const std::string specPath = DataPath(std::string("assets/cars/") + win.car + ".csv");
+    int failures = 0;
+    int ran = 0;
+    std::unordered_map<std::string, float> lapBySeason;
+    for (const LapReference& win : windows) {
+        if (!carFilter.empty() && carFilter != win.season) continue;
+        ++ran;
+
+        const std::string specPath = DataPath(std::string("assets/cars/") + win.season + ".csv");
         auto loaded = LoadCarSpec(specPath);
         if (!loaded) {
-            std::printf("[lap-sim] FAIL car=%s spec: %s\n", win.car,
+            std::printf("[lap-sim] FAIL car=%s spec: %s\n", win.season.c_str(),
                         loaded.error().message.c_str());
             ++failures;
             continue;
@@ -171,15 +177,15 @@ int RunLapSimCommand(Config& config, const std::string& carFilter,
         }
         LapSimResult res = SimulateLap(track, spec, 2.f, curvatureHalfWindow);
         if (!res.ok) {
-            std::printf("[lap-sim] FAIL car=%s: %s\n", win.car, res.error.c_str());
+            std::printf("[lap-sim] FAIL car=%s: %s\n", win.season.c_str(), res.error.c_str());
             ++failures;
             continue;
         }
-        lapByCar[ci] = res.lapTime;
+        lapBySeason[win.season] = res.lapTime;
 
         std::printf("[lap-sim] car=%s map=%s length=%.2f m  mass=%.0f kg  ClA=%.2f CdA=%.2f "
                     "P=%.0f kW\n",
-                    win.car, mapName.c_str(), static_cast<double>(res.trackLength),
+                    win.season.c_str(), mapName.c_str(), static_cast<double>(res.trackLength),
                     static_cast<double>(spec.mass), static_cast<double>(spec.claCorner),
                     static_cast<double>(spec.cdaCorner),
                     static_cast<double>(spec.PowerW() * 1e-3f));
@@ -205,42 +211,58 @@ int RunLapSimCommand(Config& config, const std::string& carFilter,
         std::printf("\n");
 
         if (!tracePath.empty()) {
-            const std::string p = TracePathForCar(tracePath, win.car);
+            const std::string p = TracePathForCar(tracePath, win.season);
             if (!WriteLapTrace(p, res, track)) {
-                std::printf("[lap-sim] FAIL trace car=%s: cannot write '%s'\n", win.car,
+                std::printf("[lap-sim] FAIL trace car=%s: cannot write '%s'\n", win.season.c_str(),
                             p.c_str());
                 ++failures;
             } else {
-                std::printf("[lap-sim] trace car=%s -> %s (%zu samples)\n", win.car, p.c_str(),
+                std::printf("[lap-sim] trace car=%s -> %s (%zu samples)\n", win.season.c_str(), p.c_str(),
                             res.profile.size());
             }
         }
 
-        // 电功率能量：模型把 (ICE + MGU-K) 当连续功率，这里把"本圈用掉多少电"
-        // 打印出来，超规则就明说 —— 静默的假设等于没有假设（AP-10）。
-        const float budget = spec.ersEnergyMJ > 0.f ? spec.ersEnergyMJ : 0.f;
-        if (budget > 0.f && res.deployEnergyMJ > budget * 1.02f) {
-            std::printf("[lap-sim] WARN car=%s deploy energy %.2f MJ/lap > rule %.2f MJ "
-                        "(duty limit not modelled, see assets/cars/README.md)\n",
-                        win.car, static_cast<double>(res.deployEnergyMJ),
-                        static_cast<double>(budget));
-        } else {
-            std::printf("[lap-sim] ers car=%s deploy %.2f MJ/lap (rule %.2f MJ)\n", win.car,
-                        static_cast<double>(res.deployEnergyMJ), static_cast<double>(budget));
-        }
+        // 电侧能量账（docs/lap-sim-model.md §3.6）。门禁要对的是**过电池**的那部分：
+        //   · 2025 有 MGU-H：MGU-K 直供，整圈部署 11.67 MJ 里只有 4.00 MJ 走电池；
+        //   · 2026 无 MGU-H：电全部来自 ES，预算 = 回收到的电量。
+        // 以前这里拿"整圈部署总量"和 ES 规则值比，于是 2025 恒打一条
+        // "11.67 > 4.00 (duty limit not modelled)" 的 WARN —— 模型明明算了，注释
+        // 却说没算，README 还写着一条并不存在的 [PASS] ers 门禁。同一件事两份口径。
+        const bool ersOk = res.deployFromEsMJ <= res.deployBudgetMJ * 1.02f;
+        std::printf("[lap-sim] ers car=%s deploy %.2f MJ/lap, via ES %.2f MJ "
+                    "(budget %.2f, recovered %.2f)\n",
+                    win.season.c_str(), static_cast<double>(res.deployEnergyMJ),
+                    static_cast<double>(res.deployFromEsMJ),
+                    static_cast<double>(res.deployBudgetMJ),
+                    static_cast<double>(res.recoverEnergyMJ));
+        std::printf("[%s] ers: %s ES deploy stays within the per-lap budget "
+                    "(%.2f <= %.2f MJ)\n",
+                    ersOk ? "PASS" : "FAIL", win.season.c_str(),
+                    static_cast<double>(res.deployFromEsMJ),
+                    static_cast<double>(res.deployBudgetMJ));
+        if (!ersOk) ++failures;
 
-        const bool inWindow = res.lapTime >= win.lo && res.lapTime <= win.hi;
+        const bool inWindow = res.lapTime >= win.windowLo && res.lapTime <= win.windowHi;
         std::printf("[%s] lap: %s car matches the real pole window "
                     "(got %s, window [%s, %s], pole %s, err %+.3f s)\n",
-                    inWindow ? "PASS" : "FAIL", win.car, FmtLap(res.lapTime).c_str(),
-                    FmtLap(win.lo).c_str(), FmtLap(win.hi).c_str(), FmtLap(win.pole).c_str(),
-                    static_cast<double>(res.lapTime - win.pole));
+                    inWindow ? "PASS" : "FAIL", win.season.c_str(), FmtLap(res.lapTime).c_str(),
+                    FmtLap(win.windowLo).c_str(), FmtLap(win.windowHi).c_str(),
+                    FmtLap(win.pole).c_str(), static_cast<double>(res.lapTime - win.pole));
         if (!inWindow) ++failures;
     }
 
+    // --car 指定了一个标尺里没有的赛季：那不是"跳过"，是数据/参数对不上。
+    if (ran == 0) {
+        std::printf("[lap-sim] FAIL no lap reference row matches --car '%s' in %s\n",
+                    carFilter.c_str(), refPath.c_str());
+        ++failures;
+    }
+
     // 差值门禁只在两套车都跑了的时候判：它抓的是"空力没接上"（两车同圈速）。
-    if (lapByCar[0] > 0.f && lapByCar[1] > 0.f) {
-        const float delta = lapByCar[1] - lapByCar[0];
+    const auto lap2025 = lapBySeason.find("2025");
+    const auto lap2026 = lapBySeason.find("2026");
+    if (lap2025 != lapBySeason.end() && lap2026 != lapBySeason.end()) {
+        const float delta = lap2026->second - lap2025->second;
         const bool ok = delta >= kLapDeltaLo && delta <= kLapDeltaHi;
         std::printf("[%s] lap: 2026 is slower than 2025 by %.1f-%.1f s (got %+.3f s)\n",
                     ok ? "PASS" : "FAIL", static_cast<double>(kLapDeltaLo),
