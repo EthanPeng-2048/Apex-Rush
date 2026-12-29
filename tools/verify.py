@@ -70,6 +70,37 @@ def check_lapsim():
         print("      " + f.strip())
 
 
+def check_feel():
+    """手感基线回归：`--feel` 的 158 项必须逐项对齐 `tools/baselines/`。
+
+    以前**这条完全不在门里**：`RunFeelSuite` 恒 return 0，`verify.py` 也不跑它，
+    于是"手感基线"只是两份放在仓库里的 JSON，没有任何执行点 —— 改了物理谁都不会
+    发现（until 有人手动 diff）。现在它和 drive-test 同级。
+
+    判据为什么可以零容差：七组激励是确定性的（两次运行逐字节相同，
+    `docs/feel-metrics.md` §2 的自证项）。任何一项超 2% 就是物理真的变了 ——
+    那时**必须**同时提交基线更新与文档里的 before/after 表，而不是让门自己变绿。
+    """
+    now = os.path.join(SHOTS, "feel_now.json")
+    os.makedirs(SHOTS, exist_ok=True)
+    rc, out = run([TESTS, "--feel", now])
+    if rc != 0 or not os.path.exists(now):
+        note("feel suite", False, "apex-tests --feel 没跑起来")
+        return
+    base = os.path.join(REPO, "tools", "baselines", "feel-baseline-2025.json")
+    rc, out = run([sys.executable, os.path.join(REPO, "tools", "feel_diff.py"), base, now,
+                   "--only-changed"])
+    m = re.search(r"共 (\d+) 项，\*\*(\d+) 项超差\*\*", out)
+    missing = re.search(r"(\d+) 项只在一侧", out)
+    if not m:
+        note("feel vs baseline", False, "feat_diff 输出无法解析")
+        return
+    over = int(m.group(2))
+    miss = int(missing.group(1)) if missing else 0
+    note("feel vs baseline (2025)", rc == 0 and over == 0 and miss == 0,
+         f"{over} 项超差 / {miss} 项只在一侧（超差线 2%）")
+
+
 def check_selftests():
     for flag, name in (("--net-selftest", "net-selftest"), ("--ui-selftest", "ui-selftest"),
                        # 音频 DSP 的无头判据（docs/audio.md §5）：退出码即判据结果，
@@ -157,6 +188,7 @@ def main():
     check_maps()
     check_gates()
     check_lapsim()
+    check_feel()
     check_selftests()
     check_visuals(quick)
     check_hygiene()

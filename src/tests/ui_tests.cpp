@@ -536,9 +536,13 @@ int RunUiSelfTest() {
     action = ui.Update(nameScreen, escape);
     check(action.kind == UiActionKind::Back, "escape reports Back");
 
-    // Drawing must not crash without a window.
+    // Drawing must not crash without a window. 渲染后端起不来是**失败**，不是跳过：
+    // 这条原来写成 `if (Init) { Draw...; check(true, ...) }` —— Init 一失败就一条断言
+    // 都不执行、自检照样"通过"，正是 never-again AP-06 那类"门禁看不见"。
     NullBackend renderer;
-    if (renderer.Init(1280, 720, "ui-selftest")) {
+    const bool rendererUp = renderer.Init(1280, 720, "ui-selftest");
+    check(rendererUp, "null backend comes up");
+    if (rendererUp) {
         ui.Draw(screen, renderer);
         ui.Draw(nameScreen, renderer);
         check(true, "draw runs on the null backend");
