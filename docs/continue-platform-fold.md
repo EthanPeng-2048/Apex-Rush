@@ -453,6 +453,51 @@ A–D 全绿之后：
 
 ## 9. 交接时的实况（照抄，便于对齐）
 
+### 9.1 本轮（步骤 A–D）之后 — 2026-12-29 晚
+
+```
+verify --quick    13/14 PASS  （唯一红：ground: follows）
+drive-test        test_circuit 0 / shanghai_p0 0 / shanghai_intl 1
+                  仅剩 ground: follows the analytic terrain (1.1734 / 0.05)
+fold              雅可比最小 +0.092，翻面样品 0（原 −0.14 / 11 个）
+half width        0.284 ≤ 0.30  绿
+kerb width        0.177 ≤ 0.20  绿
+ride cell seams   绿；chord budget 绿；bumps 绿；apron 绿
+lap-sim 2025      1:29.876（窗口内；比官方杆位快 0.79 s，dense 折点的固有形状差）
+LAP_TARGET        5445.37→最终 5444.90 区间迭代；ENGINE_TOTAL=5450.78（lap_line 米制）
+折点              10890（整圈 0.5 m dense）
+profile 关键帧    ~4500–4600（FOLD_RAMP=98；>4800 会把引擎打崩，见下）
+```
+
+**本轮落地（主仓 `tools/make_shanghai_intl.py` + 引擎两处）**：
+
+1. 步骤 A：dense 折点 + `LAP_TARGET` 圈长校准 + `ENGINE_TOTAL` 换算 `lap_line`
+   （修 checker band 6.34 m）；pit 抑制改连续 `weight()`（修 kerb 2.4 m/m）。
+2. 步骤 B：`radius_local` = Hermite shear + 外接圆取小；`radius_budget` 平滑；
+   **窗常量 `fold_room` + `FOLD_RAMP=98` 权重混入**（逐点 room 会把台阶写进宽度）。
+   `FOLD_R_DERATE=0.78` 来自 T14 fold-worst（门禁 R 6.4 / 复现 8.2）。
+3. 步骤 D：bumps 随几何修复自动转绿，未改剔除判据。
+4. 步骤 C：`kGroundMeshStep` 试 1.5 反而 0.15→1.74（见 §9.2），已回退 2.0。
+
+### 9.2 唯一残留：`ground: follows` @ (188.7, 140.2)
+
+- 现象：`SurfacePointAt().height=10.174`（corridor=0、onProfile=0 → 走
+  `TerrainHeightAt`），射线 `hit=9.001`，err=1.173；`body=0`。
+- 同点 `TerrainSampleAt` 曾打印 `grid=7.608, covering=0` —— **与 10.174 对不上**，
+  优先查 `SurfacePointAt` 2b 路径与 `TerrainSampleAt` 是否在不同状态下调用
+  （terrainRefs_ / 桶索引），或 apron 分支返回了比 grid 高的值被谁盖掉。
+- 试过并**撤回**：`kGroundMeshStep=1.5`（更差）；天花板软边界（apron 门禁 2.0 m 台阶）。
+- 点位在中线左侧 ~23 m、左平台外（ext_l≈10 m），附近 `near.edge` 一会儿 29 m
+  一会儿 10 m —— 与带宽沿弧长变化有关，但 covering=0 时天花板不参与。
+
+### 9.3 引擎崩溃阈值（别再踩）
+
+profile 关键帧 **> ~4800** 时 `--dump-scene` / `--drive-test` 直接
+`0xC0000005`（`FOLD_RAMP=110` → 4811 键崩；`FOLD_RAMP=98` → 4559 键正常）。
+`FOLD_RAMP` 目前钉在 **98**。加长 ramp 会增键数，动它先数 `profile.csv` 行数。
+
+### 9.4 旧交接快照（步骤 A 之前，留档）
+
 ```
 主仓 HEAD         4eda9f6  chore(track,docs): 现场打印补位置 + 记两条被实测否决的修法
 引擎 HEAD         b85bb77  fix(track): 地形外沿改成连续（沿边插值 + 外沿两侧同高 + 天花板只管别的平台）
@@ -467,3 +512,60 @@ profile.csv       776 行 → 步骤 A 后 ≈4200 行（关键帧，引擎在�
 行驶面格数        75311（shanghai_intl）
 地面网格          737890 三角形 / 368945 四边形
 ```
+
+## 10. 世界朝向（上赛"做反了"）：已修 + 留下的一个点
+
+### 10.1 根因与修法
+
+`project()` 原来是 `(x, z) = (east, north)`。引擎 up = +y，右手代数里 x×y=z，于是
+真实世界的"东×北 = 上"被映射成 "x×z = −y" —— **一次反射**。整张地图是真实赛道的
+镜像：上赛被跑成逆时针、T1 变左手弯。这种状态**几何完全自洽**，除了一条以外所有门禁
+都绿，只有玩家一眼看得出。
+
+修法两处（都在 `tools/make_shanghai_intl.py`）：
+
+1. `project()` 返回 `(east, −north)`：`east×north ↦ x×(−z) = +y`，嵌入保定向。
+2. `environment.csv` 的 `sun_dir` 的 z 分量反号（`0.62, +0.32` → `0.62, −0.32`），
+   否则影子朝向仍留在镜像里。
+
+外加一条**出锅前的断言** `assert_world_orientation(lap, lap_line)`：从计时线往后扫，
+第一个"12 m 内转角 > 3°"的位置必须**向右**（真上赛 T1 是右手"蜗牛"弯，外部事实）。
+判据只用引擎自己的代数（车辆几何右 = forward × up，见 `game_tests.cpp:404`、
+`track_tests.cpp:2204`），不依赖任何 heading 符号约定。镜像的图现在**落不了盘**。
+
+同一批还加了两条工程修正：
+- `src/tests/main_tests.cpp` 开头 `setvbuf(stdout, nullptr, _IONBF, 0)`：门禁输出常被
+  管道接走（`verify.py`），全缓冲会把崩溃前的现场全部丢掉，只剩一个 0xC0000005。
+- **改完 CSV 一定要重烧 `.rushmap`**。`apex-tests --drive-test` 读的是
+  `assets/maps/<map>.rushmap`（存在时），不是 CSV。这一轮有一次把"过期 rushmap +
+  新 CSV"混着跑，地面网格从 368945 四边形涨到 367728×? 的错配状态，
+  `AddTriMesh` 直接 0xC0000005,定位耗费了很久。`verify.py` 每次都会重烧，
+  **手动跑 `apex-tests` 之前要自己烧一次**：
+  `build-tools\tools\mapconv\mapconv.exe assets\maps\shanghai_intl assets\maps\shanghai_intl.rushmap`
+
+### 10.2 留下的一个点（下一个要做的事）
+
+翻面修好之后（`shanghai_intl` 7 红里 5 条已被宽度收敛那套消掉，见 §9/agent-bus #12），
+翻转世界后只剩一处新的地面误差：
+
+```
+[info] ground: 1378 chart probes (8 covered above, 286 edge cells), worst 1.687 m at -191.9/138.9
+```
+
+即 `ground: follows the analytic terrain` 从 0.0625 m 变成 **1.687 m**（一个点）。
+位置在 (−191.9, 138.9)、维修区那一带。下一步：
+
+1. 在那一点打 `track.SurfacePointAt(x,0,z)` 与 `track.TerrainSampleAt(x,z)`，
+   看 `onProfile / signedEdge / lowDh` 分别是谁（大概率是"主赛道与维修道两层平台
+   在同一 (x,z) 上"的归属判断）；
+2. 这属于 §3.1 的 `TerrainSampleAt` 多层归属问题，不是翻转本身 —— 反射是等距变换，
+   它只是把原来的采样网格错开了半格，让那个一直存在的病点落进了探针。
+
+### 10.3 建筑穿模：还没有门禁（下一轮第一件事）
+
+`props.csv` 的摆放（`tools/make_shanghai_intl.py` 的 `PROPS`）**没有任何门禁**检查
+"建筑压到路面/互相重叠"，所以它从来没被抓过。做法：
+在 `track_tests.cpp` 里加一条零容差门 —— 对每个 `PropInstance`，用 `PropProto.positions`
+算世界 AABB（位置 + yaw + scale，y 取 `TerrainHeightAt` 叠加），再与
+`cells_`（或按走廊 `ProfileAt` 的横向范围）做 2D 足迹相交判定；相交即红。
+先让它红，再修 `PROPS` 的 lateral / d 直到绿 —— 与"先让门变成真的"一致。
