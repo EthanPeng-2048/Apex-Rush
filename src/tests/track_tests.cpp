@@ -361,10 +361,15 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
                 if (jac <= 0.f) {
                     ++foldCount;
                     if (foldCount <= 6) {
+                        const float toPrev = c.samples[i].distance - c.samples[prev].distance;
+                        const float toNext = c.samples[next].distance - c.samples[i].distance;
                         std::printf("[info] fold: ci=%d side=%d d=%.1f lat=%.2f jacobian=%.3f "
-                                    "radius=%.1f\n",
+                                    "radius=%.1f ds=%.3f spacing=%.3f/%.3f "
+                                    "turn=%.2fdeg\n",
                                     ci, side, c.samples[i].distance, L, jac,
-                                    std::fabs(shear) > 1e-9f ? 1.f / std::fabs(shear) : 1e6f);
+                                    std::fabs(shear) > 1e-9f ? 1.f / std::fabs(shear) : 1e6f, ds,
+                                    toPrev, toNext,
+                                    std::fabs(shear) * ds * 57.29578f);
                     }
                 }
             }
@@ -1342,12 +1347,19 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     float maxTurnDeg = 0.f;
     int maxSamples = 0;
     float maxTurnExcess = 0.f;
+    float maxTurnD = 0.f;
+    float maxTurnDs = 0.f;
     for (int ci = 0; ci < track.CorridorCount(); ++ci) {
         const TrackCorridor& c = track.CorridorAt(ci);
         maxSamples = std::max(maxSamples, static_cast<int>(c.samples.size()));
         for (size_t k = 0; k + 1 < c.samples.size(); ++k) {
             const float dot = Clampf(Dot(c.samples[k].forward, c.samples[k + 1].forward), -1.f, 1.f);
-            maxTurnDeg = std::max(maxTurnDeg, std::acos(dot) * 180.f / 3.14159265f);
+            const float turn = std::acos(dot) * 180.f / 3.14159265f;
+            if (turn > maxTurnDeg) {
+                maxTurnDeg = turn;
+                maxTurnD = c.samples[k].distance;
+                maxTurnDs = c.samples[k + 1].distance - c.samples[k].distance;
+            }
         }
         if (ci < static_cast<int>(map.corridors.size())) {
             maxTurnExcess = std::max(
@@ -1356,8 +1368,10 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
         }
     }
     std::printf("[info] samples %d, worst projection error %.3f m at d=%.0f m, "
-                "worst turn %.2f deg, max turn excess %.2f deg（两者取最大处不同，不相减）\n",
-                maxSamples, maxProjErr, worstProjD, maxTurnDeg, maxTurnExcess);
+                "worst turn %.2f deg (d=%.1f, 样品间距 %.2f m), max turn excess %.2f deg"
+                "（两者取最大处不同，不相减）\n",
+                maxSamples, maxProjErr, worstProjD, maxTurnDeg, maxTurnD, maxTurnDs,
+                maxTurnExcess);
     std::printf("[info] section samples: %d, worst error at d=%.0f m lat=%.2f, "
                 "projection error %.3f m\n",
                 samples, worstDistance, worstLateral, maxProjErr);
