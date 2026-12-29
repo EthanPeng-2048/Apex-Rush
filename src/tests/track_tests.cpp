@@ -1303,8 +1303,11 @@ int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config) {
         return 1;
     }
     if (map.gridX.size() < 2 || map.gridZ.size() < 2) {
-        std::printf("[SKIP] terrain: map '%s' has no height posts\n", mapName.c_str());
-        return 0;
+        // 没有地形柱 = 这条赛道**没建成**，不是"不需要测"。原来这里 `return 0`
+        // 让缺数据的图静默通过（never-again AP-06），现在算失败并点名是哪张图。
+        std::printf("[FAIL] terrain: map '%s' has no height posts (terrain.csv 缺失？)\n",
+                    mapName.c_str());
+        return 1;
     }
 
     Track track;
