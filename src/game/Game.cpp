@@ -1152,21 +1152,36 @@ void Game::UpdateAI(Racer& racer, float dt) {
     // handed) — see Vehicle::Update. `steer` is positive = steer right.
     const Vec3 right = TransformDirection(state.transform, Vec3{-1.f, 0.f, 0.f});
 
-    // --- Steering: heading error toward a speed-scaled lookahead point,
-    // damped by lateral velocity (anti-sideslip). This is what keeps the car
-    // off the walls — lateral-offset steering alone cuts corners too hard.
-    // The lookahead is short enough to hold a real hairpin line: pure pursuit
-    // with a long aim point sweeps wide through tight corners.
+    // --- 转向：**纯追踪几何前馈 + 偏航率/侧向速度反馈** ---------------------
+    // 旧版是"航向误差 P 环 + 侧向速度阻尼"，两个增益（1.5 / 0.06）是对着某一版
+    // 轮胎标定整定的：换轮胎（后轴侧向能力变）之后整环振荡、直接跑出走廊
+    // （docs/tyre-model-v2.md §6.1 的实测）。几何前馈不依赖轮胎标定 ——
+    // 需要的**前轮转角**由纯追踪直接给出（轴距 + 前视距离），再除以自车在当前
+    // 车速下的满舵角归一化；反馈只负责压侧滑与压住残余偏航率误差。
     const float lookahead = std::min(10.f + state.speed * 0.32f, 30.f);
     const Vec3 target = track_.PositionAt(d + lookahead);
     const Vec3 toTarget = target - state.transform.position;
     float yawErr = std::atan2(toTarget.x, toTarget.z) - std::atan2(forward.x, forward.z);
     while (yawErr > kPi) yawErr -= 2.f * kPi;
     while (yawErr < -kPi) yawErr += 2.f * kPi;
+    const VehicleParams& pSteer = racer.vehicle.Params();
+    const float distToTarget = std::max(1.f, std::sqrt(toTarget.x * toTarget.x +
+                                                       toTarget.z * toTarget.z));
+    // 纯追踪：δ = atan(2·L·sin α / 前视距离)。+X 是几何左，所以 yawErr>0（目标在
+    // 左手）要左舵，而 steer 正 = 右舵 → 取负号。
+    const float deltaPPDeg =
+        std::atan2(2.f * pSteer.wheelbase * std::sin(yawErr), distToTarget) * kRadToDeg;
+    const float lockDeg = std::max(1.f, racer.vehicle.SteerEnvelopeDeg(state.speed));
+    const float steerFF = Clampf(-deltaPPDeg / lockDeg, -1.f, 1.f);
+
     const float lateralVel = Dot(state.velocity, right);
-    // Modest gain + strong anti-sideslip damping: high gain + weak damping
-    // makes the steering loop oscillate at speed and spin the car.
-    float steer = Clampf(-yawErr * 1.5f - lateralVel * 0.06f, -1.f, 1.f);
+    // 期望偏航率 = 同一段几何给出的角速度；右侧转弯在物理里是负偏航。
+    const float yawWanted = state.speed * (2.f * std::sin(yawErr) / distToTarget);
+    const float yawNow = Dot(state.angularVelocity, Vec3{0.f, 1.f, 0.f});
+    // 两条反馈：地板侧滑（尾巴）与偏航率误差。偏航率那条的符号来自
+    // yaw = −g·steer（g>0）：要把偏航率补 +e，方向盘要转 −e/g。
+    const float steerFB = Clampf(-0.06f * lateralVel - 0.35f * (yawWanted - yawNow), -0.5f, 0.5f);
+    float steer = Clampf(steerFF + steerFB, -1.f, 1.f);
 
     // --- Speed target from the sharpest corner inside the braking horizon.
     // The grip budget is derived from the car's own tire / aero calibration:
