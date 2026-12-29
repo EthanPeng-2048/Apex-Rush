@@ -55,7 +55,7 @@ lap=5451.24  main knots=1870  pit knots=120  profile keys=690
 elevation min=4.50 max=11.24
 grades: up +1.79% @ 5350 m, down -2.00% @ 680 m
 tessellate: 45907 格（最多切 24 片），最大扭转 0.0050 m，解析曲面离碰撞面最大 0.0025 m
-crease: 纵向折角最大 4.71°（门禁 5°）          PASS
+crease: 纵向折角最大 4.71°（该门禁已退役，见 track-surface-rework §G-01）
 section: polyline 超出作者折线 2.93°（门禁 4°） PASS
 profile: half width 0.11 m/m / kerb 0.09 m/m   PASS
 ride: height steps 0.00011 m（门禁 0.00015）PASS ← 本轮转绿
@@ -68,7 +68,7 @@ ride: height steps 0.00011 m（门禁 0.00015）PASS ← 本轮转绿
 | # | 门禁 | 起点 | 终点 | 处置 |
 |---|---|---|---|---|
 | 1 | `tessellate: every cell is within the twist budget` | 43 | **0** | 作者侧：平台宽度收到真实量级（见 §6.1）；引擎切片上限 128 **没动** |
-| 2 | `crease: the surface never folds harder than the budget` | 157.2° | **4.11°** | 同上 + 落差按横坡给 + 逐字段落盘容差（§6.3） |
+| 2 | ~~`crease: the surface never folds harder than the budget`~~（已退役） | 157.2° | 当时 4.11° | 同上 + 落差按横坡给；该门禁 2026-12-29 退役，换成 `surface: no zero-area cells` |
 | 3 | `section: no holes on the band boundaries` | 975 | **1** | 同 1；剩 1 点见 §7 |
 | 4 | `section: collision matches ProfileAt` | 4.017 | **PASS** | 同 1（内侧平台不再穿过曲率中心） |
 | 5 | `surface: collision passes through every render vertex` | 3.89 | **0.0005** | 同 1；离 0.5 mm 地板只差一丝，见 §7 |

@@ -4,6 +4,3 @@
 # 现状：zones.csv 的 pit_speed 区间仍是 2%…98% 的占位值，§3.5 检查 4 会红；
 # 出入口线一旦按"走廊起点后 ≥50 m / 终点前 ≥50 m"重写，这里不需要再改。
 pit_speed_kmh,80,km/h,维修区限速
-pit_speed_major_kmh,10,km/h,超过 +10 km/h 进 Time10s 档
-pit_speed_dsq_factor,2.0,ratio,>2x 限速 → DSQ（R-14）
-pit_line_margin_m,50,m,§3.5 检查 4：出入口线离走廊端头至少这么远

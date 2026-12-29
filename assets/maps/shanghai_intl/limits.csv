@@ -9,6 +9,3 @@
 # 新加坡的 60 km/h 不同。数值来源与 shanghai_p0 同一条裁定（v3-plan §5 D-02，
 # 用户裁定，不是 FIA 原文引用），两段用同一个值，因为它们是同一条维修区的先后两段。
 pit_speed_kmh,80,km/h,维修区限速（SIC = 80）
-pit_speed_major_kmh,10,km/h,超过 +10 km/h 进 Time10s 档（R-14 分档）
-pit_speed_dsq_factor,2.0,ratio,>2x 限速 → DSQ（R-14）
-pit_line_margin_m,50,m,§3.5 检查 4：限速区离走廊端头至少这么远（进出合流段不判速）

@@ -76,7 +76,7 @@ cmake --build build-tools --target mapconv mapimport -- -j 8
 | `section: no holes on the band boundaries` | 0 | 相邻两条带的碰撞盒必须盖住共享边。把横向允差收成"只朝平台外侧多盖"会当场报 2 处、最深 5.457 m |
 | `section: physics surface class` | 0（窄带除外） | 窄于 2×0.15 m 的带没有自己的面可宣誓，门禁对它们只裁决高度；stderr 会打"Inherit the neighbour's class"的条数 |
 | `tessellate: analytic surface within the chord budget` | 0 格 / 最大 ≤5 mm | 两张图都是 0 格（4.6 mm / 4.4 mm）；出现非 0 先看采样预算（起终点两端、收尾段） |
-| `crease: the surface never folds harder than the budget` | ≤5° | 实测 test_circuit 3.82°、shanghai_p0 1.65°。这是**几何折角**，路面 unlit、明暗不泄露面片 |
+| ~~`crease: the surface never folds harder than the budget`~~ | — | **已退役（2026-12-29）**：它量的 `TrackCell::normal` 没有消费者，5° 是照实测挑的（[never-again AP-11](never-again.md)）。取而代之：`surface: no zero-area cells`（0，零容差） |
 
 作者源规则（生成器里已经写成断言式的写法）：**带宽为 0 的带，落差必须也是 0**。宽度一路
 收到 0 而落差不变，两个关键帧之间会插出一条近乎垂直的斜肩（实测 0.14 m 宽 / 0.41 m 落差
