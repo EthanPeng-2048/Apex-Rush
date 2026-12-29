@@ -670,8 +670,15 @@ void MeasureTurbo(CaptureAudio& audio, Metrics& metrics) {
     metrics.Add("turbo.start_speed", startSpeed);
     metrics.Add("turbo.full_speed", endSpeed);
     metrics.Add("turbo.lag_ms", t63);
-    metrics.Gate("turbo.lag_ms", t63 >= 150.0 && t63 <= 900.0,
-                 "63% 迟滞在 150–900 ms（数据 tau=0.40 s；更快=没迟滞，更慢=跟不动油门）");
+    // 一阶迟滞的 63% 上升时间**定义上**等于时间常数本身（docs/audio.md 的
+    // tau = 0.40 s），所以判据是"实测 63% 点等于设计 tau"，不是"落在某个宽窗口里"。
+    // 原来写 150–900 ms：那条窗口是照着实测挑的（实测 397 ms），900 那一头等于
+    // 没有上界 —— 典型限幅器（never-again AP-11）。
+    // 允许 5 ms：测量的量化是一帧（64 样本 @48 kHz = 1.33 ms），端点只跑到
+    // tau×10 而非无穷（1−e^-10 = 0.99995，把 63% 的门槛压低一点点）。
+    const double kTurboTauMs = 400.0;
+    metrics.Gate("turbo.lag_ms", std::fabs(t63 - kTurboTauMs) <= 5.0,
+                 "63% 迟滞等于设计时间常数 0.40 s（±5 ms = 测量量化 + 端点偏差）");
 
     Spectrum spectrum;
     spectrum.Analyze(all);

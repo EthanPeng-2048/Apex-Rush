@@ -549,3 +549,20 @@ Jolt/PhysX 源码核对（F-06——本轮的设计依据是"球心到三角形�
 | F-17 | **Web 包的音频回调每帧抛异常**（v2.0.0 在真实浏览器里发现的，不是读代码发现的）：miniaudio 的 WebAudio glue 用 `Module.HEAPF32.buffer` 包混音缓冲，新版 Emscripten 不再把 HEAP 视图挂在 `Module` 上 → 玩家第一次点击（解锁 AudioContext）之后 `onaudioprocess` 每帧抛 `Cannot read properties of undefined (reading 'buffer')`，**网页版从来没出过声**，控制台还刷满。另有 `Module._ma_device__on_notification_unlocked` 在 -O3 下不存在。修法：glue 改用模块作用域的 `HEAPF32`；未导出的解锁通知加 `typeof` 护栏（本游戏不消费设备通知，混音在数据回调里）。两处都在 `miniaudio.h` 里注明"Local change (Apex Rush)" | P1 | **已修**（浏览器实测：点击后 0 console error，菜单可键盘操作） |
 | F-16 | 探针此前把**车身盒**（另一辆车）的 `userData` 当表面类读：那个字段在车身盒上是 part 标签（+1），part 1/2 正好解码成 Grass/Gravel，于是轮子压在别人前翼上会拿到 0.55/0.30 的抓地。v2.0.0 与射线/接触通路一样用 `meshMaterial >= 0` 区分代理盒，非代理盒不上报表面类 | P2 | **已修** |
 
+
+### G. 门禁阈值 vs 推导值（AP-11 扫出来的账）
+
+这一节记的是"阈值是从实测反推出来的"那一类门禁 —— 它们的通过依赖阈值本身，不是设计
+承诺。[never-again.md](never-again.md) AP-11 立了规矩：阈值必须能推出来，推不出来就写
+设计值让门真红，然后修实现。逐条结果如下。
+
+| 编号 | 门禁 | 问题 | 现状 |
+|---|---|---|---|
+| G-01 | crease: the surface never folds harder than the budget | 量的 TrackCell::normal **没有消费者**；5° 是照实测挑的，注释写"实测基线 1.65°"而实测 4.73° | **已退役**（R2），换成零容差的 surface: no zero-area cells |
+| G-02 | section: collision matches ProfileAt | 文档写容差 2 cm，代码写 3 cm | **已收口到 0.02**（实测 0.0111 / 0.0011 / 0.0008，三张图都过） |
+| G-03 | [info] surface class: N narrow-band samples ... | classUnresolvable 从未自增，恒打印 0 —— 一条永远绿的假指标 | **已删**（R1b 删掉"窄带豁免"之后它就是残骸） |
+| G-04 | 	urbo.lag_ms | 设计 tau = 0.40 s，判据写成 150–900 ms（上界等于没有） | **已改成 bs(t63-400) <= 5 ms**（实测 397.33；5 ms = 一帧 1.33 ms 的量化 + 端点偏差） |
+| G-05 | section: polyline is smooth enough (no kerb sawtooth) | 注释自己推出"4° 预算里 2.4° 被平滑部分占掉，留给额外折角只有 1.6°"，代码却把 4° 全当余量；且上限随"作者每样品均值"放大，上赛发夹处绝对允许量 ≈14.5° | **未修**：实测超出 shanghai_intl 2.93° / test_circuit 1.94° / shanghai_p0 0.91°。按注释自己的推导收到 1.6° 会让两张图红 —— 修法在**重采样**（与 chord budget 12.9 mm、umps per 100 m 0.0065 同一根因：重采样在作者中心线之上又加了折），归 T22 |
+| G-06 | ide: the contact surface is the tessellation (chord budget) / ide: bumps per 100 m at 250 km/h | 阈值本身是对的（5 mm = kChordError / 0），实测 0.0129 / 0.0065 就是**真红** | 保持红，归 T22。physics_tests.cpp 里"弦高预算只有 0.1 mm"的说法已改正（那是 test_circuit 的实测值，不是预算） |
+| G-07 | erify.py 的 lap-sim cross-check | 0.30 s / 1.0 km/h / 0.10 MJ 三个容差都是"实测值的两倍"，属限幅器 | **已退役**，换成零容差的 lap-sim script（判车数据逐字一致 + 圈速在数据窗口内）。逐点差改用 	ools/lapsim_diff.py 量（T38） |
+| G-08 | surface: cell twist stays within what its own size allows | 尺寸相关的扭转预算（min(kChordError, 最短边×tan1°)）在**收尖格**上口径未定：短边趋零时比值发散，会稳定误报 | **只打印不判定**（实测最大 9.87× / 1.45× / 0.99×），口径定下来再进门（T39） |

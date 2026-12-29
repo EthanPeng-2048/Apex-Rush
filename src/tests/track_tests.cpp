@@ -769,7 +769,6 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
     float worstDistance = 0.f;
     int misses = 0;
     int classMismatches = 0;
-    int classUnresolvable = 0;
     int samples = 0;
 
     float worstLateral = 0.f;
@@ -1244,16 +1243,15 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
                 PolylineTurnExcess(c.samples, map.corridors[static_cast<size_t>(ci)].points, c.closed));
         }
     }
-    const float authorTurnDeg = maxTurnDeg - maxTurnExcess;
     std::printf("[info] samples %d, worst projection error %.3f m at d=%.0f m, "
-                "worst turn %.2f deg (作者折线 %.2f deg, 超出 %.2f deg)\n",
-                maxSamples, maxProjErr, worstProjD, maxTurnDeg, authorTurnDeg, maxTurnExcess);
+                "worst turn %.2f deg, max turn excess %.2f deg（两者取最大处不同，不相减）\n",
+                maxSamples, maxProjErr, worstProjD, maxTurnDeg, maxTurnExcess);
     std::printf("[info] section samples: %d, worst error at d=%.0f m lat=%.2f, "
                 "projection error %.3f m\n",
                 samples, worstDistance, worstLateral, maxProjErr);
     check(samples > 100, "section: sampled the centerline", static_cast<float>(samples), 100.f);
     check(misses == 0, "section: every sample hits a surface", static_cast<float>(misses), 0.f);
-    check(maxError <= 0.03f, "section: collision matches ProfileAt", maxError, 0.03f);
+    check(maxError <= 0.02f, "section: collision matches ProfileAt", maxError, 0.02f);
     check(maxProjErr <= 0.25f, "section: progress projection is sub-metre", maxProjErr, 0.25f);
     check(maxTurnExcess <= 4.f, "section: polyline is smooth enough (no kerb sawtooth)",
           maxTurnExcess, 4.f);
@@ -1261,8 +1259,6 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config) {
           static_cast<float>(classMismatches), 0.f);
     check(boundaryHoles == 0, "section: no holes on the band boundaries",
           static_cast<float>(boundaryHoles), 0.f);
-    std::printf("[info] surface class: %d narrow-band samples inherit the neighbour's class\n",
-                classUnresolvable);
 
     // ---- 曲面重做 R0 门禁（docs/track-surface-rework.md §6）------------------
     std::printf("[info] surface: %d vertex probes (%d miss, %d covered above), worst %.4f m at "
