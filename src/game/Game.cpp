@@ -1174,8 +1174,10 @@ void Game::UpdateAI(Racer& racer, float dt) {
     }
     curvMax = std::max(curvMax, 0.0012f);
     const VehicleParams& p = racer.vehicle.Params();
-    const float gripRef = 0.5f * (p.frontTire.D0 + p.rearTire.D0);
-    const float aLatBase = 9.81f * gripRef * 0.92f;
+    // 抓地预算读引擎的**唯一**那份（LateralGripLimit），speed=0 即只算轮胎 ——
+    // 下压力在这套悬挂/轮胎模型里不等于额外横向抓地（实测 216 km/h 进 T1 时轮胎
+    // 只能给出 ~0.3 g），按"下压力满值折成抓地"去算会让 AI 以 60 m/s 直冲进去。
+    const float aLatBase = LateralGripLimit(p, 0.f);
     // 抓地预算只算轮胎（aLatBase），不算气动下压力。下压力在这套悬挂/轮胎
     // 模型里不等于额外的横向抓地：实测 216 km/h 进 T1 时轮胎只能给出 ~0.3 g，
     // 按"下压力满值折成抓地"去算会让 AI 以 60 m/s 直冲进去、推头推到 10 m 外。

@@ -144,8 +144,10 @@ struct Fixture {
 
 constexpr float kWheelbase = 3.6f;
 constexpr float kTrackWidth = 1.58f;
-constexpr float kGripRef = 0.75f;
-constexpr float kALatBase = 9.81f * 0.92f * kGripRef;   // 与 AI 的 vLatBase 同一式子
+// 标定车的横向抓地预算：读引擎那一份（LateralGripLimit），不再自带一个
+// kGripRef=0.75 —— 那个数只有真车的一半，于是 R-07 黄旗限速门禁在"一半抓地"的
+// 车上标定，对生产路径没有判别力（docs/never-again.md AP-01，T36）。
+static const float kALatBase = apex::LateralGripLimit(apex::VehicleParams{}, 0.f);
 
 // 在 (走廊, 弧长, 横向偏移) 处按赛道朝向摆一台车，返回它的规则采样。
 CarSample MakeCar(const Track& track, int corridor, float dMain, float corridorD, float lateral,

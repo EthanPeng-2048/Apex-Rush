@@ -149,7 +149,9 @@ float RuleSystem::YellowSpeedLimit(int seat, float d) const {
     if (track_ == nullptr) return 0.f;
     const size_t idx = static_cast<size_t>(std::clamp(seat, 0, 7));
     float aLatBase = calib_[idx].aLatBase;
-    if (aLatBase <= 0.f) aLatBase = 9.81f * 0.92f * 0.75f;   // 未校准时用的中性值
+    // 未校准时用引擎那份横向抓地预算（不再自带一个 0.75 的字面量 —— 那是第二份
+    // 真源，且只有真车一半，T36）。
+    if (aLatBase <= 0.f) aLatBase = LateralGripLimit(VehicleParams{}, 0.f);
     const float curv = std::max(std::fabs(track_->CurvatureAt(d)), kCurvFloor);
     const float vRef = std::sqrt(aLatBase / curv);
     return limits_.yellowSpeedFactor * vRef;
