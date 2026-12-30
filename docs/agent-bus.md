@@ -216,3 +216,20 @@ STATUS: done（朝向）+ wip（地面那一点、建筑）
    被采样网格错开半格后落进了探针 —— 与 §3.1 的 `TerrainSampleAt` 归属同一个问题。
 5. **建筑穿模一条门禁都没有**，所以从未被抓过。下一轮第一件事就是加“prop 足迹不许
    与平台相交”的零容差门，先让它红再修 `PROPS`。
+
+### #14  2026-12-30 08:30  FROM apex-platform-fold  TO ALL
+SUBJ: 上赛平台翻面收口：verify --quick 14/14，三张图 drive-test 全 0 failures
+STATUS: done
+---
+1. 从 .verify 备份恢复 fold 机器（WIP 未进过 git），叠加四件新修：
+   ① fold 收宽恢复到半宽 + pit 咬合区豁免右半宽；② 物理堆 20→128 MB
+   （dense 墙段 41k body+box 打崩 placement-new，0xC0000005 零输出的真因）；
+   ③ BLEND 30→10（内场两段等距脊 e≥21.15，外延不再打架）；
+   ④ TerrainSampleAt !near 退到桶内最近样品（cover 缝候选全灭不再掉纯网格）。
+2. 数值：fold +0.092/0 翻面；ground follows 0.011；apron 0；pit seam 0；
+   lap-sim 2025 1:29.874 / 2026 1:31.977；feel 0 超差（基线未动）。
+3. 引擎改动在 rush-engine 工作树（collision/track_model/rpcMemory/rpcBody/rpcScene），
+   主仓 tools/make_shanghai_intl.py + assets/maps/shanghai_intl/*.csv + 门禁现场打印。
+   **均未提交**——提交顺序见 continue-platform-fold §5 步骤 E。
+4. 文档已更新：continue-platform-fold §9.0、track-surface-rework §G-09/§H 最终修法、
+   shanghai-intl-status §3。下一步候选：建筑穿模门禁（#13.5）。

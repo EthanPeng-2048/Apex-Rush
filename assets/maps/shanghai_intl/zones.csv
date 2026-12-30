@@ -1,6 +1,6 @@
 # kind, start_frac, end_frac[, corridor]
 drs,0.002,0.075
-drs,0.660400,0.807156
+drs,0.661169,0.808096
 sector,0.0,0.3333
 sector,0.3333,0.6667
 sector,0.6667,0.9999

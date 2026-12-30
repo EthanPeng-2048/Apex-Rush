@@ -34,7 +34,16 @@ BACKUP_DIR = os.path.join(os.environ.get("TEMP", "."), "apex_verify", "baseline-
 
 R_EARTH = 6371000.0
 
-LAP_TARGET = 5451.24
+# 5451.24 是官方圈长量级的锚点。dense 折点落盘后引擎建出的圈长与源折线弧长
+# 差 ~0.1%（样条弧长 ≠ 折线弧长），按 L' = L_target × 5451.24 / L_built 迭代
+# 校准到 |L_built − 5451.24| ≤ 0.5（docs/continue-platform-fold.md 步骤 A）。
+LAP_TARGET = 5444.90
+# 引擎 TotalLength()（apex-rush --lap-sim 第一行 length=）。源折线弧长（LAP_TARGET）
+# 与引擎样条弧长不是同一把尺：markings 的 u 按 LAP_TARGET 归一、引擎却乘
+# TotalLength，lap_line 若按源弧长直写，棋盘格中点会偏 lap_line·(total/LAP−1)
+# （实测 6.34 m，门禁 3 m）。lap_line 落盘前乘 total/LAP 换成引擎米制。
+# 置 None 表示尚未校准（lap_line 按源弧长写，与旧行为一致）。
+ENGINE_TOTAL = 5450.78
 OFFICIAL_MIN_Y = 4.50
 OFFICIAL_MAX_Y = 11.24
 MAX_UP_GRADE = 0.03
@@ -70,11 +79,28 @@ RUNOFF_DROP_OUT = 0.10
 # 84° 的侧坡：那条带只剩 9 mm 宽、却仍有 100 mm 落差，法线几乎躺平，相邻段之间
 # 就折出 39°。按坡度给落差，窄带的坡度与宽带一致。
 RUNOFF_SLOPE = 0.012
-BLEND = 30.0
+# 平台外沿之外，解析外延交给作者地形的 blend 距离（引擎 t=(signedEdge−10)/blend）。
+# 30 → 10：交接完成于外沿外 10+10=20 m。上赛内场有一条"两段赛道等距"的脊
+# （实测最小等距 e=21.15 @ (−220.9,170.2)，两段 y=10.78 / 6.78 相差 4 m），
+# 30 的交接半径 40 m 让两层外延在脊上同时还有 70% 权重，winner 一翻脸地面就跳
+# 2.6 m —— 2 m 网格追不上，`ground: follows` 量到 0.73 m（terrain.csv 注释里的
+# 同类坑：网格侧已改成距离加权平均，外延侧只能靠把交接提前到脊之前）。
+# apron 门禁在 e=1 m 处读数（s=0），不受影响；10 m 之外比以前更贴作者地形。
+BLEND = 10.0
 # 内侧平台必须离曲率中心至少这么远（米）：内侧半宽 ≤ 曲率半径 − 这个余量。
 INNER_RADIUS_CLEARANCE = 1.2
 # 路缘石同样要留的余量（比缓冲带小：路缘窄、又是赛道本体的一部分）。
 KERB_CLEARANCE = 0.9
+# 门禁 fold 的 shear 半径 / 本生成器 Hermite shear 复现 的实测比值。
+# T14 fold-worst 现场：门禁 R=6.4、复现 R≈8.2 → 6.4/8.2≈0.78。
+# 差距来自引擎自适应样品的不等距 ds（实测 ds=0.998、toPrev/toNext 不对称）
+# 与 CSV 三位小数取整；复现的是理想 0.2 m 等距 central difference。
+# 改这个数必须同步改 fold-worst 实测记录，不许当限幅器随手调（AP-11）。
+FOLD_R_DERATE = 0.78
+# 翻面收宽的权重坡（米）。比 WINDOW_RAMP=85 更长：T11/T12 交叠区外沿
+# ext−room ≈ 14 m，坡太短时半宽变化率 = 14×1.5/85 ≈ 0.25 m/m（键间），
+# 引擎 smoothstep 再 ×1.5 → 门禁 0.33 > 0.30。140 m 给 14×1.5/140 ≈ 0.15。
+FOLD_RAMP = 98.0
 # 维修道首尾各延长这么多米的等宽小段：断面门禁在 d=0 打射线，而开放走廊
 # 的 d=0 正好是第一排格子的边界，射线会从边上漏下去（实测 pit 入口尖点
 # 命中地面网格，比剖面低 0.2 m）。延长以后 d=0 落在平台内部。
@@ -85,12 +111,10 @@ PIT_BITE = 0.09
 # （直道 10 m 一个），起点前最后一帧如果还没让出，引擎在两道帧之间插值，咬合缝
 # 在起点处量到主赛道外沿 9.5（要求 7.25）。
 PIT_SUPPRESS_LEAD = 25.0
-# 让出区间结束之后，缓冲带/路缘用 smoothstep 长回来的长度。
-#
-# 这个回落**必须真的发生**：`in_pit_section` 原来只把区间算到出口尖 +10 m，于是
-# 折点 d=160 上 kerb_w 直接是 0.632（一点没让），而 d=150 上还是 0 —— 引擎在两道
-# 帧之间线性插值，出口尖端附近的维修道内沿（常数 7.16）与主赛道右沿（7.32）之间
-# 就张出 0.168 m 的缝。
+# 让出区间结束之后，缓冲带/路缘用 smoothstep 长回来的长度（**两侧同一值**：
+# 进入段也有 before 坡，见 weight()）。原先另有一个 in_pit_section 硬边界用它
+# 当"是否在区内"的门，把进入坡整个作废 —— 密集折点下 d0 处 kerb 一帧 1.2→0。
+# 现在只作 weight() 的 pit_ramp，抑制是否生效只看"本图有没有 pit"。
 PIT_SUPPRESS_DECAY = 130.0
 
 WALL_HEIGHT = 1.20
@@ -136,9 +160,6 @@ DENSE_STEP = 0.5
 SMOOTH_PASSES = 16
 SMOOTH_HALF = 4
 SMOOTH_LAMBDA = 0.5
-KNOT_STEP_CORNER = 1.0
-KNOT_STEP_STRAIGHT = 10.0
-CORNER_KAPPA = 1.0 / 300.0
 KNOT_MERGE_TOL = 5e-4
 
 PROFILE_FIELDS = [
@@ -242,12 +263,16 @@ def load_geojson():
 def project(latlon):
     """经纬度 → 引擎世界坐标 = (**东**, **−北**)。
 
-    为什么 z 取 −north：引擎 up = +y，而右手代数里 x×y=z。真实世界是东×北 = 上；
-    把 east→x、north→z 代进去得到 x×z = −y，也就是**一次反射** —— 整张地图成了
-    真实赛道的镜像，上赛被跑成逆时针、T1 变左手弯（玩家报的"赛道做反了"）。
-    取 z = −north 后 east×north ↦ x×(−z) = +y，嵌入保定向。
+    为什么 z 取 −north：引擎 up = +y，而右手代数里 x×y=z。真实世界是
+    东×北 = 上；把 east→x、north→z 代进去就得到 x×z = −y，也就是**一次反射** ——
+    整张地图成了真实赛道的镜像。上赛因此被跑成逆时针、T1 变左手弯（2026-12
+    玩家报的"赛道做反了"就是这个）。取 z = −north 后 east×north ↦ x×(−z) = +y，
+    嵌入保定向，赛道就是真实的那个手性。
 
-    守门的是 `assert_world_orientation()`（出锅前断言，镜像的图不许落盘）。
+    门禁 `world: the first corner after the line is right-handed (T1)` 守这一条：
+    真上赛是顺时针，起终点直道尽头是右手"蜗牛"弯（外部事实，不是从数据里量的）。
+    反射一个世界轴会把所有左右翻过来 ⇒ 那条门必红；整圈旋转 180° 不改变左右 ⇒
+    门正确地不受影响。
     """
     lat0 = sum(p[0] for p in latlon) / len(latlon)
     lon0 = sum(p[1] for p in latlon) / len(latlon)
@@ -402,11 +427,6 @@ def frame_at(dense, d):
     return pos, (fx, fz), (fz, -fx)
 
 
-def curvature_at(d):
-    g = geom()
-    return g["k"][index_at(g["s"], d) % len(g["k"])]
-
-
 # =======================================================================
 # 高程
 # =======================================================================
@@ -551,6 +571,169 @@ def design_radius(d, lap, window=14.0):
     return best
 
 
+def radius_local(d, lap, half=0.1):
+    """与门禁 `profile: platform never folds` **同构**的局部半径。
+
+    门禁量的是**引擎 Hermite 样条**（Track::Resample 第 1 步，折点间 24 细分）
+    上样品 right 向量的 central difference：shear = (right₊−right₋)/ds · forward，
+    R = 1/|shear|。在 dense 折线上直接量对不上 —— Hermite 在折点之间可以比弦
+    更紧（T14 门禁 4.0–6.4，dense 线性插值有时量到 40）。所以先复现同一条
+    Hermite，再在上面量。
+
+    half 是 central difference 的半跨（默认 0.1 → ds=0.2，与门禁 spacing=0.1
+    一致）。
+    """
+    curve = hermite_curve()
+    pts, cum, total = curve["pts"], curve["cum"], curve["total"]
+    scale = total / lap
+    s = (d % lap) * scale
+
+    def idx_at(arc):
+        a, b = 0, len(cum) - 1
+        while a + 1 < b:
+            mid = (a + b) // 2
+            if cum[mid] <= arc:
+                a = mid
+            else:
+                b = mid
+        return a
+
+    def pos_at(arc):
+        i = idx_at(arc)
+        j = min(i + 1, len(pts) - 1)
+        seg = (cum[j] - cum[i]) or 1.0
+        t = clamp((arc - cum[i]) / seg, 0.0, 1.0)
+        return (pts[i][0] + (pts[j][0] - pts[i][0]) * t,
+                pts[i][1] + (pts[j][1] - pts[i][1]) * t)
+
+    def fwd_at(arc):
+        p0, p1 = pos_at(arc - half * scale), pos_at(arc + half * scale)
+        fx, fz = p1[0] - p0[0], p1[1] - p0[1]
+        L = math.hypot(fx, fz) or 1.0
+        return (fx / L, fz / L)
+
+    def right_of(f):
+        rx, rz = f[1], -f[0]   # Cross(up, forward) 水平分量
+        L = math.hypot(rx, rz) or 1.0
+        return (rx / L, rz / L)
+
+    f_prev, f_i, f_next = fwd_at(s - half * scale), fwd_at(s), fwd_at(s + half * scale)
+    r_prev, r_next = right_of(f_prev), right_of(f_next)
+    ds = 2.0 * half * scale
+    dRx = (r_next[0] - r_prev[0]) / ds
+    dRz = (r_next[1] - r_prev[1]) / ds
+    shear = dRx * f_i[0] + dRz * f_i[1]
+    if abs(shear) < 1e-9:
+        return 1e9
+    return 1.0 / abs(shear)
+
+
+_HERMITE = {}
+
+
+def _circ_radius(d, lap, half=0.25):
+    """三点外接圆半径（dense 折线，0.5 m 跨度）。与 radius_local 的 Hermite
+    shear 互补：两者各在对方失灵的点上更接近门禁（见 r_fold 注释）。"""
+    g = geom()
+    dense = g["dense"]
+    pts = [frame_at(dense, (d + off) % lap)[0] for off in (-half, 0.0, half)]
+    (x1, y1), (x2, y2), (x3, y3) = pts
+    a = math.hypot(x2 - x1, y2 - y1)
+    b = math.hypot(x3 - x2, y3 - y2)
+    c = math.hypot(x1 - x3, y1 - y3)
+    area2 = abs((x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1))
+    if area2 < 1e-9:
+        return 1e9
+    return a * b * c / (2.0 * area2)
+
+
+def hermite_curve():
+    """引擎 Track::Resample 第 1 步的 Python 复现：折点 → HermiteCR ×24 → 弧长表。
+
+    折点 = 写进 centerline.csv 的 dense 点（0.5 m）。缓存整条，radius_local 只查表。
+    """
+    if _HERMITE:
+        return _HERMITE
+
+    def hermite(p0, p1, p2, p3, u):
+        def sub(a, b):
+            return (a[0] - b[0], a[1] - b[1])
+
+        def add(*vs):
+            return tuple(sum(v[i] for v in vs) for i in range(2))
+
+        def mul(v, s):
+            return (v[0] * s, v[1] * s)
+
+        def length(v):
+            return math.hypot(v[0], v[1])
+
+        def norm(v):
+            L = length(v)
+            return (v[0] / L, v[1] / L) if L > 1e-12 else (0.0, 0.0)
+
+        chord = max(length(sub(p2, p1)), 1e-4)
+        d0, d1 = sub(p2, p0), sub(p3, p1)
+        m1 = mul(norm(d0), chord) if length(d0) ** 2 > 1e-8 else (0.0, 0.0)
+        m2 = mul(norm(d1), chord) if length(d1) ** 2 > 1e-8 else (0.0, 0.0)
+        u2, u3 = u * u, u * u * u
+        return add(mul(p1, 2 * u3 - 3 * u2 + 1), mul(m1, u3 - 2 * u2 + u),
+                   mul(p2, -2 * u3 + 3 * u2), mul(m2, u3 - u2))
+
+    g = geom()
+    knots = g["dense"]
+    n = len(knots)
+    pts = []
+    for s in range(n):
+        p0, p1 = knots[(s - 1) % n], knots[s]
+        p2, p3 = knots[(s + 1) % n], knots[(s + 2) % n]
+        for k in range(24):
+            pts.append(hermite(p0, p1, p2, p3, k / 24.0))
+    cum = [0.0]
+    for i in range(1, len(pts)):
+        cum.append(cum[-1] + math.hypot(pts[i][0] - pts[i - 1][0],
+                                        pts[i][1] - pts[i - 1][1]))
+    _HERMITE.update(pts=pts, cum=cum, total=cum[-1])
+    return _HERMITE
+
+
+def radius_budget(d, lap, smooth=24.0, fine=2.0):
+    """设计半径预算：外接圆半径先短窗（±fine m）去单点毛刺，再 ±24 m 三角平滑，
+    最后与短窗结果取小。
+
+    为什么不直接用 design_radius：① 它是**滑窗最小值**，窗口切换处跳档，宽度
+    直接取 min(需求, 预算) 时台阶会原样变成宽度台阶，门禁 half width / kerb
+    continuous 就在那儿等着；② 它内部走 turn_deg + 分段常量切线，T14 量到
+    7.22 m，而三点外接圆是 8.21（与源折线 1 m 跨度最小 8.21 一致）—— 偏紧 13%
+    会把 7.25 m 的路面自身半宽都逼进收窄分支（WARNING）。
+    为什么还要 ±2 m 短窗：外接圆在相邻样品上会掉单点毛刺（8.3 邻点中间插一个
+    8.03）， raw min 会把毛刺当成真曲率；引擎门禁读的是 Hermite 重采样后的
+    0.1 m 样品，看不到这种毛刺。短窗仍远小于弯道尺度（T14 弯长约 40 m）。
+    """
+    def _avg(center, half_w):
+        k = int(round(half_w))
+        if k <= 0:
+            return radius_local(center, lap)
+        acc = 0.0
+        wsum = 0.0
+        for i in range(-k, k + 1):
+            w = 1.0 - abs(i) / (k + 1.0)
+            acc += w * radius_local((center + i) % lap, lap)
+            wsum += w
+        return acc / wsum if wsum > 0.0 else radius_local(center, lap)
+
+    fine_r = _avg(d, fine)
+    k = int(round(smooth))
+    acc = 0.0
+    wsum = 0.0
+    for i in range(-k, k + 1):
+        w = 1.0 - abs(i) / (k + 1.0)
+        acc += w * radius_local((d + i) % lap, lap)
+        wsum += w
+    smoothed = acc / wsum if wsum > 0.0 else radius_local(d, lap)
+    return min(smoothed, fine_r)
+
+
 def converge(base, items):
     """多条弯窗对同一侧提出的宽度要求 → 一个连续值。
 
@@ -575,7 +758,7 @@ def build_params_fn(lap):
     wins = [(d0, (d1 - d0) % lap or lap, r) for (d0, d1, r) in corner_windows()]
     ramp = WINDOW_RAMP        # 缓冲带宽度过渡
     kerb_ramp = KERB_RAMP     # 路缘宽度过渡（1.2 m / 28 m = 0.043 m/m，门禁 0.20）
-    pit_ramp = 130.0
+    pit_ramp = PIT_SUPPRESS_DECAY
 
     def weight(d, d0, d1, ramp):
         """窗内恒 1；窗外**两侧**各 ramp 米 smoothstep 到 0（沿弧长，环形）。
@@ -621,9 +804,25 @@ def build_params_fn(lap):
         # 那条带就变成长宽比 1:100 的针 —— 法线被纵向坡度支配，相邻两格折出
         # 173°（实测）。所以另起一个"抑制窗"，用路缘自己的 28 m 过渡乘上去。
         tight = kerb_val < KERB_W - 1e-6
+        # 翻面硬约束的**窗内常量** room（与上面 kerb_val 同一哲学：常量 + 权重，
+        # 不按 d 逐点算，否则 R 的台阶原样写进宽度，半宽连续门禁 0.30 直接红）。
+        # r_fold = min(Hermite shear, 三点外接圆)：两把尺子各抓一种假尖峰 ——
+        # shear 在 d=2870 量到 37 而门禁 20.4，外接圆同点 21.7；T14 则相反
+        # （shear 8.2 / 外接圆可到 5.6）。取小才两边都盖住。
+        # 窗内采样：按 2 m 一步（长窗最多 ~140 点）。原来 span/8 对 271 m 的
+        # T12 窗是 34 m 一步，正好漏掉 d=2870 的 21.7 m 尖点，fold_room 取到
+        # 28.8 —— 比门禁的 L=21.43 还松，收不动。
+        n_samp = max(9, int(spanw / 2.0) + 1)
+        r_fold = 1e9
+        for i in range(n_samp):
+            dd_s = (d0 + spanw * i / (n_samp - 1)) % lap
+            r_fold = min(r_fold,
+                         radius_budget(dd_s, lap), _circ_radius(dd_s, lap))
+        fold_room = max(0.0, r_fold * FOLD_R_DERATE - KERB_CLEARANCE)
         win_geom.append((d0, spanw, ins, out, kerb_val,
                          RUNOFF_IN_APEX * scale_in, RUNOFF_OUT_APEX * scale_in,
-                         wide_out, wide_out + (RUNOFF_OUT_MID - RUNOFF_IN_MID), tight))
+                         wide_out, wide_out + (RUNOFF_OUT_MID - RUNOFF_IN_MID),
+                         tight, ins, fold_room))
     # T14/T15 加宽段：**外侧固定**（在窗口中心定一次）。按逐点曲率符号切换会让
     # 加宽在窗口中间从一侧跳到另一侧 —— 半宽 3 m 的跳变（连续门禁 0.30 m/m）。
     wide_side = "l" if turn_deg(4440.0 % lap, 4600.0 % lap) < 0 else "r"
@@ -637,18 +836,26 @@ def build_params_fn(lap):
         acc_out = {"l": [], "r": []}
         acc_kerb = []
         tight_mask = {"l": 0.0, "r": 0.0}
-        for (d0, spanw, ins, out, kerb_val, rin, rout, wout_in, wout_out, tight) in win_geom:
+        # 翻面 room：每个弯窗一个常量，用 FOLD_RAMP（140 m）权重混进来。
+        fold_rooms = []   # (weight, room, inner_side)
+        for (d0, spanw, ins, out, kerb_val, rin, rout, wout_in, wout_out,
+             tight, fold_side, fold_room) in win_geom:
             w = weight(dd, d0, d0 + spanw, ramp)
-            if w <= 0:
-                continue
-            acc_kerb.append((weight(dd, d0, d0 + spanw, kerb_ramp), kerb_val))
-            acc_in[ins].append((w, rin))
-            acc_out[ins].append((w, rout))
-            acc_in[out].append((w, wout_in))
-            acc_out[out].append((w, wout_out))
-            if tight:
-                tight_mask[ins] = max(tight_mask[ins],
-                                      weight(dd, d0, d0 + spanw, kerb_ramp))
+            w_fold = weight(dd, d0, d0 + spanw, FOLD_RAMP)
+            # 缓冲带/路缘仍按 WINDOW_RAMP；翻面约束按更长的 FOLD_RAMP。
+            # 不能用 w<=0 当总闸 —— 窗坡结束后 FOLD 还有残余权重，
+            # 在那里把 fold_rooms 掐断会把已收的半宽整段放回。
+            if w > 0:
+                acc_kerb.append((weight(dd, d0, d0 + spanw, kerb_ramp), kerb_val))
+                acc_in[ins].append((w, rin))
+                acc_out[ins].append((w, rout))
+                acc_in[out].append((w, wout_in))
+                acc_out[out].append((w, wout_out))
+                if tight:
+                    tight_mask[ins] = max(tight_mask[ins],
+                                          weight(dd, d0, d0 + spanw, kerb_ramp))
+            if w_fold > 0:
+                fold_rooms.append((w_fold, fold_room, fold_side))
         for side in ("l", "r"):
             p[f"runoff_in_{side}"] = converge(BASE[f"runoff_in_{side}"], acc_in[side])
             p[f"runoff_out_{side}"] = converge(BASE[f"runoff_out_{side}"], acc_out[side])
@@ -667,6 +874,11 @@ def build_params_fn(lap):
             hw = p[f"half_width_{wide_side}"]
             p[f"half_width_{wide_side}"] = hw + (HALF_W_WIDE - hw) * w
         # 维修区段：右侧不留缓冲、不要路缘（pit 平台直接贴赛道边）。
+        # in_pit 在这里表示"本图启用了维修区"（write 传 `not no_pit`），**不是**
+        # "落在硬区间内"：抑制量一律走 weight() 的连续坡（两侧各 pit_ramp 米
+        # smoothstep）。原先用 in_pit_section 的硬边界当门，d0 处 wp 从 0 直接
+        # 跳到 1 —— 1 m/10 m 折点把这跳摊成 0.12 m/m 看不出来，整圈 0.5 m 折点
+        # 后同一处 kerb_w 1.2→0 落进单帧，2.4 m/m（门禁 0.20）直接红。
         if in_pit:
             sd0, sd1 = pit_suppress_span(lap)
             wp = weight(dd, sd0 % lap, sd1 % lap, pit_ramp)
@@ -674,6 +886,83 @@ def build_params_fn(lap):
                 for key in ("runoff_in_r", "runoff_out_r", "kerb_w", "kerb_h",
                             "runoff_drop_in_r", "runoff_drop_out_r"):
                     p[key] = p[key] * (1.0 - wp)
+        # 硬约束：**内侧**平台的最外边界必须留在曲率半径以内 —— 偏移量达到半径时
+        # 那条带穿过曲率中心翻面，那是几何事实，不是实现 bug（门禁
+        # profile: platform never folds over itself，判据 = 偏移映射的雅可比 > 0）。
+        #
+        # 每个弯窗一个**常量** fold_room（预计算），这里只按窗口权重混进来 ——
+        # 与 kerb_val / runoff 同一模式。逐点算 room 会把 R 的台阶写进宽度
+        # （实测半宽连续 3.3 m/m，门禁 0.30）。
+        #
+        # 两个余量的区别（别混用）：
+        #   KERB_CLEARANCE = 0.9   —— **硬约束**：平台外沿离曲率中心至少 0.9 m。
+        #   INNER_RADIUS_CLEARANCE = 1.2 —— 设计期望，弯窗里用，这里不用。
+        if fold_rooms:
+            # 在**所有还有权重**的窗里取 room 最小的（最苛刻），用那个窗自己的
+            # 权重做混合。不能设 0.5 硬阈值：权重滑到 0.49→0 时收宽会在半帧内
+            # 整段放回（实测 5.7→7.0 + kerb 0→0.99，连续门禁 2.8 m/m）。
+            # room 与 side 必须来自同一个窗。
+            cands = [(w, room, side) for w, room, side in fold_rooms if w > 1e-6]
+            if cands:
+                best_w, room_fold, side_fold = min(
+                    cands, key=lambda t: (t[1], -t[0]))
+                wmax = best_w
+            else:
+                wmax = 0.0
+                room_fold = 1e9
+                side_fold = "l"
+            if wmax > 0.0:
+                # 目标外沿 = mix(当前外沿, fold_room, wmax)：窗外完全不动，
+                # 窗内收到 fold_room，过渡由 weight() 的 smoothstep 扛。
+                ext = (p[f"half_width_{side_fold}"] + LINE_W + p["kerb_w"] +
+                       p[f"runoff_in_{side_fold}"] + p[f"runoff_out_{side_fold}"])
+                target = ext + (min(room_fold, ext) - ext) * wmax
+                over = ext - target
+                # 收的顺序：缓冲带 → **半宽**。**不收 kerb_w**：它是左右共享的
+                # 单值，为一侧翻面收它会把另一侧的路缘也压掉，释放时两侧一起
+                # 弹回 —— 实测 kerb 连续 0.313 m/m（smoothstep 还要 ×1.5）。
+                # 路缘该收多少由弯窗自己的 tight/kerb_val 管（KERB_RAMP=28 m）。
+                for key in (f"runoff_out_{side_fold}", f"runoff_in_{side_fold}"):
+                    if over <= 1e-9:
+                        break
+                    take = min(p[key], over)
+                    p[key] -= take
+                    over -= take
+                # 缓冲带不够就收半宽。这是几何必须：d=4465.9 左侧外沿 7.25 m 而
+                # 门禁在该点半径只有 6.4 m（1 − 7.25/6.4 = −0.13，翻面），不收就是红。
+                # 收窄沿 FOLD_RAMP=98 m 的 smoothstep 摊开，键间变化率
+                # ≈ over/98×1.5，远低于半宽连续门禁 0.30 m/m（§9.1 实测 0.095）。
+                #
+                # 曾有一版"到此为止不收半宽"，理由是"半宽收到 0.55 m 渲染崩"。
+                # 那次 0xC0000005 的真因是**物理堆 20 MB 耗尽**（密折点下墙段
+                # ~41k 个 body+box ≈ 21 MB，Allocate 返回 NULL 后 placement-new
+                # 打崩），与半宽无关；堆已扩到 128 MB（rpcMemory.h 有推导）。
+                # fold_room 最紧的窗（≈2.96 m）对应的行驶面半宽 ≈2.7 m，不会碰到
+                # 当年 0.55 m 那种退化剖面。
+                if over > 1e-9:
+                    key = f"half_width_{side_fold}"
+                    # 维修区咬合优先（右半宽）：pit 走廊内沿按主赛道右沿 7.25 m
+                    # 对缝，入口段（实测 mainD 4893–4906）半宽被 fold_room 收
+                    # 12 cm 就会把 seam 顶出 3 cm × 3 个样品（pit: lane edge bites）。
+                    # 那段曲率半径 ~10 m：不收右半宽时门禁在整条 pit 上 0 个翻面
+                    # 样品（翻面真正的绑定点是 d=4465 左侧）。守卫区间 =
+                    # pit 让出区间两侧各扩 FOLD_RAMP（weight() 的环形语义），
+                    # 正好盖住 d=4839 那个 side=r 的 fold 窗及其坡。
+                    guard = False
+                    if in_pit and side_fold == "r":
+                        sd0, sd1 = pit_suppress_span(lap)
+                        if weight(dd, sd0 % lap, sd1 % lap, FOLD_RAMP) > 0.0:
+                            guard = True
+                    if not guard:
+                        take = min(p[key], over)
+                        p[key] -= take
+                        over -= take
+                    # fold_room 是**保守**的（R×0.78 − 0.9），比翻面的真实条件
+                    # （|L| < R）严格；半宽收到底还剩 over、又不在守卫区的情况，
+                    # 交门禁判定并显形（不静默）。
+                    if over > 1e-9 and wmax > 0.99 and not guard:
+                        print(f"[taper] 提示 d={dd:.1f}: fold_room={room_fold:.2f} m "
+                              f"收完缓冲带+半宽还剩 {over:.3f} m（交门禁判定）")
         # 毫米级的带不是带（docs/shanghai-intl-status.md §8.9）：宽度从 0 连续长回来
         # 时会经过 1 mm 的针（实测 kerb 在 0.0011 m，全图 120 个样品落在 (0, 5 cm)）。
         # 那条针只有 1 mm 却仍占一个带的宽度预算：细分要为它切一片、门的射线跨在它两侧
@@ -693,25 +982,6 @@ def build_params_fn(lap):
         return p
 
     return params
-
-
-def in_pit_section(d, span, lap):
-    """d（主赛道绝对弧长，无环绕）是否落在维修区跨线上。
-
-    维修区跨终点线：unwrapped 区间 [4900, 5600]，在 [0, 148] 那一段要 +lap 才对得上。
-    上一版写成 `x = d if d >= s else d + lap`：4880 这种"起点**之前**、还没跨线"的
-    弧长被加了一圈，落到 10331 —— 于是维修区起点前的最后几米完全没让出缓冲带，
-    主赛道外沿在咬合缝处还是 9.35 m（门禁要它等于 7.25）。
-
-    判定的上界是**让出区间的上界 + 回落长度**：区间本身在调整，这里必须跟着它走，
-    不能写死一个常数——写死的那一版把回落段整个排除在外，于是让出量在出口尖之后
-    一跳从 1 变成 0。
-    """
-    del span
-    d0, d1 = pit_suppress_span(lap)
-    mid = 0.5 * (d0 + d1)
-    x = d + round((mid - d) / lap) * lap
-    return d0 <= x <= d1 + PIT_SUPPRESS_DECAY
 
 
 # =======================================================================
@@ -746,10 +1016,11 @@ def backup_existing():
 def assert_world_orientation(lap, lap_line):
     """外部事实断言：真上赛是**顺时针**赛道，起终点直道尽头是右手 T1–T2（"蜗牛"弯）。
 
-    这不是从数据里量出来的，而是这条真赛道的属性；用它抓"整张地图被镜像"。
-    2026-12 真发生过：project() 用 east→x、north→z，在引擎的右手代数里带了一次
-    反射，赛道被跑成逆时针、T1 变左手弯。那种状态下**几何完全自洽**——drive-test
-    全绿，只有玩家一眼看出赛道是反的。所以这条断言必须在这里（数据出锅前）。
+    这不是从数据里量出来的，而是这条真赛道的属性；用它来抓"整张地图被镜像"。
+    2026-12 真发生过一次：`project()` 用 east→x、north→z，而引擎的右手代数里
+    x×y=z，于是"东×北=上"被映射成"x×z=−y"——一次反射。结果赛道被跑成逆时针、
+    T1 变左手弯。那种状态下**几何完全自洽**：drive-test 全绿，只有玩家一眼看出
+    赛道是反的。所以这条断言必须在这里（数据出锅前），而不是等门禁发现。
 
     判据不依赖任何"heading 变大是左还是右"的约定，只用引擎自己的代数：
     车辆几何右 = forward × up（src/tests/game_tests.cpp:404、
@@ -760,7 +1031,7 @@ def assert_world_orientation(lap, lap_line):
     while d + 12.0 < lap:
         _, f0, _ = frame_at(None, (lap_line + d) % lap)
         _, f1, _ = frame_at(None, (lap_line + d + 12.0) % lap)
-        cross_y = f0[1] * f1[0] - f0[0] * f1[1]
+        cross_y = f0[1] * f1[0] - f0[0] * f1[1]   # Dot(Cross(f0,f1), up)
         turn = math.degrees(math.asin(clamp(cross_y, -1.0, 1.0)))
         if abs(turn) > 3.0:
             if cross_y >= 0.0:
@@ -787,14 +1058,25 @@ def write_map(check_only=False, no_pit=False):
     params = build_params_fn(lap)
     span = pit_span(lap)
 
-    # ---- 折点：弯里 4 m、直道 16 m
+    # ---- 折点：整圈都是 DENSE_STEP（0.5 m）
+    #
+    # 引擎对折点做弦长限定 Hermite（Track::Resample）。折点间距从 10 m 跳到 1 m
+    # （直道 → 弯入口）时，弯入口的切线被 10 m 那个邻居带偏，样条在弯里切出一个
+    # R≈2.8 m 的尖折——源折线自己是 8.22 m。平台横向偏移在那一带是 22 m，远超
+    # 半径，于是整条带翻面（docs/track-surface-rework.md §H）。
+    #
+    # 这里本来就有 0.5 m 的 dense 折线（centripetal CR + 16 遍低通），只是落盘时
+    # 又抽稀成 1 m/10 m。直接写 dense 点：样条没有可"平滑"的余地，建出来的曲线
+    # 与源折线逐点一致。代价是 centerline.csv 从 62 KB 变成 ~350 KB。
+    #
+    # 原 KNOT_STEP_CORNER/STRAIGHT + CORNER_KAPPA 只服务这段抽稀，已随之删除；
+    # 维修区折线一直用 PIT_KNOT_STEP，不受影响。
     knots = []
     d = 0.0
     while d < lap:
-        step = KNOT_STEP_CORNER if abs(curvature_at(d)) > CORNER_KAPPA else KNOT_STEP_STRAIGHT
         pos, _, _ = frame_at(dense, d)
         knots.append((d, pos[0], pos[1]))
-        d += step
+        d += DENSE_STEP
     # ---- 维修区折点（unwrapped）
     pit_knots = []
     if not no_pit:
@@ -830,12 +1112,15 @@ def write_map(check_only=False, no_pit=False):
     os.makedirs(OUT_DIR, exist_ok=True)
 
     # centerline.csv
+    # lap_line 换算到引擎米制（见 ENGINE_TOTAL 注释）；markings 的 u 仍按源弧长
+    # 归一 —— 引擎把 u 乘 TotalLength 后正好落在换算后的位置上。
+    lap_line_eng = (lap_line * ENGINE_TOTAL / LAP_TARGET) if ENGINE_TOTAL else lap_line
     with open(os.path.join(OUT_DIR, "centerline.csv"), "w", encoding="utf-8", newline="\n") as f:
         f.write("# x, z, y, corridor, closed, terrain_blend[, lap_line_m]  (SIC, OSM-derived shape, ODbL)\n")
         f.write("# lap_line_m 只在走廊第一行生效：u=0 **不是**起终点线（差 312 m，"
                 "docs/lap-sim-trace.md §2.4）。\n")
         for (d, x, z) in knots:
-            extra = f",{lap_line:.2f}" if d == knots[0][0] else ""
+            extra = f",{lap_line_eng:.2f}" if d == knots[0][0] else ""
             f.write(f"{x:.3f},{z:.3f},{elevation(d, lap):.3f},main,1,1{extra}\n")
         for (d, x, z) in pit_knots:
             f.write(f"{x:.3f},{z:.3f},{elevation(d % lap, lap) + PIT_EDGE_DH - PIT_DROP:.3f},"
@@ -846,7 +1131,7 @@ def write_map(check_only=False, no_pit=False):
         f.write("# corridor, u, key=value ...\n")
         prev = None
         for (d, _, _) in knots:
-            p = params(d, (not no_pit) and in_pit_section(d, span, lap))
+            p = params(d, not no_pit)
             if prev is None or not same_params(prev, p) or any(
                     abs(p[k] - prev[k]) > FIELD_TOL[k] for k in PROFILE_FIELDS):
                 kv = ",".join(f"{key}={fmt(p[key])}" for key in PROFILE_FIELDS
@@ -861,7 +1146,7 @@ def write_map(check_only=False, no_pit=False):
             f.write(f"pit,{u:.9g},half_width_l={fmt(half)},half_width_r={fmt(half)}"
                     f",camber=0,kerb_w=0,kerb_h=0,runoff_in_l=0,runoff_in_r=0"
                     f",runoff_out_l=0,runoff_out_r=0,runoff_drop_in_l=0,runoff_drop_in_r=0"
-                    f",runoff_drop_out_l=0,runoff_drop_out_r=0,blend=30\n")
+                    f",runoff_drop_out_l=0,runoff_drop_out_r=0,blend={BLEND:g}\n")
 
     # bands.csv（9 条，顺序即契约）
     with open(os.path.join(OUT_DIR, "bands.csv"), "w", encoding="utf-8", newline="\n") as f:
@@ -934,8 +1219,8 @@ def write_map(check_only=False, no_pit=False):
         f.write("sky_bottom,0.72,0.80,0.88\n")
         f.write("fog,0.74,0.78,0.82\n")
         f.write("fog_density,0.0012\n")
-        # 世界坐标是 (东, −北)，太阳的 z 分量与地理方位角**反号**：影子朝向
-        # 必须跟着世界一起翻，否则"镜像"会从光照里露出来。
+        # 世界坐标是 (东, −北)，所以太阳的 z 分量与地理方位角**反号**：
+        # 地上影子的朝向必须跟着世界一起翻，否则"镜像"会从光照里露出来。
         f.write("sun_dir,0.42,0.62,-0.32\n")
         f.write("sun_intensity,1.25\n")
         f.write("ambient,0.44,0.48,0.55\n")

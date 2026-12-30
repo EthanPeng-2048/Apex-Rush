@@ -48,17 +48,19 @@ T14 的实测最小值随平滑遍数：0 遍 4.69 / 4 遍 6.88 / 8 遍 7.75 / 1
 
 ---
 
-## 3. 当前实测（`--drive-test --map shanghai_intl`）
+## 3. 当前实测（`--drive-test --map shanghai_intl`，2026-12-30 平台翻面收尾后）
 
 ```
-lap=5451.24  main knots=1870  pit knots=120  profile keys=690
+lap=5444.90（源）/ ENGINE_TOTAL=5450.78（引擎米制）  main knots=10890（0.5 m dense）  pit knots=120
+profile keys=4524（FOLD_RAMP=98；>4800 会把引擎打崩，见 continue-platform-fold §9.3）
 elevation min=4.50 max=11.24
 grades: up +1.79% @ 5350 m, down -2.00% @ 680 m
-tessellate: 45907 格（最多切 24 片），最大扭转 0.0050 m，解析曲面离碰撞面最大 0.0025 m
-crease: 纵向折角最大 4.71°（该门禁已退役，见 track-surface-rework §G-01）
-section: polyline 超出作者折线 2.93°（门禁 4°） PASS
-profile: half width 0.11 m/m / kerb 0.09 m/m   PASS
-ride: height steps 0.00011 m（门禁 0.00015）PASS ← 本轮转绿
+tessellate: 178470 格（最多切 3 片），最大扭转 0.0050 m，解析曲面离碰撞面最大 0.0025 m
+profile: 偏移雅可比最小 +0.092，翻面样品 0 / 21306   PASS（G-09 已修）
+profile: half width / kerb width 连续性 PASS
+ground: follows 0.011 m（门禁 0.05）· apron 0 台阶 · pit seam 0 咬不住
+lap-sim 2025 1:29.874 / 2026 1:31.977（两季均在杆位窗口内）
+verify --quick 14/14 PASS
 ```
 
 ---

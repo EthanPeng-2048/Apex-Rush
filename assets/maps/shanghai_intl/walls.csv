@@ -1,5 +1,5 @@
 # corridor, u0, u1, side, offset, height, thickness, material
 main,0,1,left,0,1.2,0.4,wall
-main,0.0272892039,0.898878053,right,0,1.2,0.4,wall
-main,0.944739179,0.981428079,right,0,1.2,0.45,wall
+main,0.0284853716,0.8999247,right,0,1.2,0.4,wall
+main,0.945839226,0.982570846,right,0,1.2,0.45,wall
 pit,0,1,right,0,1.2,0.45,wall

@@ -453,6 +453,43 @@ A–D 全绿之后：
 
 ## 9. 交接时的实况（照抄，便于对齐）
 
+### 9.0 终局 — 2026-12-30（定义完成，§6 全过）
+
+```
+verify --quick    14/14 PASS
+drive-test        test_circuit 0 / shanghai_p0 0 / shanghai_intl 0
+fold              雅可比最小 +0.092，翻面样品 0 / 21306（起点 −4.15 / 75）
+half width / kerb 连续性 PASS；band edges never cross = 0
+ground: follows   0.011 m @ (−130.9, 230.2)（起点 0.73 / 更早 0.0625）
+apron             0 台阶（8060 采样）· pit seam 0 咬不住 · deck 0 poke
+lap-sim 2025      1:29.874（窗口 1:29.500–1:32.500）
+lap-sim 2026      1:31.977（窗口 1:31.000–1:34.000）
+feel              0 项超差 / 0 项只在一侧（基线未动）
+profile keys      4524（<4800 崩溃线）· centerline 11010 · tessellate 178470 格
+```
+
+本轮相对 9.1 落地的增量（细节在 `docs/track-surface-rework.md` §H「最终修法」）：
+
+1. **fold 收绿**：恢复「缓冲带不够收半宽」（旧 0.55 m 崩溃真因是物理堆 20 MB，
+   不是半宽）；pit 让出区间 ±FOLD_RAMP 内豁免右半宽（保咬合缝）。
+2. **物理堆 20 → 128 MB**（`rpcMemory.h`，dense 墙段 ~41k body+box ≈21 MB 打崩
+   placement-new）；`CreateBody`/`AddBox` 空指针显式失败 + `EmitWall` 失败计数。
+3. **ground: follows 0.73 → 0.011**，两处：
+   - `BLEND` 30 → 10：内场等距脊（e≥21.15）整个交还作者地形，两段 y 差 4 m 的
+     外延不再打架；
+   - `TerrainSampleAt` `!near` 退到桶内中心最近样品（cover 缝里候选全灭时不再
+     掉纯网格）；cover 地板试过 2 会把别的平台天花板引进 apron（0.307 红），已回退。
+4. 门禁失败现场增强（`track_tests.cpp` ground worst 三函数并排 + 四顶点高度）——
+   是失败输出的一部分，保留。
+
+**未做（明确不做）**：改 §2.3 七条阈值（零改动）；`kGroundMeshStep` 保持 2.0
+（步骤 C 的 1.5 方案不再需要——0.73 的真因是归属跳变不是弦高）；feel 基线未动
+（0 超差）；§4 两个否决方案未重试。
+
+**保留的备份**（已声明、非匿名临时脚本）：`.verify/make_shanghai_intl.wip-fold.py`
+（fold 机器的恢复源）、`.verify/make_shanghai_intl.flip.py`（朝向翻转实验）、
+`.verify/maps-shanghai-fold-wip/`（同批地图数据）。
+
 ### 9.1 本轮（步骤 A–D）之后 — 2026-12-29 晚
 
 ```

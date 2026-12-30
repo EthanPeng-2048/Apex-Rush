@@ -671,6 +671,8 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
         int edgeCells = 0;
         float chartError = 0.f;
         Vec3 worstChart{};
+        float worstChartX = 0.f, worstChartZ = 0.f;
+        void* worstChartUserData = nullptr;
         auto onProfileAt = [&](float x, float z) {
             return track.SurfacePointAt(Vec3{x, 0.f, z}).onProfile;
         };
@@ -695,12 +697,61 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
                 if (err > chartError) {
                     chartError = err;
                     worstChart = Vec3{x, hit.point.y, z};
+                    worstChartX = x;
+                    worstChartZ = z;
+                    worstChartUserData = hit.userData;
                 }
             }
         }
         std::printf("[info] ground: %d chart probes (%d covered above, %d edge cells), "
                     "worst %.3f m at %.1f/%.1f\n",
                     chartProbes, coveredAbove, edgeCells, chartError, worstChart.x, worstChart.z);
+        if (chartError > 0.05f) {
+            // 失败现场：门禁读的解析面 vs 建网格的地形函数，三者并排 —— 差在哪一
+            // 层（走廊归属 / 薄壳 / blend）一眼可见，不用再回引擎里加打点。
+            const SurfacePoint sp =
+                track.SurfacePointAt(Vec3{worstChartX, 0.f, worstChartZ});
+            const float th = track.TerrainHeightAt(worstChartX, worstChartZ);
+            const Track::TerrainSample ts =
+                track.TerrainSampleAt(worstChartX, worstChartZ);
+            std::printf("[info] ground worst: SurfacePointAt h=%.3f onProfile=%d "
+                        "corridor=%d lateral=%.2f blendT=%.3f | TerrainHeightAt=%.3f | "
+                        "TerrainSampleAt h=%.3f corridor=%d inside=%d signedEdge=%.2f "
+                        "blend=%.3f onLeft=%d center=(%.1f,%.2f,%.1f) | ray=%.3f\n",
+                        sp.height, sp.onProfile ? 1 : 0, sp.corridor, sp.lateral, sp.blendT,
+                        th, ts.height, ts.corridor, ts.inside ? 1 : 0, ts.signedEdge,
+                        ts.blend, ts.onLeft ? 1 : 0, ts.center.x, ts.center.y, ts.center.z,
+                        worstChart.y);
+            // 射线打到的是谁、四面 2 m 网格顶点此刻的 TerrainHeightAt 各是多少：
+            // 顶点插值 ≈ ray → 顶点本身就低（函数在顶点与探针之间跳变）；
+            // 顶点插值 ≈ 解析面 → 射线打中的不是这张地面网格。
+            const float gx = std::floor(worstChartX / 2.f) * 2.f;
+            const float gz = std::floor(worstChartZ / 2.f) * 2.f;
+            const float v00 = track.TerrainHeightAt(gx, gz);
+            const float v10 = track.TerrainHeightAt(gx + 2.f, gz);
+            const float v01 = track.TerrainHeightAt(gx, gz + 2.f);
+            const float v11 = track.TerrainHeightAt(gx + 2.f, gz + 2.f);
+            std::printf("[info] ground worst: grid verts (%.1f,%.1f)=%.3f %.3f %.3f %.3f "
+                        "avg=%.3f | ray userData=%p\n",
+                        gx, gz, v00, v10, v01, v11, 0.25f * (v00 + v10 + v01 + v11),
+                        worstChartUserData);
+            // 最低的那个顶点是谁：corridor/inside/signedEdge 一跳就是归属换层。
+            float bx = gx, bz = gz, bv = v00;
+            if (v10 < bv) { bv = v10; bx = gx + 2.f; bz = gz; }
+            if (v01 < bv) { bv = v01; bx = gx; bz = gz + 2.f; }
+            if (v11 < bv) { bv = v11; bx = gx + 2.f; bz = gz + 2.f; }
+            const Track::TerrainSample bs = track.TerrainSampleAt(bx, bz);
+            const SurfacePoint bp = track.SurfacePointAt(Vec3{bx, 0.f, bz});
+            std::printf("[info] ground worst: low vert (%.1f,%.1f) h=%.3f | "
+                        "TerrainSample corridor=%d inside=%d signedEdge=%.2f blend=%.3f "
+                        "onLeft=%d edgeDh=%.3f lowDh=%.3f slope=%.3f center=(%.1f,%.2f,%.1f) | "
+                        "SurfacePoint h=%.3f onProfile=%d corridor=%d blendT=%.3f\n",
+                        bx, bz, bv,
+                        bs.corridor, bs.inside ? 1 : 0, bs.signedEdge, bs.blend,
+                        bs.onLeft ? 1 : 0, bs.edgeDh, bs.lowDh, bs.slope,
+                        bs.center.x, bs.center.y, bs.center.z,
+                        bp.height, bp.onProfile ? 1 : 0, bp.corridor, bp.blendT);
+        }
         check(chartProbes > 300, "ground: enough chart samples",
               static_cast<float>(chartProbes), 300.f);
         // 阈值 5 cm 的推导（不是"量出来多少就写多少"）：这张网格是**出赛道的粗
