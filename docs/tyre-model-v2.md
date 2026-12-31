@@ -223,8 +223,8 @@ F = (1−w)·F_bristle + w·F_curve,  w = smoothstep(1.0, 3.0, |v|)
 
 | 指标 | 现行 | §6.2 表 |
 |---|---|---|
-| Braking.stopDistanceM | 23.661 | 23.40 |
-| Braking.peakDecelG | 1.8634 | 1.850 |
+| Braking.stopDistanceM | 23.277 | 23.40 |
+| Braking.peakDecelG | 1.8728 | 1.850 |
 | Circle.understeerGradientDegPerG | 0.0668 | 0.367 |
 | CornerThrottle.peakRearSlipDeg | **5.70** | 5.763 |
 | CornerThrottle.peakBetaDeg | **4.00** | 3.896 |
