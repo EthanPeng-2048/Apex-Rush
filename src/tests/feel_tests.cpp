@@ -207,9 +207,14 @@ public:
 
     void DespawnCar() { car_.Despawn(); }
 
+    // 直通通道：跳过 DriverControls（不限速、不反打、不平滑），量到的就是车本身。
+    // 只有需要"裸车响应"的组才打开它（docs/feel-metrics.md §7 T-02/T-03）。
+    void SetRawSteer(bool on) { rawSteer_ = on; }
+
     // 一步：先让车算力，再让世界积分（与 physics_tests 的顺序一致）。
     void StepWith(const CarInput& input) {
-        car_.Update(input, kDt);
+        if (rawSteer_) car_.UpdateUnshaped(input, kDt);
+        else car_.Update(input, kDt);
         rig_.world.Step(kDt);
         Sample();
     }
@@ -282,6 +287,7 @@ private:
     Rig& rig_;
     Vehicle car_;
     Cruise cruise_;
+    bool rawSteer_ = false;   // 见 SetRawSteer()
     std::vector<Frame> frames_;
     Vec3 prevVel_{};
     Vec3 prevFwd_{0.f, 0.f, 1.f};
@@ -621,6 +627,288 @@ void RunSweepSteer(Rig& rig, float targetKmh, MetricSink& sink) {
         }
     }
     sink.Add("SweepSteer.bandwidth3DbHz", bandwidth);
+}
+
+
+// ===========================================================================
+// 2b. 直通通道的扫频：找偏航刚体模态在哪。
+//
+// 为什么必须换一条通道：整形后的扫频在 100 km/h 只有 30.3 °/s 可用转向速率
+// （steerTauWind 0.189 s、包络 5.73°），20% 幅度的正弦在 4 Hz 就要 28.9 °/s、
+// 5 Hz 要 36.1 °/s、8 Hz 要 57.8 °/s —— 超过就削顶，而削顶后的实际轮角正是分母，
+// 比值不能把畸变约掉。所以 3 Hz 以上量到的是输入限速器，不是车。
+//
+// 走直通通道后整形器不在环里，**没有速率上限可撞**，所以幅度保持包络的 20% 不动
+// （不按 1/f 反比）——这样 0.1–3 Hz 那一段可与整形通道逐点对照，两列数之间只有
+// "整形器"这一个差别。
+//
+// 纸算的偏航模态：Iz≈700 kg·m²（复合盒算出）、下压力把 Cα 抬高 ≈29%、100 km/h 下
+// ω_n ≈ 5–6 Hz。那正好在旧扫频的 3 Hz 之上，所以"3 Hz 内无共振"是取样不够。
+// 这个数必须在下面测出来替换掉，不许当结论。
+constexpr float kRawSweepAmplitude = 0.20f;
+
+void RunSweepSteerRaw(Rig& rig, MetricSink& sink) {
+    std::printf("[feel] SweepSteerRaw (0.1-10 Hz, +/-20%% steer, unshaped)\n");
+    static const struct {
+        float hz;
+        const char* label;
+    } kPoints[] = {
+        {0.1f, "0p1Hz"},   {0.25f, "0p25Hz"}, {0.5f, "0p5Hz"}, {0.75f, "0p75Hz"},
+        {1.0f, "1Hz"},     {1.5f, "1p5Hz"},   {2.0f, "2Hz"},   {3.0f, "3Hz"},
+        {4.0f, "4Hz"},     {6.0f, "6Hz"},     {8.0f, "8Hz"},   {10.0f, "10Hz"},
+    };
+    constexpr size_t kCount = sizeof(kPoints) / sizeof(kPoints[0]);
+
+    rig.AddGround();
+    Driver d(rig);
+    d.Spawn();
+    d.Settle();
+    d.ReachSpeed(100.f / 3.6f);
+    d.SetRawSteer(true);
+
+    float gain[kCount];
+    float lag[kCount];
+    for (size_t k = 0; k < kCount; ++k) {
+        gain[k] = kNotReached;
+        lag[k] = kNotReached;
+        for (int i = 0; i < Steps(0.8f); ++i) d.StepCruise(100.f / 3.6f, 0.f);
+
+        const float period = 1.f / kPoints[k].hz;
+        // 低频给 3 个周期就够（锁相窗口已经覆盖），高频必须多给几个周期才能把
+        // 稳态拟合窗口填满：10 Hz 的 3 个周期只有 0.3 s、72 个样品。
+        const float periods = kPoints[k].hz <= 3.f ? 3.f : 6.f;
+        const int total = Steps(std::min(periods * period, 33.f));
+        d.MarkTraceStart();
+        for (int i = 0; i < total; ++i) {
+            const float t = static_cast<float>(i) * kDt;
+            d.StepCruise(100.f / 3.6f, kRawSweepAmplitude * std::sin(2.f * kPi * kPoints[k].hz * t));
+        }
+        const size_t i1 = d.frames().size();
+        const size_t i0 = std::min<size_t>(static_cast<size_t>(Steps(period)), i1 / 3);
+        (void)ResponseAt(d.frames(), i0, i1, kPoints[k].hz, &gain[k], &lag[k]);
+    }
+    d.DespawnCar();
+    rig.Clear();
+
+    for (size_t k = 0; k < kCount; ++k) {
+        sink.Add(std::string("SweepSteerRaw.gain") + kPoints[k].label, gain[k]);
+        sink.Add(std::string("SweepSteerRaw.phaseLag") + kPoints[k].label + "Deg", lag[k]);
+    }
+
+    int best = -1;
+    for (size_t k = 0; k < kCount; ++k) {
+        if (gain[k] == kNotReached) continue;
+        if (best < 0 || gain[k] > gain[best]) best = static_cast<int>(k);
+    }
+    const bool isPeak = best > 0 && static_cast<size_t>(best) + 1 < kCount &&
+                        gain[0] > 1e-6f && gain[best] > gain[0] * 1.001f;
+    sink.Add("SweepSteerRaw.resonanceFreqHz", isPeak ? kPoints[best].hz : kNotReached);
+    sink.Add("SweepSteerRaw.resonancePeakRatio",
+             best >= 0 && gain[0] > 1e-6f ? gain[best] / gain[0] : kNotReached);
+
+    float bandwidth = kNotReached;
+    const float reference = gain[0];
+    if (reference > 1e-6f) {
+        const float floorGain = reference * 0.7071f;
+        for (size_t k = 1; k < kCount; ++k) {
+            if (gain[k] == kNotReached || gain[k - 1] == kNotReached) continue;
+            if (gain[k] > floorGain) continue;
+            const double lx0 = std::log(kPoints[k - 1].hz);
+            const double lx1 = std::log(kPoints[k].hz);
+            const double ly0 = std::log(gain[k - 1]);
+            const double ly1 = std::log(gain[k]);
+            const double want = std::log(floorGain);
+            const double frac = std::fabs(ly1 - ly0) > 1e-9 ? (want - ly0) / (ly1 - ly0) : 0.0;
+            bandwidth = static_cast<float>(std::exp(lx0 + frac * (lx1 - lx0)));
+            break;
+        }
+    }
+    sink.Add("SweepSteerRaw.bandwidth3DbHz", bandwidth);
+}
+
+// ===========================================================================
+// 2c. 悬挂模态：自由衰减（冲量响应）测固有频率与阻尼比。
+//
+// 为什么用冲量而不是"正弦路面"：路面激励要有高频可信的夹具，而我们已经知道
+// 路肩/台阶那套夹具在 220 km/h 会把主行程吃到 80%（O-5），它的"高频段"本身不
+// 可信。冲量只经 IPhysicsWorld 施加，不经输入、不经整形、不依赖任何几何，所以
+// 每一次都逐位可复现。
+//
+// 读法：δ = ln(x1/x2) 取自相邻**同号**极值（相差一个整周期），
+//       ζ = δ/sqrt(4π²+δ²)，f_n = f_d/sqrt(1-ζ²)。
+// 报 f_d（能直接量到的那个）而不是 f_n，免得把换算藏起来。
+//
+// 注意：这两个数里含 rpc 车身体的 `angularDamping = 0.25`（Spawn 里写的），
+// 那是求解器的全局角阻尼，不在减振器里。所以量出来的是"玩家实际感到的阻尼"，
+// 拆开需要另开关——记在 docs/feel-metrics.md §7 T-05。
+struct DecayFit {
+    float freqHz = kNotReached;
+    float zeta = kNotReached;
+    int pairs = 0;        // 参与拟合的整周期对数（0 = 没测出来，必须打印出来）
+    float peakAmp = 0.f;  // 首峰幅值，用来判"这次激励够不够大"
+};
+
+// 极值检测不能设"最小差分"：真实正弦在近峰处相邻样品的差可以小于任何固定常量
+// （2.2 Hz / 240 Hz / 25 mm 时只有 4e-5 m），一设 eps 就一个峰都找不到 —— 第一版
+// 就是这么把 heave 报成 kNotReached 的。改用三件套：
+//   ① 差分变号即候选（不设 eps）；
+//   ② 幅度门 5%（相对首峰）挡噪声尾巴；
+//   ③ **严格交替**过滤：真极值必然正负交替，插在中间的抖动会破坏交替，按幅值留大的。
+// 极值时间用抛物线顶点细化，幅值取样品值（误差 <1%，而且只进对数比，影响更小）。
+template <typename Get>
+DecayFit FitFreeDecay(const std::vector<Frame>& f, size_t i0, size_t i1, Get get, float steady) {
+    DecayFit out;
+    std::vector<float> s;
+    s.reserve(i1 > i0 ? i1 - i0 : 0);
+    float peak = 0.f;
+    for (size_t i = i0; i < i1; ++i) {
+        s.push_back(get(f[i]) - steady);
+        peak = std::max(peak, std::fabs(s.back()));
+    }
+    out.peakAmp = peak;
+    if (s.size() < 8 || peak <= 0.f) return out;
+
+    struct Ext {
+        float t;
+        float v;
+    };
+    std::vector<Ext> ext;
+    const float minAmp = 0.03f * peak;
+    for (size_t k = 1; k + 1 < s.size(); ++k) {
+        const float a = s[k - 1];
+        const float b = s[k];
+        const float c = s[k + 1];
+        const bool isMax = b >= a && b > c;
+        const bool isMin = b <= a && b < c;
+        if (!isMax && !isMin) continue;
+        if (std::fabs(b) < minAmp) continue;
+        const float denom = a - 2.f * b + c;
+        float off = 0.f;
+        if (std::fabs(denom) > 1e-12f) off = Clampf(0.5f * (a - c) / denom, -0.5f, 0.5f);
+        ext.push_back({(static_cast<float>(k) + off) * kDt, b});
+    }
+
+    std::vector<Ext> clean;
+    for (const Ext& e : ext) {
+        if (!clean.empty() && Signf(e.v) == Signf(clean.back().v)) {
+            if (std::fabs(e.v) > std::fabs(clean.back().v)) clean.back() = e;
+            continue;
+        }
+        clean.push_back(e);
+    }
+
+    // 周期：k 与 k+2 同号 => 相隔一个整周期。
+    if (clean.size() < 3) return out;   // 少于 1.5 个周期，回归没有意义
+    double sumT = 0.0;
+    int periods = 0;
+    for (size_t k = 0; k + 2 < clean.size(); k += 2) {
+        sumT += static_cast<double>(clean[k + 2].t - clean[k].t);
+        ++periods;
+    }
+    if (periods == 0) return out;
+    const double period = sumT / static_cast<double>(periods);
+
+    // 衰减率：对**全部**极值做 ln|v| = a + b·t 的最小二乘，σ = -b。
+    // 逐对求对数衰减率只用 3 个极值，8 Hz 上 0.14 s 就掉到 5%，一对的抖动太大。
+    double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+    const double n = static_cast<double>(clean.size());
+    for (const Ext& e : clean) {
+        const double t = static_cast<double>(e.t);
+        const double y = std::log(std::fabs(static_cast<double>(e.v)));
+        sx += t;
+        sy += y;
+        sxx += t * t;
+        sxy += t * y;
+    }
+    const double den = n * sxx - sx * sx;
+    if (std::fabs(den) < 1e-12) return out;
+    const double sigma = -(n * sxy - sx * sy) / den;
+    const double wd = 2.0 * kPi / period;
+    const double wn = std::sqrt(wd * wd + sigma * sigma);
+    out.pairs = periods;
+    out.freqHz = static_cast<float>(1.0 / period);
+    // 幅值在增长时 σ < 0 => ζ < 0，照实报出来（那是"不稳定"的信号，不是坏数据）。
+    out.zeta = static_cast<float>(sigma / wn);
+    return out;
+}
+
+void RunRideDecay(Rig& rig, MetricSink& sink) {
+    std::printf("[feel] RideDecay (impulse, heave + roll)\n");
+    // 两个通道分开做：同一次冲量里 heave 与 roll 的模态会混在一起，分开施加才
+    // 谈得上"固有频率"。
+    const struct {
+        const char* label;
+        bool roll;
+        float* freq;
+        float* zeta;
+    } kModes[] = {
+        {"heave", false, nullptr, nullptr},
+        {"roll", true, nullptr, nullptr},
+    };
+    float heaveF = kNotReached, heaveZ = kNotReached;
+    float rollF = kNotReached, rollZ = kNotReached;
+    (void)kModes;
+
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool roll = (mode == 1);
+        rig.AddGround();
+        Driver d(rig);
+        d.Spawn();
+        d.Settle(1.2f);
+        const float m = d.params().mass;
+        const Transform pose = d.car().State().transform;
+        const Vec3 right = TransformDirection(pose, Vec3{1.f, 0.f, 0.f});
+        // heave：0.35 m/s 的垂直起跳 ≈ 静态压缩（48 mm）的 52%，不会离地。
+        // roll：一对反向冲量（纯力偶），所以不夹带垂向平移。
+        const float jHeave = 0.35f * m;
+        const float jRoll = 0.15f * m;
+        if (roll) {
+            const float half = 0.5f * d.params().trackWidth;
+            (void)rig.world.ApplyImpulse(d.car().Chassis(), Vec3{0.f, jRoll, 0.f},
+                                         pose.position + right * half);
+            (void)rig.world.ApplyImpulse(d.car().Chassis(), Vec3{0.f, -jRoll, 0.f},
+                                         pose.position - right * half);
+        } else {
+            (void)rig.world.ApplyImpulse(d.car().Chassis(), Vec3{0.f, jHeave, 0.f}, pose.position);
+        }
+        d.MarkTraceStart();
+        for (int i = 0; i < Steps(2.5f); ++i) d.StepWith(CarInput{});
+        d.DespawnCar();
+        rig.Clear();
+
+        const std::vector<Frame>& f = d.frames();
+        if (f.size() < static_cast<size_t>(Steps(1.0f))) continue;
+        const size_t tail0 = f.size() > static_cast<size_t>(Steps(0.4f))
+                                 ? f.size() - Steps(0.4f)
+                                 : 0;
+        if (roll) {
+            const float steady =
+                MeanSigned(f, tail0, f.size(), [](const Frame& x) { return x.rollDeg; });
+            const DecayFit fit =
+                FitFreeDecay(f, 0, f.size(), [](const Frame& x) { return x.rollDeg; }, steady);
+            rollF = fit.freqHz;
+            rollZ = fit.zeta;
+            std::printf("[feel]   roll: peak %.4f deg, %d pairs -> f_d %.3f Hz, zeta %.3f\n",
+                        static_cast<double>(fit.peakAmp), fit.pairs,
+                        static_cast<double>(fit.freqHz), static_cast<double>(fit.zeta));
+        } else {
+            const float steady =
+                MeanSigned(f, tail0, f.size(), [](const Frame& x) { return x.pos.y; });
+            const DecayFit fit =
+                FitFreeDecay(f, 0, f.size(), [](const Frame& x) { return x.pos.y; }, steady);
+            heaveF = fit.freqHz;
+            heaveZ = fit.zeta;
+            // 测不出来必须说出来（AP-10），别让 -999 静静地躺在基线里。
+            std::printf("[feel]   heave: peak %.4f m, %d pairs -> f_d %.3f Hz, zeta %.3f\n",
+                        static_cast<double>(fit.peakAmp), fit.pairs,
+                        static_cast<double>(fit.freqHz), static_cast<double>(fit.zeta));
+        }
+    }
+
+    sink.Add("Ride.heaveFreqDampedHz", heaveF);
+    sink.Add("Ride.heaveDampingRatio", heaveZ);
+    sink.Add("Ride.rollFreqDampedHz", rollF);
+    sink.Add("Ride.rollDampingRatio", rollZ);
 }
 
 // ===========================================================================
@@ -1135,6 +1423,11 @@ int RunFeelSuite(IPhysicsWorld& world, const Config& config, const std::string& 
     RunCornerThrottle(rig, sink);
     RunSingleBump(rig, sink);
     RunKerb(rig, sink);
+    // 新组一律追加在末尾：既有 158 项的名字与顺序都是契约，插在中间等于换基线。
+    // 这两组只记录、不进 tools/verify.py 的判据（AP-05 / AP-09：先把读数跑稳，
+    // 再决定"多大算错"）。
+    RunSweepSteerRaw(rig, sink);
+    RunRideDecay(rig, sink);
 
     // 返回值非 0 只表示"激励本身没跑起来"，不表示"手感不好"（见 tests.h 的契约）。
     if (!rig.ok) {
