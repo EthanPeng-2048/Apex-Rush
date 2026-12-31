@@ -1528,7 +1528,7 @@ void RunStandstill(Rig& rig, MetricSink& sink) {
 // ω 的来源：`VehicleState::wheels[]` 里**没有** ω 字段（只有 slipRatio / 载荷 /
 // 压缩量 / 接触量），引擎也不归测量台改。这里改用 `Vehicle::SaveState()`（rollback
 // 的公开入口，const、无副作用）读 `wheelOmega`。但有一个坑：驱动的后轴是
-// `slaved`（TireModel::Compute 只在 !slaved 时积分 omega_，见 vehicle_impl.cpp:209），
+// `slaved`（TireModel::Compute 只在 !slaved 时积分 omega_，见 vehicle_impl.cpp:229），
 // 后轮的 `Omega()` 是一份**不再更新的书签值** —— 拿它算误差量到的是记账，不是模型。
 // 所以误差项只对"ω 真的在积分"的前轮取最大值；后轮的那份误差只打一行诊断，
 // 不进指标。rearSlipRatio5kmh 才是后轴的量级观察（纯滚动应≈0）。
