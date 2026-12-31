@@ -1,6 +1,6 @@
 # 方程式系列长期设计与开发路线
 
-2026-12-28 · 设计提案。系列采用 [PACEBORNE · 以速为生](brand.md) 作为首选品牌方案，当前工程仍叫 Apex Rush Online。
+2026-12-28 · 设计提案。系列采用 [PACEBORNE · 以速为生](brand.md) 作为品牌方案；对外展示名已于 2026-12-30 改为 PACEBORNE: Formula，源码标识仍叫 Apex Rush Online。
 本篇定义方向与阶段出口，具体缺陷和数值判据沿用 [V3 总纲](v3-plan.md) 及其专项文档。
 
 ## 产品与玩家经历
@@ -48,9 +48,21 @@
 
 ## 品牌迁移与回滚
 
-2026-12-28 网页初筛发现 [Random.Express 的 Gridward](https://random.express/gridward/) 已用于方块益智游戏。存在同名搜索冲突，建议另备候选。未完成商标核查。
+2026-12-30 对 PACEBORNE 做了定名前检索，结论是**可用于展示层**，但**商标未核**：WIPO Global Brand Database、USPTO tmsearch、TMview 三个入口在本机都被反爬拦下（403 / 404 / Request Rejected），必须在浏览器里人工完成，按 [品牌稿](brand.md) 的发布前清单执行。此前候选 Gridward 因 [Random.Express 的同名方块益智游戏](https://random.express/gridward/) 冲突已废弃，仅留作记录。
 
-1. **现在只登记候选。** 定名前检索同名及近似拼写，覆盖游戏商店、代码托管、域名和目标市场商标数据库，留存日期、链接、冲突与备选名。尚未完成检索，待项目负责人确认。保持远程地址、子模块、构建目标和发行包不变。
+| 渠道 | 查法 | 2026-12-30 结果 |
+|---|---|---|
+| Steam 商店 | 官方 `storesearch` API（paceborne / paceborn） | `total=0`，无同名商品 |
+| itch.io / Google Play | 站内搜索 | 无精确同名，只出 Aceborne / PaceBreaker / Spaceborne Survivors / Fableborne 等近似 |
+| GitHub | `/users/paceborne`、仓库搜索 | 用户名可用；存在 `ericcurtin/paceborne`（2026-12-29 建、0 star、Apache-2.0、跑步/健康 App、homepage 空），未以该名发行 |
+| 域名 | RDAP + DNS | `paceborne.com` 已被注册（Squarespace，2026-09-18，`clientTransferProhibited`），当前只是 "Coming Soon" 占位页；`.io` / `.game` / `.dev` / `paceborn.com` 无 A 记录（DNS 不解析不等于可注册） |
+| 商标 | 上述三库 | **未核**，见上 |
+
+**已执行（2026-12-30，只改展示层）**：窗口标题 `PACEBORNE: Formula`（`src/main.cpp:538`）、主菜单标题 `PACEBORNE`（`Game.cpp` 的 `BuildMenuScreen`）、`README.md` 首行、`CREDITS.txt` 首行、发行包名 `paceborne-formula-<ver>-win64-avx2-static.zip`（`tools/package_win.ps1`）。顺带修掉主菜单暗底：它按"居中于按钮列"算，而标题实际是从 `s.x` 左对齐，旧名凑巧没露头，新名越界——实测左右留白 80/5 px → 37/37 px。
+
+**刻意未改（源码标识，留到第 3 步单独立项）**：`project(ApexRushOnline)`、`apex-rush.exe`、`apex-tests.exe`、`APEX_*` 宏与环境变量、`config.rushconf`、`Fnv1a("apex-rush-lan-v1")` 协议盐、`--version` 输出、仓库目录名与 remote。**包名已改而 exe 名未改，两者暂不一致**，是这一步有意的取舍：exe 名被 `verify.py`、`lan-smoke.ps1`、单文件 HTML 打包和 README 里几十条命令引用。
+
+1. **现在只登记候选。** 定名前检索同名及近似拼写，覆盖游戏商店、代码托管、域名和目标市场商标数据库，留存日期、链接、冲突与备选名。保持远程地址、子模块、构建目标和发行包结构不变。
 2. **确认后先改展示。** 盘点 README、CREDITS、src/main.cpp、Game.cpp、LanGame.cpp、窗口、菜单和发行文案。集中管理显示名，保留旧名检索提示。联机协议、发现标识、存档目录和配置键单独审查，禁止全局替换。
 3. **再改分发。** 核查 CMakeLists.txt、打包脚本、测试和下载入口。用旧配置、旧存档样本及新装环境分别启动，验证新旧客户端发现与连接，无法兼容时明确提示版本。迁移前备份，失败恢复原档和旧包，保留历史发行物。
 4. **仓库最后单独决策。** 获明确授权后才调整托管名称与远程地址，核对 .gitmodules、CI、文档及旧链接跳转，用全新递归克隆构建验证。保留原地址清单与回退步骤。Rush Engine 继续独立命名。

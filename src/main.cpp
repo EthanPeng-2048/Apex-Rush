@@ -535,7 +535,7 @@ int main(int argc, char** argv) {
     // （否则这条路径只有断屏时才会被走到，等于没有门禁）。
     const bool forceHeadless = std::getenv("APEX_FORCE_HEADLESS") != nullptr;
     IRenderer* backendPtr = nullptr;
-    if (!forceHeadless && raylibBackend.Init(width, height, "Apex Rush Online")) {
+    if (!forceHeadless && raylibBackend.Init(width, height, "PACEBORNE: Formula")) {
         backendPtr = &raylibBackend;
     } else if (wantsCapture && headlessBackend.Init(width, height, "headless")) {
         std::fprintf(stderr,

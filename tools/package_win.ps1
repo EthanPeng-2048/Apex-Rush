@@ -1,8 +1,8 @@
-# Apex Rush Online - Windows x64 package builder
+# PACEBORNE: Formula - Windows x64 package builder
 #
 #   powershell -ExecutionPolicy Bypass -File tools/package_win.ps1
 #
-# Produces dist/apex-rush-<version>-win64-avx2-static.zip containing the static
+# Produces dist/paceborne-formula-<version>-win64-avx2-static.zip containing the static
 # exe plus exactly the assets the game loads at runtime:
 #   assets/maps/**          map authoring data + baked .rushmap
 #   assets/models/cars/     baked car visuals (.cvb)
@@ -25,7 +25,7 @@ if (-not (Test-Path $exe)) {
 
 $version = (Select-String -Path (Join-Path $repo "CMakeLists.txt") `
         -Pattern 'project\(ApexRushOnline VERSION ([0-9.]+)').Matches[0].Groups[1].Value
-$name = "apex-rush-$version-win64-avx2-static"
+$name = "paceborne-formula-$version-win64-avx2-static"
 $stage = Join-Path $repo "dist\$name"
 $zip = Join-Path $repo "dist\$name.zip"
 

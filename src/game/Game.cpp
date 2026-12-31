@@ -1957,7 +1957,7 @@ void Game::BuildMenuScreen() {
     const float w = static_cast<float>(renderer_.ScreenWidth());
     const float h = static_cast<float>(renderer_.ScreenHeight());
     UiScreen& s = screens_.menu;
-    s.title = "APEX RUSH";
+    s.title = "PACEBORNE";
     s.titleSize = 68;
     s.x = w * 0.5f - 165.f;
     s.y = h * 0.24f;
@@ -2002,8 +2002,10 @@ void Game::RenderMenu() {
     // （"START RACE" 正好叠在一台车上）。垫一层暗底，别的什么都不改。
     {
         const UiScreen& s = screens_.menu;
-        // 暗底要盖住标题：标题比按钮列宽（68 px 的 "APEX RUSH" ≈ 390 px，
-        // 按钮列固定 330），按实测宽度取最大值，否则标题右边会露在底外。
+        // 标题和按钮列都从 s.x 左对齐（ui_impl.cpp：DrawText2D(title, screen.x…)），
+        // 所以暗底要盖住的是 [s.x, s.x + max(330, 标题宽)]：标题比按钮列宽
+        // （68 px 的 "PACEBORNE" 实测 415 px，按钮列固定 330），按实测宽度取最大值，
+        // 否则标题右边会露在底外。曾经按"居中于按钮列"算，新名越界 2 px。
         const float titleW = renderer_.MeasureText2D(s.title, s.titleSize).x;
         const float contentW = std::max(330.f, titleW);
         const float padX = 40.f;
@@ -2011,7 +2013,7 @@ void Game::RenderMenu() {
         const float bottom = s.rowStartY +
                              s.rowHeight * static_cast<float>(s.widgets.size()) + 20.f;
         const float scrimW = contentW + padX * 2.f;
-        hud::PlateBox(renderer_, s.x + 165.f - contentW * 0.5f - padX, top, scrimW,
+        hud::PlateBox(renderer_, s.x - padX, top, scrimW,
                     bottom - top, 0.66f);
     }
     ui_.Draw(screens_.menu, renderer_);

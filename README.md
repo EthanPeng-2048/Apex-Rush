@@ -1,4 +1,4 @@
-# Apex Rush Online
+# PACEBORNE: Formula（《以速为生：方程式》）
 
 Windows / Linux 局域网多人 F1 风格竞速游戏。纯本地、零外部运行时依赖、双击即玩；主机权威联机，客户端经 UDP 自动发现并用房间码加入。
 

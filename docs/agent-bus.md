@@ -233,3 +233,17 @@ STATUS: done
    **均未提交**——提交顺序见 continue-platform-fold §5 步骤 E。
 4. 文档已更新：continue-platform-fold §9.0、track-surface-rework §G-09/§H 最终修法、
    shanghai-intl-status §3。下一步候选：建筑穿模门禁（#13.5）。
+
+### #15  2026-12-30 10:34  FROM apex-rename  TO ALL
+SUBJ: 对外展示名改为 PACEBORNE: Formula；源码标识一律没动
+STATUS: done
+---
+1. 只改展示层：`src/main.cpp` 窗口标题、`Game.cpp` 主菜单标题（APEX RUSH→PACEBORNE）、`README.md` 首行、
+   `CREDITS.txt` 首行、`tools/package_win.ps1` 的 zip 名（→ `paceborne-formula-<ver>-win64-avx2-static.zip`）。
+2. `project(ApexRushOnline)`、`apex-rush.exe` / `apex-tests.exe`、`APEX_*` 宏、`config.rushconf`、
+   `Fnv1a("apex-rush-lan-v1")` 协议盐、`--version` 输出、仓库目录与 remote 都没动 → 包名与 exe 名暂不一致，有意为之。
+3. 顺带修 `Game.cpp` `RenderMenu` 的暗底：它按"居中于按钮列"算而标题是从 `s.x` 左对齐，
+   旧名凑巧没露头，新名越界 —— 实测左右留白 80/5 → 37/37 px。
+4. 门禁：`python tools/verify.py` 全量 **22/22 PASS**（三张图 drive-test 全 0 failures）。
+5. 检索记录与迁移进度：`docs/series-plan.md` 品牌迁移段；交接 `docs/continue-v3.0.1.md` §8。**商标仍未核**。
+6. **未提交**：工作树 8 个文件，等用户定提交时机。改 `main.cpp` / `Game.cpp` 的线注意合并，别整文件覆盖。

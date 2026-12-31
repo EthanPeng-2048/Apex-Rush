@@ -208,3 +208,19 @@ ers_continuous, drive_share, rolling_resistance
 6. 明确没做（理由在 audio.md §7）：路肩/触底的**游戏内接线**（等物理层把 `SurfaceClass`
    带进 `ContactEvent`，DSP 已就绪）、HRTF/遮挡、样本库、卷积混响、绝对 dB SPL 标定。
 
+
+## 8. 展示名已改（2026-12-30，只动展示层）
+
+1. 对外显示名改为 **PACEBORNE: Formula**（中文《以速为生：方程式》）。品牌设计稿在 `docs/brand.md`，
+   检索记录与迁移进度在 `docs/series-plan.md` 的品牌迁移段。
+2. 改到的位置只有五处：窗口标题（`src/main.cpp` 的 `raylibBackend.Init`）、主菜单标题
+   （`Game.cpp` 的 `BuildMenuScreen`，`APEX RUSH` → `PACEBORNE`；都是 9 个字符，但实测标题宽
+   415 px，旧注释里写的"≈ 390 px"只是估算）、`README.md` 首行、
+   `CREDITS.txt` 首行、发行包名（`tools/package_win.ps1` → `paceborne-formula-<ver>-win64-avx2-static.zip`）。
+3. 顺带修了主菜单暗底：它按"居中于按钮列"算，而标题是从 `s.x` 左对齐，旧名凑巧没露头，
+   新名越界 —— 实测左右留白 80/5 px → 37/37 px。改动在 `Game.cpp` 的 `RenderMenu`。
+4. **源码标识一律没动**：`project(ApexRushOnline)`、`apex-rush.exe`、`apex-tests.exe`、`APEX_*` 宏、
+   `config.rushconf`、`Fnv1a("apex-rush-lan-v1")` 协议盐、`--version` 输出、仓库目录名与 remote。
+   因此**包名与 exe 名暂不一致**（`paceborne-formula-*.zip` 里仍是 `apex-rush.exe`），这是有意的取舍。
+5. 商标仍未核：WIPO / USPTO / TMview 三个入口在本机被反爬拦下，发布前必须人工在浏览器完成。
+6. 门禁：`python tools/verify.py --quick` 14/14 PASS（三张图 drive-test 全 0 failures）。

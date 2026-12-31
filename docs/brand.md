@@ -1,6 +1,6 @@
 # PACEBORNE · 以速为生
 
-2026-12-28 · 系列品牌设计稿。供游戏文案、商店页面和开源项目介绍使用。当前工程名仍为 Apex Rush Online，迁移步骤见[系列路线图](series-plan.md)。
+2026-12-28 · 系列品牌设计稿。供游戏文案、商店页面和开源项目介绍使用。对外展示名已于 2026-12-30 改为 PACEBORNE: Formula，源码标识仍是 Apex Rush Online / `apex-rush`，迁移进度见[系列路线图](series-plan.md)。
 
 > 「为速度而生」是年轻车手刚刚踏入赛场时的浪漫。  
 > 「以速度为生」是成为职业车手之后必须面对的现实。
@@ -50,12 +50,14 @@
 
 - 封面和商店标题统一用 **PACEBORNE**，英文正文可写 **Paceborne**。末尾保留 **e**。中文正文首次提及作品时写全名，后文可简称《以速为生》。
 - 英文副标题前用半角冒号加空格，中文用全角冒号。联机能力在功能介绍中说明，标题不加 Online。
-- GitHub 命名建议为 `paceborne`、`paceborne-formula` 和 `paceborne-rally`。这些名称尚未核实可用性。Rush Engine 沿用独立名称。
+- GitHub 命名建议为 `paceborne`、`paceborne-formula` 和 `paceborne-rally`。其中 `paceborne` 用户名已于 2026-12-30 核实未被占用，另两个尚未核实。Rush Engine 沿用独立名称。`paceborne.com` 已被他人注册，官网或商店短链需另选域名。
 - 介绍拟真度时写明已验证的车型、工况和数据。F1 25 和 iRacing 是内部参照，避免暗示官方授权或已达到同等拟真水平。
 
 ## 选名记录与发布前核查
 
 2026-12-28 的公开网页初筛中，Steam 和 GitHub 索引未见明显同名赛车项目。[Paceborn](https://www.gliakit.com/examples/paceborn-running-coach-app) 已用于跑步教练应用设计案例，与 Paceborne 同音，口头传播时容易漏写末尾的 e。中文「以速为生」未发现明显同名赛车游戏。索引覆盖有限，商标、账号和域名可用性均待核实。
+
+2026-12-30 复核：Steam 官方 `storesearch` 对 paceborne / paceborn 均为 `total=0`；itch.io 与 Google Play 无精确同名；GitHub 用户名 `paceborne` 未被占用，但同日出现一个同名跑步 App 仓库（`ericcurtin/paceborne`，0 star、未发行）；`paceborne.com` 已于 2026-09-18 被 Squarespace 注册并停留在 "Coming Soon" 占位页。商标库（WIPO / USPTO / TMview）在本机被反爬拦下，**商标仍未核**。据此已执行展示层改名，记录见[系列路线图](series-plan.md)的品牌迁移段。
 
 | 备选 | 取舍 |
 |---|---|
