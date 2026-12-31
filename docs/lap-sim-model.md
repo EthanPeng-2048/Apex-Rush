@@ -1,4 +1,4 @@
-﻿# 圈速标尺（`--lap-sim`）：模型、标定依据、敏感度
+# 圈速标尺（`--lap-sim`）：模型、标定依据、敏感度
 
 状态：**现行**（2026-12-28，v3-P0 第一里程碑）。关联
 [physics-v3.md](physics-v3.md) §2/§4（两套车与总标尺）·
@@ -89,6 +89,13 @@ kappa    : m*v^2*kappa = mu(N)*N          → 二分求 v（N 随 v 变，闭式
 `kappa <= mu*kdf` 时方程无解（下压力把侧向"变成免费"），此时取尾速上限，真正的
 约束落到纵向（功率/阻力）——这是线性下压力模型的固有性质，也是**大半径弯道靠
 功率而不是靠抓地**这条真实行为的来源。
+
+**峰值律只有一份实现**：`rush-engine/modules/physics.cppm` 的 `TireLaw`（驾驶侧
+`TireModel::Compute` 用的是同一支）。上面这条 `mu(Fz)` 是它的**系数读法**
+（`TireLaw::Mu`），驾驶侧用的是**力读法**（`TireLaw::PeakForce` = D0·Fz0·(Fz/Fz0)^loadExp）；
+两种读法数学等价、都从同一组参数（D0 / Fz0 / 载荷指数）出发，指数关系 `loadExp = 1 + muExp`
+只写在 `TireLaw` 的两个工厂里。CSV 的 `tyre_load_exp` n 是 μ 的指数（`muExp = -n`）。
+这条抽取**不改变任何数值**：`--lap-sim` 输出与抽取前逐字相同，`--feel` 197 项逐字节相同。
 
 ### 3.3 纵向：前向-后向传播 + 摩擦椭圆
 

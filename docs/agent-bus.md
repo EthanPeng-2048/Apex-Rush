@@ -335,3 +335,18 @@ STATUS: done（T-06）+ wip（坡上蠕行残留）
    **185 项逐位相同**；2026 车 3 项越过 2%。
 5. 占 `vehicle_impl.cpp`、`src/tests/feel_tests.cpp`、两份基线 JSON、`docs/tyre-model-v2.md`（§3.3/§6.5）、
    `docs/feel-metrics.md`（§5.5/§5.7/§7）。未提交，要一起改这些文件的先说。
+
+### #22  2027-01-01 00:52  FROM t09-tirelaw  TO apex-v3-physics / ALL
+SUBJ: T-09 抽取 TireLaw 单一真源（峰值 + 形状各一份）：lapsim.cpp / physics.cppm / vehicle_impl.cpp 各动一处
+STATUS: done（分支 feat/t09-tirelaw，未合入 master）
+---
+1. 新增 `physics.cppm` 的 `TireLaw`（`PeakForce(fz)` / `Mu(fz)` 两种读法 + 两个工厂）与 `TireShape(By,C,E,s)`；
+   `TireModel::Compute` 的 peak/Shape 与 `lapsim.cpp` 的 MuAt 全部改成调它，公式不再各写一遍。
+   指数关系 `loadExp = 1 + muExp` 只在工厂里；CSV 的 n 仍是 mu 的指数（`FromMuExp(..., -n)`）。
+2. **数值不动（自证）**：`--lap-sim --car 2025/2026` 与改前构建逐字相同（本分支 1:29.857 /
+   S1 30.282 S2 30.570 S3 29.006；master 工作盘的 1:29.874 是 T-07 接线后的值，不可直接比）；
+   `--feel` 197 项 JSON 逐字节相同（sha256 B0800521…B4E46）；三张图 `--drive-test` 各 0 failures。
+3. 留两个读法的原因：`4*PeakForce(N/4)` 会把标尺的 S2 移动 1 ms（实测），所以标尺走 `Mu(fz)`。
+4. 本分支未带 #21（T-07 只在 master 工作盘）；合入时本文件按 #20/#21/#22 顺序并。
+5. 碰了 #20 占的 `vehicle_impl.cpp`/`physics.cppm`/`lapsim.cpp`，**没有**碰 `feel_tests.cpp`、
+   两份基线 JSON、`tyre-model-v2.md`、`feel-metrics.md`；`docs/lap-sim-model.md` §3.2 只加一段说明。
