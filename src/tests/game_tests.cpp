@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <rush/rush.h>
+#include <rush/core/LatestMailbox.h>
 
 import rush.engine.core;
 
@@ -295,6 +296,37 @@ int RunDriveTestBody(Config& config) {
         std::printf("[%s] %s (got %.2f, target %.2f)\n", ok ? "PASS" : "FAIL", what, got, want);
         if (!ok) ++failures;
     };
+
+    {
+        struct Sample { int axis = 0; bool edge = false; };
+        rush::engine::LatestMailbox<Sample> mailbox;
+        Sample sample;
+        mailbox.publish([](Sample& s) { s = {1, true}; });
+        mailbox.publish([](Sample& s) { s.axis = 2; });
+        check(mailbox.consume(sample) && sample.axis == 2 && sample.edge,
+              "input: coalesce axes and preserve edge", 0, 0);
+        check(!mailbox.consume(sample), "input: no duplicate read", 0, 0);
+        mailbox.publish([](Sample& s) { s.axis = 3; });
+        check(mailbox.consume(sample) && !sample.edge, "input: edge cleared", 0, 0);
+    }
+    {
+        DriverControls controls;
+        DriverControlsParams tuning{};
+        tuning.steerLevel = AssistLevel::Off;
+        controls.Init(tuning);
+        VehicleParams vehicle{};
+        CarFrame frame{};
+        frame.speed = frame.forwardSpeed = 50.f;
+        CarInput raw{};
+        raw.steer = 1.f;
+        frame.dt = tuning.steerTauWindMax;
+        const float lock = controls.Process(raw, frame, vehicle).steer;
+        raw.steer = -1.f;
+        frame.dt = tuning.steerTauUnwind;
+        const float centred = controls.Process(raw, frame, vehicle).steer;
+        check(lock < 0 && std::fabs(centred) < 1e-6f,
+              "steering: reversal reaches centre at release time", centred, 0);
+    }
 
     // The update loop mirrors main: Poll() returns our scripted state.
     auto run = [&](float seconds, InputState input) {

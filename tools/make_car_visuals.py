@@ -1,37 +1,10 @@
 #!/usr/bin/env python3
 """Bake the two imported F1 GLBs into the engine's car-visual asset (.cvb).
 
-Why a bake step at all: the renderer has no PBR and no per-mesh texture set the
-car's materials can use independently — `IRenderer::DrawMesh` gives a mesh ONE
-albedo texture and a tint, and the default path multiplies
-texture x vertex-colour x tint. Both source models carry their colour in
-material `baseColorFactor` (2025: 8 flat colours, no textures) or in one
-base-colour texture per mesh (2026). Handing those straight to the engine means
-either no colour at all or a double-darkened car, so this script folds the
-material colour into per-vertex colour and fixes the units on the way:
-
-  * `baseColorFactor` is LINEAR (glTF spec) while the engine treats a vertex
-    colour byte as a display value, so linear -> sRGB happens here. Skipping it
-    is what makes a red F1 car come out maroon (0.381 linear written as byte 97).
-  * 2026's colour lives in `baseColorTexture`; it is sampled at each vertex UV
-    and multiplied by `baseColorFactor`, so the livery still reads as a livery
-    instead of a flat white body.
-  * `u16` indices (the raylib backend's only index type) cap a part at 65535
-    vertices, so oversized parts are chunked along the car's length rather than
-    decimated.
-
-Output `.cvb` (car visual binary, little endian) -- format in
-assets/models/cars/README.md:
-
-    char[4] "CVB1"
-    u32 version, u32 partCount, u32 wheelCount
-    f32 bodyDropRadius, f32 lengthX, f32 widthZ, f32 heightY
-    wheelCount * { f32 hubX, hubY, hubZ, radius }
-    partCount  * { u32 role, u32 vertexCount, u32 indexCount,
-                   f32 position[3*vc], f32 normal[3*vc],
-                   u8 color[4*vc], u16 index[ic] }
-
-`role` is 0 for a body slab and `1 + wheelIndex` for a wheel. Wheel vertices are
+CVB family version 2 keeps source UV seams and per-material images. The
+material table follows wheel records. Each entry contains two length-prefixed
+images (sRGB colour, linear ARM). Each part adds a material index to its header
+and float2 UVs between normals and vertex colours. Wheels store positions
 relative to that wheel's hub so the engine can spin them about their own axle;
 the body keeps the car's ground plane at y = 0, the origin at the wheelbase
 centre and +Z forward — the convention Vehicle::RenderPose draws with.
@@ -148,33 +121,46 @@ def srgb_byte(linear: float) -> int:
     return int(round(min(max(s, 0.0), 1.0) * 255.0))
 
 
-def load_texture(gltf, binary, texture_index):
-    """Decode a glTF baseColorTexture into an HxWx4 float array (0-1)."""
-    from PIL import Image
-
-    source = gltf["textures"][texture_index].get("source")
-    if source is None:
-        return None
+def source_image(gltf, binary, texture_index):
+    source = gltf["textures"][texture_index]["source"]
     image = gltf["images"][source]
     if "bufferView" in image:
         view = gltf["bufferViews"][image["bufferView"]]
         base = view.get("byteOffset", 0)
-        payload = binary[base:base + view["byteLength"]]
-    elif image.get("uri", "").startswith("data:"):
-        payload = base64.b64decode(image["uri"].split(",", 1)[1])
-    else:
-        return None
-    return np.asarray(Image.open(io.BytesIO(payload)).convert("RGBA"),
-                      dtype=np.float32) / 255.0
+        return binary[base:base + view["byteLength"]]
+    return base64.b64decode(image["uri"].split(",", 1)[1])
 
 
-def sample_texture(tex: np.ndarray, uv: np.ndarray) -> np.ndarray:
-    height, width = tex.shape[:2]
-    u = np.clip(uv[:, 0] - np.floor(uv[:, 0]), 0.0, 1.0 - 1e-6)
-    v = np.clip(uv[:, 1] - np.floor(uv[:, 1]), 0.0, 1.0 - 1e-6)
-    x = np.clip((u * width).astype(np.int32), 0, width - 1)
-    y = np.clip((v * height).astype(np.int32), 0, height - 1)
-    return tex[y, x, :3]
+def material_images(gltf, binary):
+    """Pack channels once offline. No per-frame texture resampling."""
+    from PIL import Image
+    from car_finish import formula_finish
+
+    def encoded(image):
+        stream = io.BytesIO()
+        image.save(stream, "PNG")
+        return stream.getvalue()
+
+    if not gltf.get("textures"):
+        return [(encoded(base), encoded(arm)) for base, arm in formula_finish()]
+    result = []
+    for material in gltf["materials"]:
+        pbr = material["pbrMetallicRoughness"]
+        white = Image.new("RGB", (1, 1), "white")
+        base = source_image(gltf, binary, pbr["baseColorTexture"]["index"]) if (
+            "baseColorTexture" in pbr) else encoded(white)
+        size = Image.open(io.BytesIO(base)).size
+        rough = pbr.get("roughnessFactor", 1.)
+        metal = pbr.get("metallicFactor", 1.)
+        if "metallicRoughnessTexture" in pbr:
+            raw = source_image(gltf, binary, pbr["metallicRoughnessTexture"]["index"])
+            arm = Image.open(io.BytesIO(raw)).convert("RGB").resize(size, Image.Resampling.BILINEAR)
+            arm = arm.point([255]*256 + [round(i*rough) for i in range(256)] +
+                            [round(i*metal) for i in range(256)])
+        else:
+            arm = Image.new("RGB", size, (255, round(255*rough), round(255*metal)))
+        result.append((base, encoded(arm)))
+    return result
 
 
 # ------------------------------------------------------------------ primitives
@@ -186,7 +172,6 @@ def collect_prims(gltf, binary):
         walk_nodes(gltf, root, np.eye(4), nodes)
 
     materials = gltf.get("materials", [])
-    tex_cache = {}
     prims, skipped = [], 0
     for entry in nodes:
         if "mesh" not in entry["node"]:
@@ -209,27 +194,18 @@ def collect_prims(gltf, binary):
 
             matrix = entry["matrix"]
             pos_w = (np.c_[pos.astype(np.float64), np.ones(len(pos))] @ matrix.T)[:, :3]
-            nrm_w = nrm.astype(np.float64) @ np.linalg.inv(matrix[:3, :3]).T
+            nrm_w = nrm.astype(np.float64) @ np.linalg.inv(matrix[:3, :3])
             nrm_w /= np.maximum(np.linalg.norm(nrm_w, axis=1, keepdims=True), 1e-12)
 
             mat_index = prim.get("material")
             material = materials[mat_index] if mat_index is not None else {}
             pbr = material.get("pbrMetallicRoughness", {})
-            factor = pbr.get("baseColorFactor")
-            if factor is not None:
-                base = np.array(factor, dtype=np.float64)[:3]
-            elif "baseColorTexture" in pbr:
-                base = np.ones(3)          # 白色 = 中性乘子，颜色来自贴图
-            else:
-                base = np.array(UNSPECIFIED_BASE_COLOUR)   # 无任何颜色来源
-            colour = np.tile(base, (len(pos), 1))
-            if "baseColorTexture" in pbr:
-                tex_index = pbr["baseColorTexture"]["index"]
-                if tex_index not in tex_cache:
-                    tex_cache[tex_index] = load_texture(gltf, binary, tex_index)
-                if tex_cache[tex_index] is not None:
-                    colour = colour * sample_texture(tex_cache[tex_index],
-                                                     uv.astype(np.float64))
+            # Colourless parts in the 2025 file get their finish from the
+            # material table. Multiply a textured glTF factor exactly once.
+            base = pbr.get("baseColorFactor", [1, 1, 1])[:3] if gltf.get("textures") else [1, 1, 1]
+            colour = np.column_stack((np.tile(base, (len(pos), 1)), uv))
+            if np.linalg.det(matrix[:3, :3]) < 0:
+                index = index[:, [0, 2, 1]]
 
             prims.append(dict(
                 node=entry["index"], name=entry["name"], path=entry["path"],
@@ -325,15 +301,6 @@ def wheel_plan_2026(prims):
 
 TYRE_MATERIAL_2025 = 2   # 'Material.003', baseColorFactor [0,0,0,1]: the tyre
 
-# glTF 规定 `baseColorFactor` 缺省为白，2025 的 'Material.005' 正是缺省的那个，
-# 它被用在排气内壁（车尾正中一根纯白的棒子）与前后轴内侧。内部机件没有作者给
-# 的颜色，按 spec 取白色会渲染成"没上色的塑料"；这里改用该模型自己的深灰
-# （'Material.002' 的 0.0521 线性，≈ 炭灰），而不是凭空发明一个值。
-# 只在**既没有 factor 也没有贴图**时生效——2026 那三处缺 factor 的材质都带
-# baseColorTexture，颜色由贴图提供，白色只是中性乘子，不能被这条改掉。
-UNSPECIFIED_BASE_COLOUR = (0.05215, 0.05215, 0.05215)
-
-
 # ---------------------------------------------------------------------- baking
 
 def weld(prim_list):
@@ -345,7 +312,7 @@ def weld(prim_list):
     col = np.concatenate([p["colour"] for p in prim_list])
     tri = np.concatenate([p["index"] + off for p, off in zip(prim_list, offsets)], axis=0)
 
-    key = np.concatenate([np.round(pos, 5), np.round(nrm, 3), np.round(col, 4)], axis=1)
+    key = np.concatenate([np.round(pos, 5), np.round(nrm, 3), col], axis=1)
     _, first, inverse = np.unique(key, axis=0, return_index=True, return_inverse=True)
     inverse = inverse.reshape(-1)
     # np.unique returns sorted keys; map back in original vertex order so the
@@ -476,30 +443,45 @@ def bake(car):
     def place(points):
         return orient(points) + offset
 
-    # --- wheels: recentre on their own hub, then chunk ----------------------
+    def slabs(primitives, centre=None, radius=None):
+        for mat in sorted({p["material"] for p in primitives}):
+            pos, nrm, attrs, tri = weld([p for p in primitives if p["material"] == mat])
+            pos = place(pos)
+            if centre is not None:
+                pos -= centre
+            if not gltf.get("textures"):
+                if radius and mat in (TYRE_MATERIAL_2025, 1, 7):
+                    mat = TYRE_MATERIAL_2025
+                    attrs[:, 3:] = .5 + pos[:, 1:3] / (2.08 * radius)
+                elif mat in (1, 7):
+                    # Top projection keeps the spine continuous across the
+                    # nose and engine cover, including mirrored parts.
+                    attrs[:, 3:] = .5 + pos[:, [0, 2]] / [2.15, 6.5]
+            for slab in chunk((pos, nrm @ rot.T, attrs, tri)):
+                yield (*slab, mat)
+
     wheel_meshes = []
     order = [("front", "left"), ("front", "right"), ("rear", "left"), ("rear", "right")]
     for key in order:
         hub_oriented, radius = hubs[key]
         hub = hub_oriented + offset
-        pos, nrm, col, tri = weld(wheels[key])
-        local = place(pos) - hub
-        parts = chunk((local, nrm, col, tri))
+        parts = list(slabs(wheels[key], hub, radius))
+        local = np.concatenate([part[0] for part in parts])
         wheel_meshes.append(dict(hub=hub, radius=radius, parts=parts,
-                                 verts=len(local), tris=len(tri), local=local))
-
-    body_pos, body_nrm, body_col, body_tri = weld(body)
-    body_parts = chunk((place(body_pos), body_nrm, body_col, body_tri))
+                                 verts=len(local), tris=sum(len(p[3]) for p in parts), local=local))
+    body_parts = list(slabs(body))
+    if sum(len(p[3]) for p in body_parts) + sum(w["tris"] for w in wheel_meshes) != triangles:
+        raise ValueError("triangle count changed during material split")
 
     # --- self-check ---------------------------------------------------------
     mins, maxs = [], []
-    for pos, _n, _c, _t in body_parts:
+    for pos, _n, _c, _t, _m in body_parts:
         mins.append(pos.min(axis=0))
         maxs.append(pos.max(axis=0))
     for wheel in wheel_meshes:
         hub = wheel["hub"]
-        mins.append(min(p[0].min(axis=0) for p in wheel["parts"]) + hub)
-        maxs.append(max(p[0].max(axis=0) for p in wheel["parts"]) + hub)
+        mins.append(wheel["local"].min(axis=0) + hub)
+        maxs.append(wheel["local"].max(axis=0) + hub)
     extent = np.max(maxs, axis=0) - np.min(mins, axis=0)
     print(f"    rendered length={extent[2]:.3f} m  width={extent[0]:.3f} m  "
           f"height={extent[1]:.3f} m")
@@ -528,7 +510,7 @@ def bake(car):
         if abs(bottom) > 0.012:
             raise SystemExit(f"{car['label']} {key}: tyre bottom at {bottom:+.4f}, want 0")
 
-    return dict(body=body_parts, wheels=wheel_meshes, body_radius=body_radius,
+    return dict(images=material_images(gltf, binary), body=body_parts, wheels=wheel_meshes, body_radius=body_radius,
                 extent=extent, out=car["out"], triangles=triangles)
 
 
@@ -539,13 +521,18 @@ def write_cvb(result, path):
             parts.append((wheel_index, *slab))
     extent = result["extent"]
     blob = bytearray(b"CVB1")
-    blob += struct.pack("<III", 1, len(parts), len(result["wheels"]))
+    blob += struct.pack("<III", 2, len(parts), len(result["wheels"]))
     blob += struct.pack("<ffff", result["body_radius"], float(extent[2]),
                         float(extent[0]), float(extent[1]))
     for wheel in result["wheels"]:
         blob += struct.pack("<ffff", *(float(v) for v in wheel["hub"]),
                             float(wheel["radius"]))
-    for role, pos, nrm, col, tri in parts:
+    blob += struct.pack("<I", len(result["images"]))
+    for pair in result["images"]:
+        for payload in pair:
+            blob += struct.pack("<I", len(payload))
+            blob += payload
+    for role, pos, nrm, col, tri, material in parts:
         if len(pos) > MAX_PART_VERTICES:
             raise SystemExit(f"{path.name}: part has {len(pos)} vertices, over the u16 cap")
         rgb = np.empty((len(col), 4), dtype=np.uint8)
@@ -553,9 +540,10 @@ def write_cvb(result, path):
         rgb[:, 1] = [srgb_byte(c) for c in col[:, 1]]
         rgb[:, 2] = [srgb_byte(c) for c in col[:, 2]]
         rgb[:, 3] = 255
-        blob += struct.pack("<III", role, len(pos), tri.size)
+        blob += struct.pack("<IIII", role, len(pos), tri.size, material)
         blob += np.asarray(pos, dtype="<f4").tobytes()
         blob += np.asarray(nrm, dtype="<f4").tobytes()
+        blob += np.asarray(col[:, 3:], dtype="<f4").tobytes()
         blob += rgb.tobytes()
         blob += np.asarray(tri, dtype="<u2").tobytes()
     path.parent.mkdir(parents=True, exist_ok=True)

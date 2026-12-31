@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include "rush/core/LatestMailbox.h"
 #include <memory>
 #include <mutex>
 #include <string>
@@ -561,8 +562,8 @@ private:
         bool drsToggle = false;
         bool wingToggle = false;
     };
-    std::mutex intentMutex_;
-    PlayerIntent intent_;
+    rush::engine::LatestMailbox<PlayerIntent> intentMailbox_;
+    PlayerIntent simIntent_{}; // consumer-owned continuous state
 
     bool benchOn_ = false;
     BenchSample bench_;

@@ -6,7 +6,7 @@
 # exe plus exactly the assets the game loads at runtime:
 #   assets/maps/**          map authoring data + baked .rushmap
 #   assets/models/cars/     baked car visuals (.cvb)
-#   assets/import/textures/ the four CC0 surface textures referenced by geometry.cpp
+#   assets/import/textures/ the four CC0 surface sets referenced by geometry.cpp
 #   assets/cars/            CarSpec data for --lap-sim
 #   CREDITS.txt             CC BY / ODbL attribution (required by the licences)
 #
@@ -56,15 +56,15 @@ Copy-Asset "assets\maps"
 Copy-Asset "assets\models\cars"
 Copy-Asset "assets\cars"
 
-# Only the textures geometry.cpp actually opens (the rest are Poly Haven extras).
-$texDst = Join-Path $stage "assets\import\textures"
-New-Item -ItemType Directory -Path $texDst -Force | Out-Null
-foreach ($tex in @("asphalt_pit_lane_diff_1k.jpg", "anti_slip_concrete_diff_1k.jpg",
-        "gravel_floor_02_diff_1k.jpg", "leafy_grass_diff_1k.jpg")) {
-    $src = Join-Path $repo "assets\import\textures\$tex"
-    if (-not (Test-Path $src)) { throw "missing texture: $tex" }
-    Copy-Item $src $texDst
+# Keep the material companions together with their CC0 attribution.
+foreach ($surface in @("asphalt_pit_lane", "anti_slip_concrete", "gravel_floor_02", "leafy_grass")) {
+    foreach ($layer in @("diff", "nor_gl", "arm")) {
+        $tex = "${surface}_${layer}_1k.jpg"
+        $src = Join-Path $repo "assets\import\textures\$tex"
+        if (-not (Test-Path $src)) { throw "missing texture: $tex" }
+    }
 }
+Copy-Asset "assets\import\textures"
 
 # --- attribution -----------------------------------------------------------
 Copy-Item (Join-Path $repo "CREDITS.txt") $stage
