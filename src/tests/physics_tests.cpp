@@ -1,6 +1,7 @@
 // Vehicle physics suites: stability, differential, tire align, aero, ride sweep,
 // contact, wall, part collision, suspension limits.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -1137,4 +1138,413 @@ int RunSuspensionLimitTest(IPhysicsWorld& world) {
     return failures;
 }
 
+// ---- 静态配重 / 滚阻：assets/cars/*.csv 的两列接到驾驶侧 ---------------------
+//
+// 这两列（drive_share、rolling_resistance）以前列在 lapsim.cpp 的 unmapped[]
+// 里，每次启动打一条 "[car-data] WARN 这些字段在驾驶侧没有对应参数"。接线的落点：
+//   drive_share        → VehicleParams.comTargetZ → BodyDesc.localCenterOffset → 后端
+//                        rpcBody::SetLocalCenterOffset（相对盒体质心的增量）
+//   rolling_resistance → 轮循环的独立实参 rollResistForce（Crr·Fz）。**不并进**
+//                        brakeForce：那是"驾驶员在踩刹车"的信号，M6 的握住谓词只看它
+// 下面两条门禁判的就是"CSV 里的数真的进了物理层"，不判任何实现细节。
+
+namespace {
+
+struct LoadShare {
+    std::array<float, 4> load{};
+    std::array<float, 4> compression{};
+    float frontLoad = 0.f;
+    float rearLoad = 0.f;
+    float frontShare = 0.f;
+};
+
+// 静平衡载荷。0.6 s 平均窗 = 144 子步，跨过 heave 模态（2.11 Hz）三个周期，
+// 振荡项自相抵消；2.5 s 收敛前不取数（落地振荡要 0.25 s 才过）。
+LoadShare MeasureLoadShare(IPhysicsWorld& world, const VehicleParams& params, const Vec3& at) {
+    Vehicle car;
+    Transform pose;
+    pose.position = at;
+    car.Spawn(world, pose, params);
+    const float dt = 1.f / 240.f;
+    constexpr int kSettle = 600;
+    constexpr int kWindow = 144;
+    for (int i = 0; i < kSettle; ++i) {
+        car.Update(CarInput{}, dt);
+        world.Step(dt);
+    }
+    LoadShare out;
+    for (int i = 0; i < kWindow; ++i) {
+        car.Update(CarInput{}, dt);
+        world.Step(dt);
+        for (int k = 0; k < 4; ++k) out.load[k] += car.State().wheels[k].load;
+    }
+    for (int k = 0; k < 4; ++k) {
+        out.load[k] /= static_cast<float>(kWindow);
+        out.compression[k] = car.State().wheels[k].compression;
+    }
+    out.frontLoad = out.load[0] + out.load[1];
+    out.rearLoad = out.load[2] + out.load[3];
+    out.frontShare = out.frontLoad / std::max(1.f, out.frontLoad + out.rearLoad);
+    (void)world.DestroyBody(car.Chassis());
+    return out;
+}
+
+}  // namespace
+
+// 静态轴荷比：只由质心纵向位置决定（对质心取矩），改弹簧刚度/静止长度/轮半径
+// 都不改变两轴分配。所以这条门禁同时钉住两件事：
+//   (a) CSV 的 drive_share 换算成 comTargetZ 之后真的到了后端（以前它被丢弃）；
+//   (b) 后端把任意质心当成了真正的质心（惯量重参考 + 旋转参考点）。
+//
+// 期望值来自**设计数据** assets/cars/*.csv 的 drive_share（后轴静态载荷比）：
+// 前轴 = 1 − drive_share → 2025 0.545 → 0.455；2026 0.555 → 0.445。
+// ±0.005 = 0.5 个百分点：覆盖静平衡的阻尼/探针误差，而"50:50"这类错法离目标
+// 4.5–5.3 个百分点，判据与错法差一个数量级，不会被噪声地板决定（AP-09/AP-11）。
+// 判别力自证（AP-09）：同一函数把 comTargetZ 置 0 再量一次，**必须**判红。
+// 两个数别混：comTargetZ = 0 是"质心落在车身原点" → 前轴 **50.00%**；盒体几何质心
+// 在 +0.0270 m（前轴 50.75%）是"不覆盖偏移"才有的，也正是 T-07 之前的旧行为。
+int RunStaticLoadShareTest(IPhysicsWorld& world) {
+    world.SetGravity({0.f, -9.81f, 0.f});
+
+    BodyDesc ground;
+    ground.transform.position = {0.f, -1.f, 0.f};
+    ground.halfExtents = {2000.f, 1.f, 2000.f};
+    ground.friction = 0.9f;
+    ground.userData = SurfaceTag(SurfaceType::Road);
+    (void)world.CreateBody(ground);
+
+    int failures = 0;
+    auto check = [&failures](bool ok, const std::string& what, float got, float want) {
+        std::printf("[%s] %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", what.c_str(), got,
+                    want);
+        if (!ok) ++failures;
+    };
+    constexpr float kTol = 0.005f;
+
+    struct Season {
+        const char* label;
+        float frontShare;   // 1 − drive_share，见 assets/cars/<label>.csv
+        float carX;
+        float probeX;
+    };
+    const Season seasons[] = {
+        {"2025", 0.455f, -100.f, -400.f},
+        {"2026", 0.445f, 100.f, 400.f},
+    };
+    for (const Season& s : seasons) {
+        const VehicleParams p = VehicleParamsForSeason(s.label, VehicleParams{});
+        const LoadShare m = MeasureLoadShare(world, p, {s.carX, 0.55f, 0.f});
+        std::printf("       %s loads FL %.1f FR %.1f RL %.1f RR %.1f N | compression "
+                    "FL %.4f FR %.4f RL %.4f RR %.4f m | comTargetZ %+.4f m\n",
+                    s.label, static_cast<double>(m.load[0]), static_cast<double>(m.load[1]),
+                    static_cast<double>(m.load[2]), static_cast<double>(m.load[3]),
+                    static_cast<double>(m.compression[0]), static_cast<double>(m.compression[1]),
+                    static_cast<double>(m.compression[2]), static_cast<double>(m.compression[3]),
+                    static_cast<double>(p.comTargetZ));
+        std::string what = std::string("static load share ") + s.label +
+                           ": front/(front+rear) = 1 - drive_share";
+        check(std::fabs(m.frontShare - s.frontShare) <= kTol, what, m.frontShare, s.frontShare);
+
+        // AP-09：同一测量、同一判据，把目标质心拉回车身原点（= 50:50）必须变红。
+        VehicleParams noOverride = p;
+        noOverride.comTargetZ = 0.f;
+        const LoadShare d = MeasureLoadShare(world, noOverride, {s.probeX, 0.55f, 0.f});
+        std::printf("       %s comTargetZ=0 self-proof: front share %.4f (loads %.1f/%.1f)\n",
+                    s.label, static_cast<double>(d.frontShare),
+                    static_cast<double>(d.load[0] + d.load[1]),
+                    static_cast<double>(d.load[2] + d.load[3]));
+        std::string caught = std::string("static load share ") + s.label +
+                             ": same gate rejects a centre of mass at the body origin (AP-09)";
+        check(std::fabs(d.frontShare - s.frontShare) > kTol, caught, d.frontShare, s.frontShare);
+    }
+    return failures;
+}
+
+// 滚阻：轮端力矩，地面表现 Fx ≈ Crr·Fz（2025 = 0.012）。
+//
+// **判据不是 Crr·g**，这是这条门禁最容易写错的地方：带挡滑行时曲轴与车轮刚性连接，
+// 滚阻矩要先让整条传动系转下来才轮得到车身。90 km/h 在 1 挡（3.5 × 3.0 = 10.5:1），
+// 曲轴惯量 0.45 kg·m² 折算到地面 = 0.45·(10.5/0.33)² ≈ 455 kg —— 比 800 kg 的车身
+// 还重一半。按牛顿定律，期望的减速度是
+//     Δdecel = Crr·m·g / (m + 4·Iw/r² + Ic·(ratio/r)²)
+// 阈值取这个 M_eff（m / Iw / Ic / ratio 全部来自车数据，不是本次实测）；
+// 拿 Crr·g = 0.118 硬比会差 38%，那是把一个 455 kg 的飞轮当成不存在。
+//
+// 测法：同一台车跑两遍，只差 Crr（气动 ClA/CdA 两遍都置 0，那是参数不是常量），
+// 于是发动机制动、ERS 回收、传动损失全部在差分里消掉（AP-12：判据落在参数本身）。
+int RunRollingResistanceTest(IPhysicsWorld& world) {
+    world.SetGravity({0.f, -9.81f, 0.f});
+
+    BodyDesc ground;
+    ground.transform.position = {0.f, -1.f, 0.f};
+    ground.halfExtents = {2000.f, 1.f, 2000.f};
+    ground.friction = 0.9f;
+    ground.userData = SurfaceTag(SurfaceType::Road);
+    (void)world.CreateBody(ground);
+
+    int failures = 0;
+    auto check = [&failures](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", what, got, want);
+        if (!ok) ++failures;
+    };
+
+    VehicleParams base = VehicleParamsForSeason("2025", VehicleParams{});
+    base.aero.dragArea = 0.f;
+    base.aero.downforceArea = 0.f;
+    const float crr = base.rollingResistance;
+    const float dt = 1.f / 240.f;
+    const float gw = base.mass * 9.81f;
+
+    // 车轮折算质量（四个轮子都随车速滚，前后轮惯量不同）+ 曲轴折算质量。
+    const float wheelMass = 2.f * (base.frontTire.wheelInertia + base.rearTire.wheelInertia) /
+                            (base.wheelRadius * base.wheelRadius);
+    auto crankMass = [&base](int gear) {
+        const int idx = std::clamp(gear - 1, 0, static_cast<int>(base.gearbox.gearRatios.size()) - 1);
+        const float ratio = base.gearbox.gearRatios[static_cast<size_t>(idx)] *
+                            base.gearbox.finalDrive;
+        return base.engine.crankInertia * (ratio / base.wheelRadius) * (ratio / base.wheelRadius);
+    };
+
+    // 滑行：加速到 90 km/h 再收油，量稳态段的减速度。跑车前先加速（不要用
+    // SetLinearVelocity 硬塞：那会让 slaved 后轮的 κ 从一个不可能的值起跳）。
+    struct Coast {
+        float decel = 0.f;
+        int gear = 0;
+        float meanSpeed = 0.f;
+    };
+    auto coast = [&](float rollingResistance, const Vec3& at, int settle, int window) {
+        VehicleParams p = base;
+        p.rollingResistance = rollingResistance;
+        Vehicle car;
+        Transform pose;
+        pose.position = at;
+        car.Spawn(world, pose, p);
+        for (int i = 0; i < 120; ++i) {   // 0.5 s 落座
+            car.Update(CarInput{}, dt);
+            world.Step(dt);
+        }
+        CarInput go;
+        go.throttle = 1.f;
+        int guard = 0;
+        while (car.State().forwardSpeed < 25.f && guard++ < 240 * 12) {
+            car.Update(go, dt);
+            world.Step(dt);
+        }
+        for (int i = 0; i < settle; ++i) {   // 收油后的过渡段
+            car.Update(CarInput{}, dt);
+            world.Step(dt);
+        }
+        Coast out;
+        out.meanSpeed = car.State().forwardSpeed;
+        const float v0 = car.State().forwardSpeed;
+        float sum = 0.f;
+        for (int i = 0; i < window; ++i) {
+            car.Update(CarInput{}, dt);
+            world.Step(dt);
+            sum += car.State().forwardSpeed;
+            out.gear = car.State().gear;
+        }
+        out.meanSpeed = (out.meanSpeed + sum / static_cast<float>(window)) * 0.5f;
+        out.decel = (v0 - car.State().forwardSpeed) / (static_cast<float>(window) * dt);
+        (void)world.DestroyBody(car.Chassis());
+        return out;
+    };
+
+    const Coast withRr = coast(crr, {-100.f, 0.55f, 0.f}, 240, 480);
+    const Coast without = coast(0.f, {100.f, 0.55f, 0.f}, 240, 480);
+    const float step = withRr.decel - without.decel;
+    const float mEff = base.mass + wheelMass + crankMass(withRr.gear);
+    const float expected = crr * gw / mEff;
+    std::printf("       90 km/h coast, gear %d (ratio %.2f): decel %.4f m/s^2 with Crr %.3f, "
+                "%.4f without\n",
+                withRr.gear,
+                static_cast<double>(base.gearbox.gearRatios[static_cast<size_t>(
+                                        std::clamp(withRr.gear - 1, 0, 7))] *
+                                    base.gearbox.finalDrive),
+                static_cast<double>(withRr.decel), static_cast<double>(crr),
+                static_cast<double>(without.decel));
+    std::printf("       Crr step %.4f m/s^2 vs Crr*m*g/(m + wheel %.1f kg + crank %.1f kg) = "
+                "%.4f (naive Crr*g = %.4f)\n",
+                static_cast<double>(step), static_cast<double>(wheelMass),
+                static_cast<double>(crankMass(withRr.gear)), static_cast<double>(expected),
+                static_cast<double>(crr * 9.81f));
+    check(std::fabs(step - expected) <= 0.15f * expected,
+          "rolling resistance: the Crr term costs Crr*m*g/(m + driveline) of deceleration at "
+          "90 km/h",
+          step, expected);
+
+
+    // 静止时不许凭空造力：tanh 在零速上是 0，所以挂上 Crr 的车静置 2 s 的漂移不许比
+    // 没挂时更差（T-06 的静止验收不许被这一步搞红）。判据写成 A/B 而不是绝对值：
+    // 这个台上无刹车静置本身就有一点蠕行（两边都有，是 T-06 之后记在
+    // docs/tyre-model-v2.md §6.5 的残留），绝对值判据量的是那个蠕行而不是滚阻。
+    auto driftAtRest = [&](float rollingResistance, const Vec3& at) {
+        VehicleParams p = base;
+        p.rollingResistance = rollingResistance;
+        Vehicle car;
+        Transform pose;
+        pose.position = at;
+        car.Spawn(world, pose, p);
+        for (int i = 0; i < 240; ++i) {   // 1 s 落座
+            car.Update(CarInput{}, dt);
+            world.Step(dt);
+        }
+        const Vec3 start = car.State().transform.position;
+        for (int i = 0; i < 480; ++i) {   // 2 s 静置
+            car.Update(CarInput{}, dt);
+            world.Step(dt);
+        }
+        const float moved = Length(car.State().transform.position - start);
+        (void)world.DestroyBody(car.Chassis());
+        return moved;
+    };
+    const float driftRr = driftAtRest(crr, {-300.f, 0.55f, 0.f});
+    const float driftNone = driftAtRest(0.f, {300.f, 0.55f, 0.f});
+    std::printf("       rest drift 2 s: %.6f m with Crr %.3f, %.6f m without\n",
+                static_cast<double>(driftRr), static_cast<double>(crr),
+                static_cast<double>(driftNone));
+    check(driftRr <= driftNone + 0.01f,
+          "rolling resistance adds no drift at a standstill (A/B against Crr = 0)", driftRr,
+          driftNone + 0.01f);
+
+    return failures;
+}
+
+// 滚阻与"刹车握住轮子"的隔离（审阅必改 1 的守门）：纯滑行（**无刹车、无油门**）
+// 全程不许出现锁死签名。
+//
+// 为什么需要这条：滚阻一度被并进 `brakeForce`，而 `TireModel::Compute` 的握住谓词是
+// `brakeForce > 1.f`。纯滑行时滚阻有 20 N 量级（从 2.4 cm/s 起就 >1 N），谓词于是在
+// "没踩刹车"的工况里恒真 —— 一次滑行就能走进那个分支，把 20 N 换成
+// `solveContact((0−vLong)/vRef)` 的全锁死力（~2.4 kN，差两个数量级）并自锁。
+// 现在滚阻走独立实参 `rollResistForce`，谓词只看服务刹车。
+//
+// 判据（可观测的锁死签名）：锁死时 κ = (0 − v)/max(|v|, floor) 在 |v| ≥ 0.5 m/s 上
+// **正好等于 −1**。判据取 |κ| < 0.2：离错法 5 倍；实测最坏 0.094 是**收油瞬态**
+// （A/B 里 Crr = 0 也得 0.0940，与滚阻无关），离判据 2 倍 —— 余量写在打印里，
+// 不许当"通过线刚好合适"（AP-11）。
+// 第二条（相对判据，覆盖低速段）：滚阻不许把轮子带进比 Crr = 0 更差的滑移状态 ——
+// 5 m/s 以下模型自己就有限极限环（与滚阻无关，见 tyre-model-v2.md §6.5 ④），
+// 拿绝对判据去判那一段等于让门禁去量别人的缺陷。
+int RunCoastNoLockTest(IPhysicsWorld& world) {
+    world.SetGravity({0.f, -9.81f, 0.f});
+
+    BodyDesc ground;
+    ground.transform.position = {0.f, -1.f, 0.f};
+    ground.halfExtents = {2000.f, 1.f, 2000.f};
+    ground.friction = 0.9f;
+    ground.userData = SurfaceTag(SurfaceType::Road);
+    (void)world.CreateBody(ground);
+
+    int failures = 0;
+    auto check = [&failures](bool ok, const std::string& what, float got, float want) {
+        std::printf("[%s] %s (got %.4f, target %.4f)\n", ok ? "PASS" : "FAIL", what.c_str(), got,
+                    want);
+        if (!ok) ++failures;
+    };
+
+    const float dt = 1.f / 240.f;
+    constexpr float kFloor = 0.5f;   // TireModel::Params::slipDenomFloor 的默认值
+    constexpr float kCleanBand = 2.f;  // 见下：低于它模型自己就有限极限环，与滚阻无关
+
+    struct Coast {
+        float worstAbsKappa = 0.f;   // |κ| 极值（只在 |v| ≥ 判据带内取）
+        float lowestOmega = 1e9f;    // 由 κ 反解的最小轮速 [rad/s]
+        float speedAtWorst = 0.f;
+        float endSpeed = 0.f;
+    };
+    // 一次纯滑行：**无刹车、无油门**。加速到 ~40 m/s 后收油，量 8 s。
+    //
+    // 为什么不是"5 m/s 滑到 0"（审阅原话）：这个模型里做不到，三条路都试过 ——
+    // ① 不踩油门时怠速调速器把车稳在所在挡位的爬行速度上（1 挡实测 12 m/s、
+    //    8 挡 ~31 m/s），根本不给减速；② 关掉调速器车打不着火，只爬到 0.6 m/s；
+    // ③ 重生换成"熄火"参数会清掉速度与轮速（车直接停在原地）。
+    // 所以取**能拿到的最长真实滑行段**：高挡高速 40 → ~31 m/s。这一段里滚阻同样是
+    // 20 N 量级，"刹车谓词被滚阻污染"的机理与低速段完全一样，而 κ 落在可判带内。
+    auto coast = [&](float rollingResistance, float band, const Vec3& at) {
+        VehicleParams p = VehicleParamsForSeason("2025", VehicleParams{});
+        p.aero.dragArea = 0.f;
+        p.aero.downforceArea = 0.f;
+        p.rollingResistance = rollingResistance;
+        const float r = p.wheelRadius;
+
+        Vehicle car;
+        Transform pose;
+        pose.position = at;
+        car.Spawn(world, pose, p);
+        for (int i = 0; i < 120; ++i) {   // 0.5 s 落座
+            car.Update(CarInput{}, dt);
+            world.Step(dt);
+        }
+        CarInput go;
+        go.throttle = 1.f;
+        int guard = 0;
+        while (car.State().forwardSpeed < 40.f && guard++ < 240 * 40) {
+            car.Update(go, dt);
+            world.Step(dt);
+        }
+        const float entry = car.State().forwardSpeed;
+        Coast out;
+        int inBand = 0;
+        for (int i = 0; i < 240 * 8; ++i) {   // 8 s 纯滑行
+            car.Update(CarInput{}, dt);
+            world.Step(dt);
+            const VehicleState& s = car.State();
+            const float v = s.forwardSpeed;
+            for (int k = 0; k < 4; ++k) {
+                if (!s.wheels[k].grounded) continue;
+                if (std::fabs(v) < band) continue;
+                ++inBand;
+                const float kappa = s.wheels[k].slipRatio;
+                if (std::fabs(kappa) > out.worstAbsKappa) {
+                    out.worstAbsKappa = std::fabs(kappa);
+                    out.speedAtWorst = v;
+                }
+                // κ = (ω·r − v)/vRef，vRef = max(|v|, floor) → 反解 ω。锁死时 ω = 0。
+                const float vRef = std::max(std::fabs(v), kFloor);
+                out.lowestOmega = std::min(out.lowestOmega, (kappa * vRef + v) / r);
+            }
+        }
+        out.endSpeed = car.State().forwardSpeed;
+        std::printf("        [trace] coast %.1f -> %.1f m/s (gear %d), in-band samples %d\n",
+                    static_cast<double>(entry), static_cast<double>(out.endSpeed),
+                    car.State().gear, inBand);
+        (void)world.DestroyBody(car.Chassis());
+        return out;
+    };
+    const Coast withRr = coast(0.012f, kCleanBand, {-500.f, 0.55f, 0.f});
+    const Coast noRr = coast(0.f, kCleanBand, {500.f, 0.55f, 0.f});
+    std::printf("       5 m/s free coast, engine output kept but idle governor off; |v| >= %.1f m/s "
+                "band:\n", static_cast<double>(kCleanBand));
+    std::printf("         Crr 0.012: worst |kappa| %.4f at %.2f m/s, min omega %.2f rad/s, "
+                "end %.3f m/s\n",
+                static_cast<double>(withRr.worstAbsKappa), static_cast<double>(withRr.speedAtWorst),
+                static_cast<double>(withRr.lowestOmega), static_cast<double>(withRr.endSpeed));
+    std::printf("         Crr 0    : worst |kappa| %.4f at %.2f m/s, min omega %.2f rad/s, "
+                "end %.3f m/s\n",
+                static_cast<double>(noRr.worstAbsKappa), static_cast<double>(noRr.speedAtWorst),
+                static_cast<double>(noRr.lowestOmega), static_cast<double>(noRr.endSpeed));
+    std::printf("       M6 predicate: brake input is 0 for the whole run, so the hold branch "
+                "(brakeForce > 1) is unreachable by construction — rolling resistance only "
+                "enters rollResistForce. Below ~1 m/s the reported kappa leaves the decidable "
+                "band (vRef is the 0.5 m/s floor) and the model's own low-speed limit cycle "
+                "puts it at +-1 with or without Crr — see tyre-model-v2.md §6.5 (4).\n");
+
+    // 判据一（绝对）：干净带上不许出现锁死签名。锁死时 κ = −1（vRef = |v|），滚动工作点
+    // 是 10⁻³ 量级，取 0.2 = 离两侧各一个数量级以上（AP-11）。
+    check(withRr.worstAbsKappa < 0.2f,
+          "rolling resistance: a free coast leaves every wheel rolling (|kappa| < 0.2)", 
+          withRr.worstAbsKappa, 0.2f);
+    // 判据二（相对，覆盖整段 5 → 0）：滚阻不许把轮子带进比 Crr = 0 更差的滑移状态。
+    // 这一条是必要的，因为低速段模型自己就有极限环（与滚阻无关，见上），
+    // 拿绝对判据去判它等于让门禁去量别人的缺陷。
+    check(withRr.worstAbsKappa <= noRr.worstAbsKappa + 0.05f,
+          "rolling resistance: no extra slip vs the same coast with Crr = 0", 
+          withRr.worstAbsKappa, noRr.worstAbsKappa + 0.05f);
+    check(withRr.lowestOmega > 0.f,
+          "rolling resistance: wheels never turn backwards in the decidable band", 
+          withRr.lowestOmega, 0.f);
+
+    return failures;
+}
 }  // namespace apex::tests

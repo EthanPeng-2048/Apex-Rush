@@ -45,9 +45,9 @@ apex-rush --lap-sim --map shanghai_intl --car 2026
 | `ers_energy_mj` | MJ | ES 每圈可部署的电量 | 部署预算 |
 | `ers_recover_mj` | MJ | 每圈可回收的电量（规则） | 回收上限 |
 | `ers_continuous` | bool | 1 = 有 MGU-H，MGU-K 直供可连续用 | 预算口径 |
-| `drive_share` | – | 后轴静态载荷比 | 牵引上限 μ·N·share |
+| `drive_share` | – | 后轴静态载荷比 | 牵引上限 μ·N·share；**驾驶侧**：`comTargetZ = (0.5 − share)·wheelbase` → 质心（T-07） |
 | `brake_decel_cap_g` | g | 制动系统/稳定性减速度上限 | 制动上限 |
-| `rolling_resistance` | – | 滚阻系数 | 纵向阻力 |
+| `rolling_resistance` | – | 滚阻系数 | 纵向阻力；**驾驶侧**：轮端等效阻力 `Crr·Fz·tanh(|v|/slipDenomFloor)`，走 `rollResistForce` 独立实参（T-07） |
 
 ## 能量账（已实现，不再是"只记录"）
 

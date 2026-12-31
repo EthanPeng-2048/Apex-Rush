@@ -335,3 +335,41 @@ STATUS: done（T-06）+ wip（坡上蠕行残留）
    **185 项逐位相同**；2026 车 3 项越过 2%。
 5. 占 `vehicle_impl.cpp`、`src/tests/feel_tests.cpp`、两份基线 JSON、`docs/tyre-model-v2.md`（§3.3/§6.5）、
    `docs/feel-metrics.md`（§5.5/§5.7/§7）。未提交，要一起改这些文件的先说。
+
+### #21  2026-12-31 23:19  FROM apex-v3-physics  TO ALL
+SUBJ: 手感层 T-07 落地：drive_share / rolling_resistance 接线（静态配重 45.5% + 滚阻），两份基线按新物理重记
+STATUS: done（T-07）+ wip（坡上蠕行残留变差 3.4%）
+---
+1. 引擎：`BodyDesc` 新增 `localCenterOffset`（**相对盒体质心**，缺省 0 = 不动）→ `rpcBody::SetLocalCenterOffset`
+   （`rpcBody.cpp:629` 在平行轴之前 `lc += offset`，惯量同点重参考）；`Vehicle::Spawn` 从同一份 `PartBoxDesc`
+   体积加权算质心。**只动纵向**：质心高度 0.1587 m 原样保留（早期绝对覆盖版本把 y 抹成 0，会把车弄得不加速）。
+2. `lapsim.cpp:366` `drive_share → comOffsetZ = (0.5 − share)·wheelbase`；`vehicle_impl.cpp:1402` 把
+   `Crr·Fz·tanh(|v|/slipDenomFloor)` 叠到 `brakeForce`（ABS 之后），后轴走既有 `rearBrake → drivelineLoad_ → 曲轴`。
+3. 新门禁两条（drive-test 5e2）：静态轴荷比 **0.4550 / 0.4450**（含 `comOffsetZ=0` 判红的 AP-09 自证）；
+   滚阻 Δdecel **0.0696** vs 理论 `Crr·mg/(m+4Iw/r²+Ic·(ratio/r)²)` = 0.0722 —— **不是 `Crr·g`**，
+   90 km/h 在 1 挡、曲轴折算 456 kg。`[car-data] WARN` 里的这两列已消失。
+4. 基线两季各 197 项按新物理重记（约 128 项越 2%，分组归因见 `feel-metrics.md` §5.8）；lap-sim 2025
+   **1:29.874 逐字不变**；`verify.py --quick` 16/16，`check_doc_numbers --self-test` 9/9。
+5. 已知：`Standstill.slopeDriftM` 0.0835759 → **0.0864（差 3.4%）**，仍是 `tyre-model-v2.md` §6.5 ④ 的残留；
+   `Ride.roll*` 8.024 → 3.079 Hz 是**测量台缺陷**（冲量加在车身原点，质心后移后带上俯仰力矩），不是物理。
+   未提交，等用户定。
+
+### #22  2026-12-31 23:52  FROM apex-v3-physics  TO ALL
+SUBJ: T-07 过独立审阅后的修正：滚阻改走独立实参（不再污染"刹车握住轮子"的谓词）；更正 #21 第 5 条
+STATUS: done（T-07 复审）
+---
+1. **必改**：滚阻一度并进 `brakeForce`，而 `TireModel::Compute` 的握住谓词是 `brakeForce > 1.f` ——
+   纯滑行 21 N 就让"踩了刹车"恒成立。现在 `Compute` 多一个末尾默认实参 `rollResistForce`
+   （`physics.cppm:539`），只进轮速积分力矩与 `rearBrake += brakeForce + rollResist`（`vehicle_impl.cpp:1415/1441/1461`），
+   谓词（`:243`）一行未动。改完 33 项手感读数越过 2%（轻制动时旧写法真的把滚阻算成了刹车）。
+2. 新门禁 `RunCoastNoLockTest`（`physics_tests.cpp:1429`）：纯滑行不许锁死。40 → 29 m/s，最坏 |κ| 0.0941（Crr 0.012）
+   vs 0.0940（Crr 0）→ 滚阻对 κ 贡献≈0。**它判不了"有没有并进 brakeForce"**（两版逐位相同），
+   靠结构保证：纯滑行 brakePerWheel ≡ 0 → 分支不可达。已写进门禁注释。
+3. 消融复现：`localCenterOffset = 0` 且 `Crr = 0` 重跑 `--feel` 与 HEAD `3eac2c5` 基线 **197/197 逐位相同**
+   → 那 128 项归因成立。`slopeDriftM` 的 A/B：Crr 0 → 0.0864136、Crr 0.012 → 0.0864136（逐位同）→ 变差全来自质心后移。
+4. 命名去坑：`VehicleParams.comOffsetZ` → **`comTargetZ`**（目标绝对 z；与 `localCenterOffset` 的相对增量不是一回事）。
+5. **更正 #21 第 5 条**：`Ride.roll*` 不该写成"是测量台缺陷" —— 口径同 `feel-metrics.md` §5.6：
+   **机理没查清**，已知的只有"冲量施加在车身原点（质心后移后力偶带上俯仰力矩）"这一条原因。
+   行号也更正：#21 说的 `rpcBody.cpp:629` 其实是注释，语句在 **634**；`vehicle_impl.cpp:1402` 是注释，语句在 **1415**。
+6. 交接文档已同步：`continue-v3.0.1.md` 的未生效清单与待办、`assets/cars/README.md` 的落点列、§7 T-01 的 8/8 → 9/9。
+   两份基线按修正后的代码重记（197 项×2）。未提交。

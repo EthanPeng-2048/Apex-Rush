@@ -517,6 +517,21 @@ int RunDriveTestBody(Config& config) {
         failures += RunSuspensionLimitTest(*limitWorld);
     }
 
+    // 5e2) 车数据接线：静态轴荷比与滚阻（assets/cars/*.csv 的 drive_share /
+    //      rolling_resistance 以前被丢弃，启动每次打 [car-data] WARN）。
+    {
+        std::unique_ptr<IPhysicsWorld> loadWorld = MakeWorld();
+        failures += RunStaticLoadShareTest(*loadWorld);
+    }
+    {
+        std::unique_ptr<IPhysicsWorld> rollingWorld = MakeWorld();
+        failures += RunRollingResistanceTest(*rollingWorld);
+    }
+    {
+        std::unique_ptr<IPhysicsWorld> coastWorld = MakeWorld();
+        failures += RunCoastNoLockTest(*coastWorld);
+    }
+
     // 5f) 断面连续性：碰撞面必须就是剖面求值出来的那个面。
     {
         std::unique_ptr<IPhysicsWorld> sectionWorld = MakeWorld();

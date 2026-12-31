@@ -309,6 +309,7 @@ struct ShapeDesc {                       // 新增
 struct BodyDesc {
     // 现有字段不变…
     std::vector<ShapeDesc> shapes;       // 新增：空 = 现有单盒路径（halfExtents）
+    Vec3 localCenterOffset;              // 新增：质心相对"盒体几何质心"的偏移，{0,0,0} = 不动
 };
 struct ContactEvent {
     // 现有字段不变…

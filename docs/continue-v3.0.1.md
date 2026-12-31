@@ -135,15 +135,20 @@ python tools/verify.py --quick      # 日常；全量约 10–15 分钟
 [car-data] WARN assets/cars/2025.csv: 这些字段在驾驶侧没有对应参数，未生效：
 width_mm, tyre_mu_lon_ratio, aero_cla_straight_ratio, aero_cda_straight_ratio,
 aero_active, aero_drs, aero_actuator_ms, aero_straight_radius_m, ers_recover_mj,
-ers_continuous, drive_share, rolling_resistance
+ers_continuous
 ```
 
 最要紧的是 `aero_active` / `aero_*_straight_ratio` / `aero_actuator_ms`：
 **开 2026 车时 X 模式根本不存在**（数据里有、驾驶侧没接）。桥在
 `rush-engine/src/lapsim/lapsim.cpp`，接线点在 `src/game/Game.cpp:288` 附近的
 `VehicleParamsForSeason(...)`。2025 的 DRS 已有对应物，2026 的低阻模式要按同样的
-"能力位 + 副翼状态"路径补，别新开一套。`drive_share`（动力分配）与
-`rolling_resistance`（滚阻）次之。
+"能力位 + 副翼状态"路径补，别新开一套。
+~~`drive_share`（动力分配）与 `rolling_resistance`（滚阻）次之。~~
+**这两列已于 T-07 接线**（2026-12-31）：`drive_share → comTargetZ → 质心偏移`、
+`rolling_resistance → rollResistForce`（独立实参，别并进 `brakeForce`），
+门禁在 `src/tests/physics_tests.cpp` 的 `RunStaticLoadShareTest` /
+`RunRollingResistanceTest` / `RunCoastNoLockTest`，读数见 `docs/feel-metrics.md` §5.8。
+上面那行 WARN 里已经不含这两列了。
 
 ### T20　两处数据严谨性
 

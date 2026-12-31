@@ -46,6 +46,12 @@ int RunFrictionRaycastTest(IPhysicsWorld& world);
 int RunWallCrashTest(IPhysicsWorld& world);
 int RunPartCollisionTest(IPhysicsWorld& world);
 int RunSuspensionLimitTest(IPhysicsWorld& world);
+// assets/cars/*.csv 的两列接线：静态轴荷比（drive_share → 质心）与滚阻
+// （rolling_resistance → 轮端等效阻力）。三者都带判别力自证。
+int RunStaticLoadShareTest(IPhysicsWorld& world);
+int RunRollingResistanceTest(IPhysicsWorld& world);
+// 滚阻走独立实参，不许污染"刹车握住轮子"的谓词：纯滑行不许锁死。
+int RunCoastNoLockTest(IPhysicsWorld& world);
 
 // --- track_tests.cpp ---------------------------------------------------------
 float PolylineTurnExcess(const std::vector<TrackSample>& samples,

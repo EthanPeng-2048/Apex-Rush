@@ -223,11 +223,16 @@ F = (1−w)·F_bristle + w·F_curve,  w = smoothstep(1.0, 3.0, |v|)
 
 | 指标 | 现行 | §6.2 表 |
 |---|---|---|
-| Braking.stopDistanceM | 23.481 | 23.40 |
-| Braking.peakDecelG | 1.8466 | 1.850 |
-| Circle.understeerGradientDegPerG | 0.3676 | 0.367 |
-| CornerThrottle.peakRearSlipDeg | **5.69** | 5.763 |
-| CornerThrottle.peakBetaDeg | **3.88** | 3.896 |
+| Braking.stopDistanceM | 23.358 | 23.40 |
+| Braking.peakDecelG | 1.8684 | 1.850 |
+| Circle.understeerGradientDegPerG | 0.0668 | 0.367 |
+| CornerThrottle.peakRearSlipDeg | **5.67** | 5.763 |
+| CornerThrottle.peakBetaDeg | **3.96** | 3.896 |
+
+> 上表第三到五行在 T-07（静态配重 + 滚阻接线，`feel-metrics.md` §5.8）之后重记：
+> 前轴静态份额 50.75% → 45.5%，K 因此从 0.368 掉到 0.067（这不是轮胎曲线变了，
+> 是配平变了）；制动距离与峰值减速度只动 0.5%，因为制动是**纵向**的，
+> 94 N 的滚阻项折 0.118 m/s²，相对 5.5 g 的制动上限可以忽略。
 
 > 这两项在文档里只写两位小数，不是偷懒：弯中给油峰值是一个**滑移事件**的极值，
 > 落在舍入边界上（基线 3.77541 / 5.60929，AVX2 构建跑出 3.77554 / 5.60946，
