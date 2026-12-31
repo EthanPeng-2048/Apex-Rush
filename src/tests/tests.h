@@ -40,6 +40,7 @@ VehicleParams SeasonCarParams(const Config& config);
 int RunFlatStabilityTest(IPhysicsWorld& world);
 int RunDifferentialTest();
 int RunTireAlignTest();
+int RunTireSlipReportTest();
 int RunAeroTest();
 int RunRideSweepTest(IPhysicsWorld& world, const Config& config);
 int RunFrictionRaycastTest(IPhysicsWorld& world);
