@@ -41,6 +41,9 @@ int RunFlatStabilityTest(IPhysicsWorld& world);
 int RunDifferentialTest();
 int RunTireAlignTest();
 int RunTireSlipReportTest();
+// 轮胎律单一真源自证（physics.cppm 的 TireLaw）：两种读法一致（8 ULP 判据）加
+// 两个工厂逐位一致加 AP-09 自证（指数少了 +1 时必须变红）。
+int RunTireLawTest();
 int RunAeroTest();
 int RunRideSweepTest(IPhysicsWorld& world, const Config& config);
 int RunFrictionRaycastTest(IPhysicsWorld& world);

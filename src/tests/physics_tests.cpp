@@ -1768,4 +1768,83 @@ int RunStandstillHoldTest(IPhysicsWorld& world) {
     return failures;
 }
 
+
+int RunTireLawTest() {
+    int failures = 0;
+    auto check = [&failures](bool ok, const char* what, double got, double want) {
+        std::printf("[%s] tire-law: %s (got %.6g, target %.6g)\n", ok ? "PASS" : "FAIL", what, got,
+                    want);
+        if (!ok) ++failures;
+    };
+
+    // 该值所在 binade 的 1 ULP（本测试的量级 ~10^3–10^5 N）。
+    auto ulp = [](float x) {
+        const float a = std::fabs(x);
+        return std::nextafter(a, INFINITY) - a;
+    };
+    // 判据本体：一整条载荷扫描上"力读法"与"系数读法"的最大 ULP 差。抽成函数是为了
+    // 让第 3 条能把写错的那一支喂进**同一段**判据（AP-09）。
+    struct Reading {
+        TireLaw force;  // 提供 PeakForce 的那一支
+        TireLaw coeff;  // 提供 Mu 的那一支
+    };
+    auto measure = [&ulp](const Reading& r, int points) {
+        float worst = 0.f;
+        for (int i = 0; i < points; ++i) {
+            const float total = 2000.f + 28000.f * static_cast<float>(i) /
+                                             static_cast<float>(points - 1);
+            const float fz = total * 0.25f;
+            const float a = 4.f * r.force.PeakForce(fz);  // 力读法（四轮等载合成）
+            const float b = r.coeff.Mu(fz) * total;       // 系数读法（QSS 用的那条）
+            const float u = std::max(ulp(a), ulp(b));
+            worst = std::max(worst, std::fabs(a - b) / u);
+        }
+        return worst;
+    };
+    // 载荷扫描的采样点（整车 2–30 kN，单轮 0.5–7.5 kN，覆盖 ~0.27–4.1 倍参考载荷）。
+    auto loadAt = [](int i, int points) {
+        return (2000.f + 28000.f * static_cast<float>(i) / static_cast<float>(points - 1)) * 0.25f;
+    };
+
+    const float mu0 = 1.55f;    // assets/cars/*.csv 的 tyre_mu_peak
+    const float fz0 = 2000.f;   // tyre_fz_ref_n
+    const float csvN = 0.26f;   // tyre_load_exp：μ 的指数（n>0 ⇒ 载荷越大 μ 越低）
+    constexpr int kPoints = 1024;
+
+    // 正确的一支：两个工厂各自从本来的口径建律。
+    const TireLaw fromCsv = TireLaw::FromCsv(mu0, fz0, csvN);
+    const TireLaw fromExpectation = TireLaw::FromLoadExp(mu0, fz0, 1.f - csvN);
+    const float worstUlp = measure(Reading{fromCsv, fromCsv}, kPoints);
+    check(worstUlp <= 8.f, "two readings of one law agree within 8 ULP", worstUlp, 8.0);
+
+    bool factoryBits = true;
+    for (int i = 0; i < kPoints; ++i) {
+        if (fromCsv.PeakForce(loadAt(i, kPoints)) != fromExpectation.PeakForce(loadAt(i, kPoints))) {
+            factoryBits = false;
+        }
+    }
+    check(factoryBits, "FromMuExp(-n) and FromLoadExp(1-n) are bit-identical", factoryBits ? 1 : 0,
+          1);
+
+    // AP-09 自证：把"少了 +1"的后果喂进上面两条判据 ——
+    //   buggyForce = FromMuExp 少了 +1 时它给出的律（力的指数 = μ 的指数 = −n），
+    //   buggyMu    = 同一支律的系数读法。
+    const TireLaw buggyForce = TireLaw::FromLoadExp(mu0, fz0, -csvN);
+    const TireLaw buggyMu = TireLaw::FromMuExp(mu0, fz0, -csvN);
+    const float buggyUlp = measure(Reading{buggyForce, buggyMu}, kPoints);
+    check(buggyUlp > 1.0e4f, "AP-09: missing +1 -> ULP gate screams", buggyUlp, 1.0e4);
+    bool buggyDiffers = false;
+    for (int i = 0; i < kPoints; ++i) {
+        if (buggyForce.PeakForce(loadAt(i, kPoints)) !=
+            fromExpectation.PeakForce(loadAt(i, kPoints))) {
+            buggyDiffers = true;  // 逐位判据抓得到这一支 → 它是"活"的
+            break;
+        }
+    }
+    check(buggyDiffers, "AP-09: missing +1 -> bitwise factory gate turns red", buggyDiffers ? 1 : 0,
+          1);
+
+    return failures;
+}
+
 }  // namespace apex::tests

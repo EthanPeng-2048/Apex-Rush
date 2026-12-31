@@ -1,4 +1,4 @@
-﻿# 圈速标尺（`--lap-sim`）：模型、标定依据、敏感度
+# 圈速标尺（`--lap-sim`）：模型、标定依据、敏感度
 
 状态：**现行**（2026-12-28，v3-P0 第一里程碑）。关联
 [physics-v3.md](physics-v3.md) §2/§4（两套车与总标尺）·
@@ -89,6 +89,51 @@ kappa    : m*v^2*kappa = mu(N)*N          → 二分求 v（N 随 v 变，闭式
 `kappa <= mu*kdf` 时方程无解（下压力把侧向"变成免费"），此时取尾速上限，真正的
 约束落到纵向（功率/阻力）——这是线性下压力模型的固有性质，也是**大半径弯道靠
 功率而不是靠抓地**这条真实行为的来源。
+
+**峰值律只有一份实现**：`rush-engine/modules/physics.cppm` 的 `TireLaw`（驾驶侧
+`TireModel::Compute` 用的是同一支）。上面这条 `mu(Fz)` 是它的**系数读法**
+（`TireLaw::Mu`），驾驶侧用的是**力读法**（`TireLaw::PeakForce` = D0·Fz0·(Fz/Fz0)^loadExp）；
+两种读法数学等价、都从同一组参数（D0 / Fz0 / 载荷指数）出发。三个指数写法之间
+（μ 的 `muExp`、力的 `loadExp`、CSV 的 `n`）只有两条关系 `loadExp = 1 + muExp`、
+`n = -muExp`，换算只写在 `TireLaw::LoadExpFromMuExp` / `MuExpFromLoadExp` 及其 CSV
+包装里 —— 调用方（`VehicleParamsForSeason`、`SimulateLap`）不再手写 `1 - …`。
+
+**"不改变数值"是可复算的判据**（引擎提交 `8ed1c10`，preset `release-static-avx2`，
+地图缓存 `assets/maps/shanghai_intl.rushmap` sha256 =
+`a37874ca299a02e92b7402e32575061ff58ad39883d839196c196bd284e0dddc`，由
+`mapconv assets/maps/shanghai_intl assets/maps/shanghai_intl.rushmap` 生成）：
+
+```
+build-static-avx2/apex-rush.exe --lap-sim --map shanghai_intl
+  → 2025 lap 1 1:29.857  S1 30.282  S2 30.570  S3 29.006
+  → 2026 lap 1 1:31.974  S1 31.185  S2 31.297  S3 29.492     （整份输出 sha256 见下）
+build-static-avx2/apex-tests.exe --feel <任意路径>.json     # 输出路径随意，比的是内容
+  → 197 项
+```
+
+| 产物 | sha256（抽取前 = 抽取后） |
+|---|---|
+| `--lap-sim --map shanghai_intl`（双车，含 4 条 PASS 与 ERS 行） | `bbe7e13f1e1c141a8a5c334cd8dff309cd2ffda1466bd3a6d4b3d3a8c24c9263` |
+| `--lap-sim --car 2025 --map shanghai_intl` | `4c0ba686cf3aed64ba85f84e1b5b0ff630ccc3ba803ac29d33fa59ec642f82da` |
+| `--lap-sim --car 2026 --map shanghai_intl` | `1044190e61a9b964cc5e9f5a74df340ec3162279e344c3528bb82db0f8a27930` |
+| `--feel` 的 JSON（197 项） | `b0800521c213037d618c779b6fac8d80c3f00c7a0ec183ef899c44c69f3b4e46` |
+
+两侧都取**同一台机器、同一 preset 的抽取前构建**（superproject `1e7c26f` / 引擎
+`35880c8`）作基准：`--lap-sim` 的每一行逐字相同（含上表全部数字与 ERS 那行），
+`--feel` 的 JSON 与上表**同一个 sha256**（即逐字节相同）。复核就是：`git -C rush-engine
+checkout 35880c8 && cmake --preset release-static-avx2 && cmake --build --preset
+release-static-avx2 --target apex-tests apex-rush`，跑上面两条命令，比上面两个数。
+
+**这条抽取自带门禁**：`RunTireLawTest`（`src/tests/physics_tests.cpp`，随每张图的
+`--drive-test` 跑）判定 ①两种读法在 2–30 kN / 1024 点扫描上差 ≤ 8 ULP（每条读法 4 次
+舍入 × 2 条 = 8，实测 3 ULP；不取实测值当阈值，见 `never-again.md` AP-11）、②两个工厂
+的 `PeakForce` 逐位相同、③AP-09 自证（指数"少了 +1"时两处必须报警，实测 1.2e7 ULP）。
+
+**未收进 TireLaw 的部分（记录成待办，不留成隐性分叉）**：轮胎参数的**默认值仍有两套** ——
+`TireModel::Params::Front/Rear`（μ0 1.58/1.62，力指数 0.87/0.83，Fz0 1840 N）与 `CarSpec`
+（μ0 1.55，参考载荷 2000 N，n 0.26）。两者只在"CSV 缺字段、两侧各自回退默认值"时才会
+相遇，本次抽取收的是公式与换算，默认值口径未收：要收得先定"一套车一套默认值"，
+并说清 `Params`（按轴、按车调）与 `CarSpec`（按 CSV）是不是同一个东西。
 
 ### 3.3 纵向：前向-后向传播 + 摩擦椭圆
 
