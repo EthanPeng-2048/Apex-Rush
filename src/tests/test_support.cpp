@@ -84,6 +84,14 @@ VehicleParams SeasonCarParams(const Config& config) {
         cfg.SetString("assists", "abs", overrideAbs);
         std::printf("[car-data] feel: APEX_FEEL_ABS=%s overrides the abs assist\n", overrideAbs);
     }
+    // APEX_FEEL_STEER=off|sport|full：同上，只改转向辅助档。默认档从 Full 改成 Sport
+    // 之后（docs/feel-metrics.md §6 O-2 补正四），"改前那台车"必须还能重跑出来，
+    // 否则那一次 A/B 就成了不可复现的历史数字。
+    if (const char* overrideSteer = std::getenv("APEX_FEEL_STEER")) {
+        cfg.SetString("assists", "steer", overrideSteer);
+        std::printf("[car-data] feel: APEX_FEEL_STEER=%s overrides the steer assist\n",
+                    overrideSteer);
+    }
     params.assists.absLevel = ParseAssistLevel(cfg, "abs", DefaultAssistLevel("abs"));
     params.assists.tcLevel = ParseAssistLevel(cfg, "tc", DefaultAssistLevel("tc"));
     params.assists.escLevel = ParseAssistLevel(cfg, "esc", DefaultAssistLevel("esc"));

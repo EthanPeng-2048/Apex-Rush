@@ -223,11 +223,15 @@ F = (1−w)·F_bristle + w·F_curve,  w = smoothstep(1.0, 3.0, |v|)
 
 | 指标 | 现行 | §6.2 表 |
 |---|---|---|
-| Braking.stopDistanceM | 23.481 | 23.40 |
-| Braking.peakDecelG | 1.8466 | 1.850 |
+| Braking.stopDistanceM | 23.105 | 23.40 |
+| Braking.peakDecelG | 1.8711 | 1.850 |
 | Circle.understeerGradientDegPerG | 0.3676 | 0.367 |
-| CornerThrottle.peakRearSlipDeg | **5.69** | 5.763 |
-| CornerThrottle.peakBetaDeg | **3.88** | 3.896 |
+| CornerThrottle.peakRearSlipDeg | **5.93** | 5.763 |
+| CornerThrottle.peakBetaDeg | **4.21** | 3.896 |
+
+> 2026-12-31 的 T-08（ABS 门限 = 曲线峰值滑移率 × 倍数、转向辅助默认 Full→Sport）让前四行里
+> 三行再动一次：制动两项是 ABS 泄压律的直接结果，弯中给油两项是"辅助少接活"的直接结果。
+> 归因、三档读数与曲线形状的前提见 `feel-metrics.md` §7.2。
 
 > 这两项在文档里只写两位小数，不是偷懒：弯中给油峰值是一个**滑移事件**的极值，
 > 落在舍入边界上（基线 3.77541 / 5.60929，AVX2 构建跑出 3.77554 / 5.60946，
@@ -416,7 +420,10 @@ ABS=Off 的停车从 6.125 s 拖到 9.996 s，因为 `v_slip → 0` 时 `z` 冻�
 0.5 s）。**单看 `stopTimeToRestS` 会被骗，必须与位移一起读** —— 这也是这一组四项必须同时记的
 理由。
 
-**2026 车**：越过 2% 线的 3 项与理由（`feel-baseline-2026.json` 同一次重记）：
+**2026 车**：越过 2% 线的项与理由（`feel-baseline-2026.json` 同一次重记；下表是 T-06 那次
+的三项，T-08 之后 2026 共有 18 项超线，最大的是 `SingleBump.steadyRollDeg` −82%（绝对值
+1.4×10⁻⁴°）、`Braking.headingChangeDeg` −52%（ABS 泄压律）、`Kerb.220kmh_400mm.settleTimeS`
+−31%（冲击事件极值，见 `feel-metrics.md` §7.2.3），其余为 kerb/StepSteer 的个位数百分比）：
 
 | 指标 | BEFORE | AFTER | 理由 |
 |---|---|---|---|

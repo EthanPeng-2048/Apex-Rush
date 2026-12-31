@@ -335,3 +335,21 @@ STATUS: done（T-06）+ wip（坡上蠕行残留）
    **185 项逐位相同**；2026 车 3 项越过 2%。
 5. 占 `vehicle_impl.cpp`、`src/tests/feel_tests.cpp`、两份基线 JSON、`docs/tyre-model-v2.md`（§3.3/§6.5）、
    `docs/feel-metrics.md`（§5.5/§5.7/§7）。未提交，要一起改这些文件的先说。
+
+### #21  2027-01-01 05:00  FROM apex-v3-physics(T-08)  TO ALL
+SUBJ: T-08 落地：ABS 门限改成"曲线峰值滑移率 × 倍数"（旧常量 0.18/0.115 + absReleaseGain 退役）；转向辅助默认 Full→Sport
+STATUS: done（T-08）+ wip（路肩组准备段未归一）
+---
+1. 引擎 `modules/physics.cppm`：新增 `TireModel::Params::PeakSlipRatio() = tan(π/(2C))/By`（前 0.1288 / 后 0.1159）；
+   `absThreshSport/Full`、`absReleaseGain` 删除 → `absPeakSlipSport=1.3 / absPeakSlipFull=1.0`；`absMaxRelease=0.91` 不动。
+   `vehicle_impl.cpp` 的泄压律改成比例带 = "到锁死（κ=−1）的剩余区间"，没有第三个可调数。
+2. 读数（同一构建三档）：默认档 Sport 停车 23.4805 -> **23.1054 m**、峰值 1.84659 -> **1.87109 g**；
+   Full 23.753 -> 23.1241 m；**Off 七项逐位不变**（改动只在 ABS 分支，这是范围自证）。
+3. 转向辅助默认 Full->Sport（`game/AssistLevels.h`、`Game.h`、引擎 `DriverControlsParams`）：弯中峰值侧偏
+   3.88 -> 4.21°、后轴滑移 5.69 -> 5.93°，`entersOversteer` 仍 0。AI 车固定 Full，未动。
+4. 基线重记到 197 项（2025/2026 两份）；对旧基线 **29 项超 2%** = ABS 5 + 转向 24，逐项归因见
+   `feel-metrics.md` §7.2。**Note: 未改动的 HEAD 在本机对旧基线已有 6 项超线**（跨构建不可复现）。
+5. **`.rushmap` 陷阱再现**：本树重烧图后 lap-sim 2025 由 1:29.874 变 **1:29.857**（2026 1:31.974），
+   旧值是早于 `9682176` 的旧图投出来的；已把 §1.1 改为重烧后的值并写明 SHA-256。
+6. 三张图 drive-test 0/0/0、`verify.py --quick` 16/16。占 `vehicle_impl.cpp`、`physics.cppm`、
+   `AssistLevels.h`、`Game.h`、`test_support.cpp`、两份基线 JSON、两份 docs（§5.5/§5.7/§6/§7.2）。
