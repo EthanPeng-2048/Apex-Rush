@@ -1008,8 +1008,7 @@ void Game::UpdatePlayerInput() {
     const InputState& raw = rawInput_;
 
     if (menuPhase) {
-        std::lock_guard lock(intentMutex_);
-        intent_ = PlayerIntent{};
+        intentMailbox_.publish([](PlayerIntent& pending) { pending = {}; });
         return;
     }
 
@@ -1025,33 +1024,27 @@ void Game::UpdatePlayerInput() {
             return;
         }
         phase_ = RacePhase::Menu;
-        std::lock_guard lock(intentMutex_);
-        intent_ = PlayerIntent{};
+        intentMailbox_.publish([](PlayerIntent& pending) { pending = {}; });
         return;
     }
 
     // Everything that reads or writes racers_ (device→car mapping, DRS zone
     // probe, autopilot, restart) runs on the sim thread via this mailbox —
     // the worker may be stepping the player's car right now.
-    std::lock_guard lock(intentMutex_);
-    intent_.raw = raw;
-    intent_.autopilot = config_.GetBool("race", "autopilot", false);
-    // Edge requests are set-only here; ApplyPlayerIntent clears them after
-    // consumption so one-frame key edges survive any render/sim rate gap.
-    if (raw.restart) intent_.restart = true;
-    if (raw.drsToggle) intent_.drsToggle = true;
-    if (raw.wingModeToggle) intent_.wingToggle = true;
+    const bool autopilot = config_.GetBool("race", "autopilot", false);
+    intentMailbox_.publish([&](PlayerIntent& pending) {
+        pending.raw = raw;
+        pending.autopilot = autopilot;
+        pending.restart |= raw.restart;
+        pending.drsToggle |= raw.drsToggle;
+        pending.wingToggle |= raw.wingModeToggle;
+    });
 }
 
 void Game::ApplyPlayerIntent() {
-    PlayerIntent it;
-    {
-        std::lock_guard lock(intentMutex_);
-        it = intent_;
-        intent_.restart = false;
-        intent_.drsToggle = false;
-        intent_.wingToggle = false;
-    }
+    intentMailbox_.consume(simIntent_);
+    const PlayerIntent it = simIntent_;
+    simIntent_.restart = simIntent_.drsToggle = simIntent_.wingToggle = false;
 
     if (racers_.empty()) return;
     Racer& player = LocalRacer();
@@ -1998,24 +1991,6 @@ void Game::UpdateMenu() {
 
 void Game::RenderMenu() {
     BuildMenuScreen();
-    // 菜单文字直接压在 3D 场景上：赛车的深红车身和红白路肩会把字割断
-    // （"START RACE" 正好叠在一台车上）。垫一层暗底，别的什么都不改。
-    {
-        const UiScreen& s = screens_.menu;
-        // 标题和按钮列都从 s.x 左对齐（ui_impl.cpp：DrawText2D(title, screen.x…)），
-        // 所以暗底要盖住的是 [s.x, s.x + max(330, 标题宽)]：标题比按钮列宽
-        // （68 px 的 "PACEBORNE" 实测 415 px，按钮列固定 330），按实测宽度取最大值，
-        // 否则标题右边会露在底外。曾经按"居中于按钮列"算，新名越界 2 px。
-        const float titleW = renderer_.MeasureText2D(s.title, s.titleSize).x;
-        const float contentW = std::max(330.f, titleW);
-        const float padX = 40.f;
-        const float top = s.y - 28.f;
-        const float bottom = s.rowStartY +
-                             s.rowHeight * static_cast<float>(s.widgets.size()) + 20.f;
-        const float scrimW = contentW + padX * 2.f;
-        hud::PlateBox(renderer_, s.x - padX, top, scrimW,
-                    bottom - top, 0.66f);
-    }
     ui_.Draw(screens_.menu, renderer_);
     // 车模是 CC BY 4.0，授权要求游戏内有署名（长期链接放 CREDITS.txt，
     // 不在 HUD 上塞 URL）。
@@ -2266,15 +2241,6 @@ void Game::ApplySettingStep(const std::string& id, int step) {
 void Game::RenderSettings() {
     BuildSettingsScreen();
     RefreshSettingsValues();
-    // 设置页同样压在 3D 场景上：草地一亮，"DRS"/"OVERTAKE" 这些行几乎看不清。
-    {
-        const UiScreen& s = screens_.settings;
-        const float padX = 34.f;
-        const float top = s.y - 22.f;
-        const float bottom = s.rowStartY +
-                             s.rowHeight * static_cast<float>(s.widgets.size()) + 18.f;
-        hud::PlateBox(renderer_, s.x - padX, top, 580.f + padX * 2.f, bottom - top, 0.70f);
-    }
     ui_.Draw(screens_.settings, renderer_);
 }
 
@@ -2440,15 +2406,6 @@ void Game::RenderRaceSetup() {
 
     BuildRaceSetupScreen();
     RefreshRaceSetupValues();
-    // 与菜单/设置页一致的暗底，保证行车前的参数页在任何背景上都读得清。
-    {
-        const UiScreen& s = screens_.raceSetup;
-        const float padX = 34.f;
-        const float top = s.y - 22.f;
-        const float bottom = s.rowStartY +
-                             s.rowHeight * static_cast<float>(s.widgets.size()) + 18.f;
-        hud::PlateBox(renderer_, s.x - padX, top, 580.f + padX * 2.f, bottom - top, 0.70f);
-    }
     ui_.Draw(screens_.raceSetup, renderer_);
 }
 }  // namespace apex

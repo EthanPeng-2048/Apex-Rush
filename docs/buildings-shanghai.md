@@ -1,5 +1,20 @@
 # 上海国际赛车场（SIC）· 建筑道具原型
 
+## 当前场景与历史数据的区别
+
+当前 props.csv 有 332 个实例。主看台中心移至 X −52.10、Z −156.97，面向维修楼。
+两座桥跨主直道，中心 Z 约 −395 和 84 m。起跑灯架改用桁架与独立灯筒。
+另有 50 栋住宅、办公楼与厂房，以及 261 株交叉面片树。布置按嘉定郊区风貌近似生成，
+不提供单栋实测精度。树冠用透明裁切，边缘开放，纯几何 OBJ 查看器可能显示整块矩形。
+
+使用 tools/make_shanghai_intl.py 调用 tools/sic_surroundings.py 生成周边。
+上海整场 --dump-scene 导出的三角面从 947,206 变为 956,252，含车辆。
+该数字只衡量几何量。透明裁切、阴影与材质分批仍有额外成本。
+
+## 历史建筑设计记录
+
+下文的摆位、灯架尺寸与 20 行门禁统计为改版前快照，当前坐标以 props.csv 为准。
+
 范围：本文件只描述 `assets/maps/shanghai_intl/props/` 下的 8 个 OBJ 原型与生成脚本
 `tools/make_sic_buildings.py`。赛道本体（centerline / profile / walls / zones /
 markings / terrain / environment）由赛道侧负责，本文不涉及，也只读不写。

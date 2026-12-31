@@ -337,9 +337,13 @@ if(EMSCRIPTEN)
         # the wasm default is 64 KB.
         -sSTACK_SIZE=8388608
         --shell-file ${raylib_SOURCE_DIR}/src/minshell.html
-        --preload-file ${CMAKE_SOURCE_DIR}/assets/maps@/assets/maps
+        "SHELL:--preload-file '${CMAKE_SOURCE_DIR}/assets/maps@/assets/maps'"
+        "SHELL:--preload-file '${CMAKE_SOURCE_DIR}/assets/import/textures@/assets/import/textures'"
+        "SHELL:--preload-file '${CMAKE_SOURCE_DIR}/assets/cars@/assets/cars'"
+        "SHELL:--preload-file '${CMAKE_SOURCE_DIR}/assets/models/cars@/assets/models/cars'"
     )
     set_target_properties(apex-rush PROPERTIES SUFFIX ".html")
+    configure_file(CREDITS.txt CREDITS.txt COPYONLY)
     if(APEX_PACK_SINGLE_HTML)
         # The packer is still a PowerShell script (it base64s a multi-MB .data
         # blob, which CMake cannot do cheaply). Only this optional step needs

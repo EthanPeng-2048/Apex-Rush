@@ -85,7 +85,10 @@ if ($start -ge 0 -and $end -gt $start) {
   if ($idx -lt 0) { throw "mainScript marker not found after re-inject" }
 }
 
-$block = "<!--apex-pack-start-->" + $inject + "<!--apex-pack-end-->"
+$credits = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "../CREDITS.txt"))
+$notice = '<details><summary>Model credits and licenses</summary><pre>' +
+          [System.Net.WebUtility]::HtmlEncode($credits) + '</pre></details>'
+$block = "<!--apex-pack-start-->" + $notice + $inject + "<!--apex-pack-end-->"
 $html = $html.Substring(0, $idx) + $block + $html.Substring($idx)
 
 # Neutralize CDN FileSaver script so offline never hits network (injected copy already ran).

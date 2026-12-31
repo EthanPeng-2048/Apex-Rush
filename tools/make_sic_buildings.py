@@ -530,18 +530,37 @@ def build_start_gantry(m: Mesh) -> None:
     description), track max width 20 m (CCTV 2002, CTCC 2004) -> the clear span
     equals the widest track so the legs always stand outside the white line.
     """
-    half = 10.0          # clear span 20 m
-    leg = 1.5
-    truss_y0, truss_y1 = 6.6, 8.0
-    m.add(box(-half - leg, -half, 0.0, truss_y0, -0.75, 0.75), "sic_steel")
-    m.add(box(half, half + leg, 0.0, truss_y0, -0.75, 0.75), "sic_steel")
-    m.add(box(-half - leg, half + leg, truss_y0, truss_y1, -0.6, 0.6), "sic_steel")
-    m.add(box(-half - leg, half + leg, truss_y1, 9.1, -0.35, 0.35), "sic_billboard")
-    for i in range(5):   # 五组红灯
-        xc = -6.4 + i * 3.2
-        m.add(box(xc - 0.55, xc + 0.55, 5.7, truss_y0, -0.35, 0.35), "sic_dark")
-        m.add(box(xc - 0.45, xc + 0.45, 5.85, 6.35, -0.42, -0.35), "sic_lamp")
-    m.add(box(half + leg, half + leg + 0.8, 0.0, truss_y0, -0.4, 0.4), "sic_dark")  # 梯子/控制箱
+    # Hollow Warren truss and narrow tubular uprights. Keep the clearance
+    # envelope independent of the visual construction.
+    def brace(x0, y0, x1, y1, z, radius):
+        dx, dy = x1-x0, y1-y0
+        length = math.hypot(dx,dy)
+        local = box(-radius,radius,0,length,-radius,radius)
+        m.add([[(x0+(dy*x+dx*y)/length, y0+(-dx*x+dy*y)/length,z+w)
+                for x,y,w in face] for face in local], "sic_steel")
+
+    for side in (-1,1):
+        x = side * 10.75
+        m.add(box(x-.72,x+.72,0,.82,-.74,.74), "sic_concrete")
+        for z in (-.46,.46):
+            m.add(cylinder(x,z,.21,.80,8.0,10), "sic_steel")
+        for y in range(1,8):
+            m.add(box(x-.15,x+.15,y,y+.09,-.53,.53), "sic_dark")
+    for z in (-.52,.52):
+        for y in (6.6,7.85):
+            m.add(box(-11.2,11.2,y,y+.15,z-.08,z+.08), "sic_steel")
+        for i in range(20):
+            x = -10.75+1.075*i
+            brace(x,6.71 if i%2 else 7.9,x+1.075,7.9 if i%2 else 6.71,z,.052)
+    m.add(box(-11.2,11.2,7.98,9.1,-.34,.34), "sic_dark")
+    m.add(box(-11.22,11.22,8.02,8.16,-.36,.36), "sic_red")
+    for j in range(-2,3):
+        x = j*.88
+        m.add(box(x-.405,x+.405,5.7,6.82,-.40,.40), "sic_dark")
+        for y in (5.99,6.49):
+            for rad,z0,z1,mat in [(.229,.39,.54,"sic_steel"),(.182,.53,.56,"sic_lamp")]:
+                disc=cylinder(0,0,rad,z0,z1,12)
+                m.add([[(x+u,y+w,-v) for u,v,w in face] for face in disc],mat)
 
 
 def build_tyre_wall(m: Mesh) -> None:

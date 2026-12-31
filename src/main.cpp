@@ -282,6 +282,9 @@ int main(int argc, char** argv) {
     // `apex-rush --dump-scene <path.obj>`: headless, export the composed scene
     // (track + cars with draw transforms) for offline inspection.
     const char* shotPath = nullptr;
+    CameraDesc shotCamera;
+    bool fixedShot = false;
+    int shotFrames = 90;
     const char* dumpPath = nullptr;
     std::string mapOverride;   // --map <name>: 截图/圈速标尺换地图
     bool lapSim = false;             // --lap-sim：圈速标尺（docs/physics-v3.md §4）
@@ -367,6 +370,18 @@ int main(int argc, char** argv) {
             movedTestFlag = argv[i];
         } else if (std::strcmp(argv[i], "--shot") == 0 && i + 1 < argc) {
             shotPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--shot-camera") == 0 && i + 1 < argc) {
+            auto& eye = shotCamera.position;
+            auto& at = shotCamera.target;
+            if (std::sscanf(argv[++i], "%f,%f,%f,%f,%f,%f", &eye.x, &eye.y, &eye.z,
+                            &at.x, &at.y, &at.z) != 6 ||
+                !std::isfinite(LengthSq(eye - at)) || LengthSq(Cross(eye - at, shotCamera.up)) == 0.f) {
+                std::fprintf(stderr, "expected --shot-camera x,y,z,targetX,targetY,targetZ\n");
+                return 1;
+            }
+            fixedShot = true;
+        } else if (std::strcmp(argv[i], "--shot-frames") == 0 && i + 1 < argc) {
+            shotFrames = std::max(1, std::atoi(argv[++i]));
         } else if (std::strcmp(argv[i], "--menu") == 0) {
             menuShot = true;  // keep the main menu up for --shot (QA visual)
         } else if (std::strcmp(argv[i], "--settings") == 0) {
@@ -599,12 +614,13 @@ int main(int argc, char** argv) {
     while (!backend.ShouldClose() && !game.WantsQuit()) {
         backend.BeginFrame();
         game.Update();
+        if (shotPath && fixedShot) backend.SetCamera(shotCamera);
         backend.BeginScene();
         game.Render3D();
         backend.EndScene();
-        game.RenderHUD();
+        if (!shotPath || !fixedShot) game.RenderHUD();
         backend.EndFrame();
-        if (shotPath && ++frame >= 90) {
+        if (shotPath && ++frame >= shotFrames) {
             backend.CaptureScreenshot(shotPath);
             break;
         }

@@ -21,40 +21,32 @@ python tools/make_car_visuals.py --check    # 只量不写
 脚本会自检并**在写盘前**拦住这几类错误：渲染长度不是 5.300 m、轮胎接地面不在 y=0、
 车轮局部跨距超过轮胎直径（说明悬挂臂被误切进轮子）、单个部件超过 65535 顶点。
 
-## 为什么是离线烘的
+## 材质和分块
 
-引擎没有 PBR，`IRenderer::DrawMesh` 给一个 mesh 只有一张 albedo 贴图和一份 tint，
-默认通路是 `texture × 顶点色 × tint`。源模型的颜色分别存在 `baseColorFactor`
-（2025：8 个纯色材质，无贴图）和 `baseColorTexture`（2026：4 张内嵌 PNG）里：
-
-- 直接把贴图塞进来会**暗两次**（约 0.23 × 0.26 ≈ 0.06），因为顶点色和 tint 还要各乘一次；
-- 只读 `baseColorFactor` 又会让 2026 变成一台白车。
-
-所以颜色在离线阶段烘进**顶点色**：`baseColorFactor`（线性）→ **sRGB** 写进 8 位顶点色
-（线性 0.381 若直接乘 255 会得到 97 的暗红；按 sRGB 编码才是 169 的正常 F1 红）；
-2026 再在顶点 UV 处采样 livery 贴图并乘上 `baseColorFactor`，涂装因此仍成条带而不是一块白。
-运行时挂一张 **1×1 纯白贴图**让 lit 着色器分支生效，从而拿到方向光与高光——
-白贴图不改变颜色，但把车身从「塑料平涂」救回「有明暗」的漆面。
+2025 原件只有纯色材质。工具用车体坐标生成红色双条纹、碳纤维和胎壁细节。
+2026 保留源 UV、涂装和轮组贴图。两车都在离线阶段校正法线变换与镜像绕序，
+按材质和 16 位索引容量拆分。当前分别有 26 和 11 个部件，未增加三角面。
+重烘另需 Pillow、NumPy。引擎也能加载旧版顶点色资产。
 
 ## 二进制格式 `.cvb`（小端）
 
 ```
 char[4] "CVB1"
-u32 version = 1
+u32 version = 2
 u32 partCount
 u32 wheelCount = 4
-f32 bodyDropRadius, f32 lengthX(Z), f32 widthZ(X), f32 heightY
+f32 bodyDropRadius, lengthZ, widthX, heightY
 wheelCount × { f32 hubX, hubY, hubZ, radius }
-partCount  × { u32 role, u32 vertexCount, u32 indexCount,
-               f32 position[3*vc], f32 normal[3*vc],
-               u8 color[4*vc], u16 index[ic] }
+u32 materialCount
+materialCount × { u32 colorSize, u8 colorPNG[colorSize], u32 armSize, u8 armPNG[armSize] }
+partCount × { u32 role, u32 vc, u32 ic, u32 materialIndex,
+              f32 position[3*vc], f32 normal[3*vc], f32 uv[2*vc],
+              u8 color[4*vc], u16 index[ic] }
 ```
 
-- `role`：`0` = 车身 slab，`1..4` = 第 (role−1) 个车轮（0=前左 1=前右 2=后左 3=后右）。
-- 车身 slab 之间唯一的分界是 **`unsigned short` 索引上限**：raylib 后端只上传
-  `unsigned short` 索引，一个 mesh 最多 65535 顶点。2026 有 12.6 万顶点，所以按车身长度
-  顺序切成若干 slab——**不抽稀、不减面**，细节一个不丢。
-- 车轮顶点**相对自己的轮心**存，运行时叠转向与滚动旋转即可绕自己的轴转。
+底色为 sRGB，ARM 三通道依次存放遮蔽、粗糙度和金属度。版本 1 省去材质表、
+材质索引与 UV。role 0 表示车身，1 到 4 分别为左前、右前、左后、右后。
+车轮顶点相对各自轮心存放。
 
 ## 坐标约定（与 `Vehicle::RenderPose` 一致）
 

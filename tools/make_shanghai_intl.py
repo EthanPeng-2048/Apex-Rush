@@ -255,12 +255,13 @@ PROPS = [
     # ---- 维修区簇（+lat；沿主直道，d 用负号 = 起终点线之前）----
     # 维修楼：对应 OSM `building=garages`（d 5297、|lat| 44.2、321×32 m）。
     ("pit_building", -148.0, 43.8, 0.0, 1.0, 0.0),
-    # 主看台：对应 OSM `A看台`（d 5288、391 m 长、压在维修楼后方）。
-    ("main_grandstand", -157.0, 86.5, 0.0, 1.0, 0.0),
-    # 围场 / 媒体中心：主看台背后一条带（前缘 117 m）。
+    # 主看台朝向维修区，按图中维修道所在侧确定手性。
+    ("main_grandstand", -157.0, -52.0, 0.0, 1.0, 0.0),
+    # 围场 / 媒体中心：维修楼背后一条带（前缘 117 m）。
     ("paddock_complex", -353.0, 150.0, 0.0, 1.0, 0.0),
-    # 新闻中心体块（49 m 高）：围场背后，本簇最深的一排。
-    ("skybridge", -155.0, 217.5, 0.0, 1.0, 0.0),
+    # 主直道两端的媒体桥，横跨赛道。布置为示意。
+    ("skybridge", -395.0, 0.0, 0.0, 1.0, 0.0),
+    ("skybridge", 84.0, 0.0, 0.0, 1.0, 0.0),
     # 赛事控制塔 / 玻璃塔 / 通讯塔：主看台南端（真实 SIC 的控制塔就在看台端头）。
     ("race_control", -425.0, 62.0, 0.0, 1.0, 0.0),
     ("glasstower", -455.0, 100.0, 0.0, 1.0, 0.0),
@@ -1240,11 +1241,11 @@ def write_map(check_only=False, no_pit=False):
         rows = [
             # 颜色是 **0–1 浮点**（map_csv.cpp 用 stof 直接读，写 58 会被截到 1.0 → 全白；
             # 实机截图就是这样白掉一整条赛道的）。
-            ("asphalt", 1.00, 0.02, 0.23, 0.23, 0.24, 1, 0, 0.23, 0.23, 0.24, 1, "road"),
+            ("asphalt", 1.00, 0.02, 0.285, 0.29, 0.30, 1, 0, 0.285, 0.29, 0.30, 1, "road"),
             ("line", 1.00, 0.02, 0.91, 0.91, 0.89, 1, 0, 0.91, 0.91, 0.89, 1, "road"),
             ("kerb", 0.95, 0.03, 0.77, 0.16, 0.15, 1, 8, 0.93, 0.93, 0.91, 1, "road"),
             ("asphalt_runoff", 0.80, 0.02, 0.38, 0.39, 0.42, 1, 0, 0.38, 0.39, 0.42, 1, "road"),
-            ("grass", 0.55, 0.01, 0.24, 0.46, 0.23, 1, 0, 0.24, 0.46, 0.23, 1, "grass"),
+            ("grass", 0.55, 0.01, 0.31, 0.39, 0.22, 1, 0, 0.31, 0.39, 0.22, 1, "grass"),
             ("gravel", 0.30, 0.02, 0.69, 0.63, 0.50, 1, 0, 0.69, 0.63, 0.50, 1, "gravel"),
             ("wall", 0.40, 0.10, 0.69, 0.70, 0.71, 1, 8, 0.59, 0.60, 0.61, 1, "wall"),
             ("marking", 1.00, 0.02, 0.94, 0.94, 0.93, 1, 0, 0.94, 0.94, 0.93, 1, "road"),
@@ -1255,15 +1256,15 @@ def write_map(check_only=False, no_pit=False):
 
     # environment.csv
     with open(os.path.join(OUT_DIR, "environment.csv"), "w", encoding="utf-8", newline="\n") as f:
-        f.write("sky_top,0.20,0.38,0.72\n")
-        f.write("sky_bottom,0.72,0.80,0.88\n")
-        f.write("fog,0.74,0.78,0.82\n")
-        f.write("fog_density,0.0012\n")
+        f.write("sky_top,0.42,0.47,0.53\n")
+        f.write("sky_bottom,0.78,0.80,0.81\n")
+        f.write("fog,0.78,0.80,0.81\n")
+        f.write("fog_density,0.00165\n")
         # 世界坐标是 (东, −北)，所以太阳的 z 分量与地理方位角**反号**：
         # 地上影子的朝向必须跟着世界一起翻，否则"镜像"会从光照里露出来。
         f.write("sun_dir,0.42,0.62,-0.32\n")
-        f.write("sun_intensity,1.25\n")
-        f.write("ambient,0.44,0.48,0.55\n")
+        f.write("sun_intensity,0.47\n")
+        f.write("ambient,0.57,0.60,0.64\n")
 
     # terrain.csv：bbox + 250 m，TERRAIN_STEP 步长。
     #
@@ -1370,6 +1371,9 @@ def write_map(check_only=False, no_pit=False):
                 yaw = math.degrees(math.atan2(aim[0], aim[1])) + yaw_extra
                 f.write(f"{proto},{x:.2f},{z:.2f},{y_off:.2f},{yaw:.1f},{sc}\n")
 
+    if os.path.isfile(os.path.join(prop_dir, "start_gantry.obj")):
+        from sic_surroundings import populate
+        populate(OUT_DIR)
     print(f"wrote {OUT_DIR}")
     return 0
 
