@@ -340,13 +340,19 @@ STATUS: done（T-06）+ wip（坡上蠕行残留）
 SUBJ: T-09 抽取 TireLaw 单一真源（峰值 + 形状各一份）：lapsim.cpp / physics.cppm / vehicle_impl.cpp 各动一处
 STATUS: done（分支 feat/t09-tirelaw，未合入 master）
 ---
-1. 新增 `physics.cppm` 的 `TireLaw`（`PeakForce(fz)` / `Mu(fz)` 两种读法 + 两个工厂）与 `TireShape(By,C,E,s)`；
+1. 新增 `physics.cppm` 的 `TireLaw`（`PeakForce(fz)` / `Mu(fz)` 两种读法 + 三个工厂）与 `TireShape(By,C,E,s)`；
    `TireModel::Compute` 的 peak/Shape 与 `lapsim.cpp` 的 MuAt 全部改成调它，公式不再各写一遍。
-   指数关系 `loadExp = 1 + muExp` 只在工厂里；CSV 的 n 仍是 mu 的指数（`FromMuExp(..., -n)`）。
-2. **数值不动（自证）**：`--lap-sim --car 2025/2026` 与改前构建逐字相同（本分支 1:29.857 /
-   S1 30.282 S2 30.570 S3 29.006；master 工作盘的 1:29.874 是 T-07 接线后的值，不可直接比）；
-   `--feel` 197 项 JSON 逐字节相同（sha256 B0800521…B4E46）；三张图 `--drive-test` 各 0 failures。
+   三个指数写法（muExp / loadExp / CSV 的 n）之间的换算也收进 TireLaw
+   （`LoadExpFromMuExp` / `MuExpFromLoadExp` / `FromCsv`），lapsim.cpp 里四处手写 `1.f - …` 已删。
+2. **数值不动（自证）**：`--lap-sim` 与改前构建逐字相同（本分支 1:29.857 / S1 30.282 S2 30.570
+   S3 29.006，2026 1:31.974 31.185/31.297/29.492；master 工作盘的 1:29.874 是 T-07 接线后的值，
+   不可直接比）；`--feel` 197 项 JSON 逐字节相同（sha256 b0800521c213037d618c779b6fac8d80c3f00c7a0ec183ef899c44c69f3b4e46）；
+   三张图 `--drive-test` 各 0 failures。
 3. 留两个读法的原因：`4*PeakForce(N/4)` 会把标尺的 S2 移动 1 ms（实测），所以标尺走 `Mu(fz)`。
-4. 本分支未带 #21（T-07 只在 master 工作盘）；合入时本文件按 #20/#21/#22 顺序并。
-5. 碰了 #20 占的 `vehicle_impl.cpp`/`physics.cppm`/`lapsim.cpp`，**没有**碰 `feel_tests.cpp`、
-   两份基线 JSON、`tyre-model-v2.md`、`feel-metrics.md`；`docs/lap-sim-model.md` §3.2 只加一段说明。
+   两条读法的一致性现在有门禁：`RunTireLawTest`（随每张图 --drive-test）判 ≤8 ULP + 工厂逐位
+   相同 + AP-09 自证（指数"少了 +1"时 1.2e7 ULP、逐位判据变红）。
+4. 编号说明：本分支文件里 **#21 缺失** —— #21 是 T-07 那条（"驾驶侧 drive_share/滚阻接线，
+   两份基线重记"），尚在 master 工作盘未提交。合入时它插在 #20 与 #22 之间，本条目按
+   #20 → #21 → #22 读。
+5. 碰了 #20 占的 `vehicle_impl.cpp`/`physics.cppm`/`lapsim.cpp` + `src/tests/`（新增一条 component 组，
+   没改 feel 那套），**没有**碰 `feel_tests.cpp`、两份基线 JSON、`tyre-model-v2.md`、`feel-metrics.md`。

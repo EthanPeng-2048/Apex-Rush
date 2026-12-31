@@ -40,6 +40,9 @@ VehicleParams SeasonCarParams(const Config& config);
 int RunFlatStabilityTest(IPhysicsWorld& world);
 int RunDifferentialTest();
 int RunTireAlignTest();
+// 轮胎律单一真源自证（physics.cppm 的 TireLaw）：两种读法一致（8 ULP 判据）+
+// 两个工厂逐位一致 + AP-09 自证（指数"少了 +1"时必须变红）。
+int RunTireLawTest();
 int RunAeroTest();
 int RunRideSweepTest(IPhysicsWorld& world, const Config& config);
 int RunFrictionRaycastTest(IPhysicsWorld& world);

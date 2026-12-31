@@ -322,6 +322,100 @@ int RunTireAlignTest() {
     return failures;
 }
 
+// TireLaw 单一真源自证（physics.cppm 的 TireLaw；docs/never-again.md AP-09：门禁必须
+// 自证判别力）。三条断言都不判"今天实测多少"，而判"是不是同一支律"：
+//
+//  1. 两种读法一致：|4·PeakForce(N/4) − Mu(N/4)·N| ≤ **8 ULP**。
+//     8 ULP 是推出来的，不是量出来的：每条读法要过 4 次舍入（一次除法 fz/Fz0、
+//     一次 pow、两次乘 —— 乘 4 是 2 的幂但 D0·Fz0 与乘 total 不是，另一条读法同理），
+//     换到结果量级上每次最多 1 ULP，两条读法的差因此 ≤ 8 ULP。实测（1024 点扫描）
+//     最大 3 ULP，缺陷侧（第 3 条自证的那一支）1.2e7 ULP —— 判据与真实失效之间
+//     隔着六个数量级。**注意不要拿实测去压低这个数**：64 点扫描的实测正好是 2 ULP，
+//     把阈值写成 2 就是 AP-11 的"照着实测挑阈值"，换点密度/换机器立刻翻红。
+//  2. 两个工厂一致：FromMuExp(μ0,Fz0,−n) 与 FromLoadExp(μ0,Fz0,1−n) 的 PeakForce
+//     在整条载荷扫描上**逐位**相同。`1 − n` 由测试自己写（不经 LoadExpFromCsv），
+//     否则就是拿被测实现验证自己。
+//  3. AP-09 自证：把"少了 +1"的后果（力的指数与 μ 的指数**相等**）喂进同一段判据，
+//     第 1、2 条必须报警。这一支只能用两个工厂拼出来（TireLaw 已经把两个指数绑在
+//     一次换算上，公开 API 造不出不自洽的律 —— 所以负例在测试里拼，而不是改常量）。
+int RunTireLawTest() {
+    int failures = 0;
+    auto check = [&failures](bool ok, const char* what, double got, double want) {
+        std::printf("[%s] tire-law: %s (got %.6g, target %.6g)\n", ok ? "PASS" : "FAIL", what, got,
+                    want);
+        if (!ok) ++failures;
+    };
+
+    // 该值所在 binade 的 1 ULP（本测试的量级 ~10^3–10^5 N）。
+    auto ulp = [](float x) {
+        const float a = std::fabs(x);
+        return std::nextafter(a, INFINITY) - a;
+    };
+    // 判据本体：一整条载荷扫描上"力读法"与"系数读法"的最大 ULP 差。抽成函数是为了
+    // 让第 3 条能把写错的那一支喂进**同一段**判据（AP-09）。
+    struct Reading {
+        TireLaw force;  // 提供 PeakForce 的那一支
+        TireLaw coeff;  // 提供 Mu 的那一支
+    };
+    auto measure = [&ulp](const Reading& r, int points) {
+        float worst = 0.f;
+        for (int i = 0; i < points; ++i) {
+            const float total = 2000.f + 28000.f * static_cast<float>(i) /
+                                             static_cast<float>(points - 1);
+            const float fz = total * 0.25f;
+            const float a = 4.f * r.force.PeakForce(fz);  // 力读法（四轮等载合成）
+            const float b = r.coeff.Mu(fz) * total;       // 系数读法（QSS 用的那条）
+            const float u = std::max(ulp(a), ulp(b));
+            worst = std::max(worst, std::fabs(a - b) / u);
+        }
+        return worst;
+    };
+    // 载荷扫描的采样点（整车 2–30 kN，单轮 0.5–7.5 kN，覆盖 ~0.27–4.1 倍参考载荷）。
+    auto loadAt = [](int i, int points) {
+        return (2000.f + 28000.f * static_cast<float>(i) / static_cast<float>(points - 1)) * 0.25f;
+    };
+
+    const float mu0 = 1.55f;    // assets/cars/*.csv 的 tyre_mu_peak
+    const float fz0 = 2000.f;   // tyre_fz_ref_n
+    const float csvN = 0.26f;   // tyre_load_exp：μ 的指数（n>0 ⇒ 载荷越大 μ 越低）
+    constexpr int kPoints = 1024;
+
+    // 正确的一支：两个工厂各自从本来的口径建律。
+    const TireLaw fromCsv = TireLaw::FromCsv(mu0, fz0, csvN);
+    const TireLaw fromExpectation = TireLaw::FromLoadExp(mu0, fz0, 1.f - csvN);
+    const float worstUlp = measure(Reading{fromCsv, fromCsv}, kPoints);
+    check(worstUlp <= 8.f, "two readings of one law agree within 8 ULP", worstUlp, 8.0);
+
+    bool factoryBits = true;
+    for (int i = 0; i < kPoints; ++i) {
+        if (fromCsv.PeakForce(loadAt(i, kPoints)) != fromExpectation.PeakForce(loadAt(i, kPoints))) {
+            factoryBits = false;
+        }
+    }
+    check(factoryBits, "FromMuExp(-n) and FromLoadExp(1-n) are bit-identical", factoryBits ? 1 : 0,
+          1);
+
+    // AP-09 自证：把"少了 +1"的后果喂进上面两条判据 ——
+    //   buggyForce = FromMuExp 少了 +1 时它给出的律（力的指数 = μ 的指数 = −n），
+    //   buggyMu    = 同一支律的系数读法。
+    const TireLaw buggyForce = TireLaw::FromLoadExp(mu0, fz0, -csvN);
+    const TireLaw buggyMu = TireLaw::FromMuExp(mu0, fz0, -csvN);
+    const float buggyUlp = measure(Reading{buggyForce, buggyMu}, kPoints);
+    check(buggyUlp > 1.0e4f, "AP-09: missing +1 -> ULP gate screams", buggyUlp, 1.0e4);
+    bool buggyDiffers = false;
+    for (int i = 0; i < kPoints; ++i) {
+        if (buggyForce.PeakForce(loadAt(i, kPoints)) !=
+            fromExpectation.PeakForce(loadAt(i, kPoints))) {
+            buggyDiffers = true;  // 逐位判据抓得到这一支 → 它是"活"的
+            break;
+        }
+    }
+    check(buggyDiffers, "AP-09: missing +1 -> bitwise factory gate turns red", buggyDiffers ? 1 : 0,
+          1);
+
+    return failures;
+}
+
 // AeroKit directional-stability regression (component-level, no world): body
 // slip must yield a restoring side force and yaw moment, copHeight raises the
 // application point, and the terms vanish at standstill (q ~ v^2).
