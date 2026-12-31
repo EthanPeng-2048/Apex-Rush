@@ -322,6 +322,97 @@ int RunTireAlignTest() {
     return failures;
 }
 
+// TireModel reported-slip regression (T-17): `out.slipRatio` must describe the
+// wheel speed that actually ran **this substep**, not the spin the substep
+// started from. The defect it pins: when the brake holds the wheel (the lock
+// branch re-solves the contact force at κ = −vLong/vRef), the report used to
+// keep the entry-substep spin, so the locking substep reported a rolling wheel
+// and only the next substep showed the lock — and ABS reads wheel state a
+// substep later again (docs/tyre-model-v2.md §6.5/§6.6). Two of the checks below
+// are inverted by the old code (lock substep reports ~0 instead of −1), the rest
+// guard the slaved-wheel rule that must NOT change: a driven wheel reports the
+// commanded crank speed, never its stale internal spin.
+int RunTireSlipReportTest() {
+    int failures = 0;
+    auto check = [&failures](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] slip-report: %s (got %.6f, target %.6f)\n", ok ? "PASS" : "FAIL", what,
+                    got, want);
+        if (!ok) ++failures;
+    };
+
+    const float load = 4000.f;
+    const Vec3 fwd{0.f, 0.f, 1.f};
+    const Vec3 right{1.f, 0.f, 0.f};
+    const float dt = 1.f / 240.f;
+    const float v = 10.f;   // contact speed, above every slipDenomFloor (0.5 m/s)
+    TireModel::Params p = TireModel::Params::Front();
+    const float r = p.wheelRadius;
+    const float vRef = std::max(std::fabs(v), p.slipDenomFloor);
+    const float rolling = v / r;              // pure-rolling spin at 10 m/s
+    const float kLock = -v / vRef;            // what a held wheel must report: -1
+    const float brake = 40000.f;              // enough to cross zero inside one substep
+
+    // 1. The wheel locks inside this substep: the report has to show the lock now,
+    //    and the integrator really is at zero (not just clamped in the report).
+    {
+        TireModel tire(p);
+        tire.SetIntegrator(rolling, 0.f);
+        const auto out = tire.Compute(load, Vec3{0.f, 0.f, v}, fwd, right, 0.f, brake, dt, 0.f,
+                                      false, 0.f, 0.f);
+        check(tire.Omega() == 0.f, "held wheel -> spin is zero", tire.Omega(), 0.f);
+        check(std::fabs(out.slipRatio - kLock) < 1e-4f, "held wheel -> slip reports the lock",
+              out.slipRatio, kLock);
+    }
+
+    // 2. Same substep, but the wheel was already held: identical report. A report
+    //    that depends on the entry spin cannot satisfy both 1 and 2.
+    {
+        TireModel tire(p);
+        tire.SetIntegrator(0.f, 0.f);
+        const auto out = tire.Compute(load, Vec3{0.f, 0.f, v}, fwd, right, 0.f, brake, dt, 0.f,
+                                      false, 0.f, 0.f);
+        check(std::fabs(out.slipRatio - kLock) < 1e-4f,
+              "already-held wheel -> same slip (no substep of lag)", out.slipRatio, kLock);
+    }
+
+    // 3. Free-rolling branch: the report must equal κ of the spin the tire ends the
+    //    substep with. Drive force, no brake, low speed (large Δω per substep).
+    {
+        TireModel tire(p);
+        tire.SetIntegrator(rolling, 0.f);
+        const float vLow = 3.f;
+        const auto out = tire.Compute(load, Vec3{0.f, 0.f, vLow}, fwd, right, 3000.f, 0.f, dt, 0.f,
+                                      false, 0.f, 0.f);
+        const float realized = (tire.Omega() * r - vLow) / std::max(std::fabs(vLow),
+                                                                   p.slipDenomFloor);
+        check(std::fabs(out.slipRatio - realized) < 1e-6f,
+              "free wheel -> slip equals the realized spin", out.slipRatio, realized);
+        check(std::fabs(out.slipRatio) > 1e-3f, "free wheel -> the two samples do differ",
+              out.slipRatio, realized);   // guards against a test that cannot discriminate
+    }
+
+    // 4. Slaved wheel (driven axle, clutch engaged): the commanded crank speed is
+    //    the wheel speed in effect — its stale internal spin must not leak into
+    //    the report (that would read a permanent lock), and the commanded speed
+    //    being zero is a real lock that must be reported.
+    {
+        TireModel tire(p);
+        tire.SetIntegrator(0.f, 0.f);   // stale internal spin
+        const auto rollingCmd = tire.Compute(load, Vec3{0.f, 0.f, v}, fwd, right, 0.f, 0.f, dt, 0.f,
+                                             true, rolling, 0.f);
+        check(std::fabs(rollingCmd.slipRatio) < 1e-4f,
+              "slaved wheel -> commanded spin, not the stale internal one",
+              rollingCmd.slipRatio, 0.f);
+        check(tire.Omega() == 0.f, "slaved wheel -> no free spin integration", tire.Omega(), 0.f);
+        const auto lockedCmd = tire.Compute(load, Vec3{0.f, 0.f, v}, fwd, right, 0.f, 0.f, dt, 0.f,
+                                            true, 0.f, 0.f);
+        check(std::fabs(lockedCmd.slipRatio - kLock) < 1e-4f,
+              "slaved wheel -> commanded zero reports the lock", lockedCmd.slipRatio, kLock);
+    }
+
+    return failures;
+}
+
 // AeroKit directional-stability regression (component-level, no world): body
 // slip must yield a restoring side force and yaw moment, copHeight raises the
 // application point, and the terms vanish at standstill (q ~ v^2).

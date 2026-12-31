@@ -223,11 +223,15 @@ F = (1−w)·F_bristle + w·F_curve,  w = smoothstep(1.0, 3.0, |v|)
 
 | 指标 | 现行 | §6.2 表 |
 |---|---|---|
-| Braking.stopDistanceM | 23.481 | 23.40 |
-| Braking.peakDecelG | 1.8466 | 1.850 |
-| Circle.understeerGradientDegPerG | 0.3676 | 0.367 |
+| Braking.stopDistanceM | 23.482 | 23.40 |
+| Braking.peakDecelG | 1.8393 | 1.850 |
+| Circle.understeerGradientDegPerG | 0.3675 | 0.367 |
 | CornerThrottle.peakRearSlipDeg | **5.69** | 5.763 |
 | CornerThrottle.peakBetaDeg | **3.88** | 3.896 |
+
+> 2026-12-31（T-17）这张表的三个数按**本树重记的基线**更新（23.481→23.482、
+> 1.8466→1.8393、0.3676→0.3675）；它们不是 T-17 造成的，T-17 自己只动 `feel-metrics.md`
+> §5.7 的那 4 项。原因见 §6.6 末尾的"基线来源"。
 
 > 这两项在文档里只写两位小数，不是偷懒：弯中给油峰值是一个**滑移事件**的极值，
 > 落在舍入边界上（基线 3.77541 / 5.60929，AVX2 构建跑出 3.77554 / 5.60946，
@@ -346,7 +350,7 @@ ABS=Off 的停车从 6.125 s 拖到 9.996 s，因为 `v_slip → 0` 时 `z` 冻�
   本子步时的 `omegaEff`（`:246`），所以锁死那一拍报出的 κ 还像在转，下一拍才跳到 −v/vRef；
   ABS 又在下一子步才读到它，合计约 2 个子步（8.3 ms）的滞后 —— 锁死瞬间 ABS 会先漏泄压、
   随后满额泄压。修法是把 `omegaReport` 换成非 slaved 轮的实际 `omega_`；**代价是 ABS/TC 的
-  输入整体变化**，所以没有跟着 T-06 一起上，单独排在 T-17。
+  输入整体变化**，所以没有跟着 T-06 一起上，单独排在 T-17。**→ 已做，见 §6.6。**
 - **ABS 的低速退出门没有滞环。** 接触速度在 0.5 m/s 附近会让泄压门 240 Hz 通断。本轮的
   实测里没有出现（静止段的速度是 0.028 / 0.0387 m/s，远低于门限），但没有证据说它不会在
   别的工况里出现。要修就得加滞环，而那会引入新的门限常量 —— 得先想清楚它归谁。
@@ -428,6 +432,55 @@ ABS=Off 的停车从 6.125 s 拖到 9.996 s，因为 `v_slip → 0` 时 `z` 冻�
 `src/tests/feel_tests.cpp`（`RunStandstill` / `RunBrakeCreep` / `RunLowSpeedKappa` 三组共 8 项）、
 两份基线 JSON（189 → 197）、`docs/feel-metrics.md` §5.5/§5.7/§7、本文档 §3.3/§6.5。
 `python tools/check_doc_numbers.py` 与 `--self-test` 均 PASS。
+
+### 6.6 T-17：上报滑移率与本子步真正生效的轮速对齐（2026-12-31）
+
+§6.5 那条"还欠一"的收口。**只改上报，不改力**：`TireModel::Compute` 里把进入子步的轮速
+命名为 `omegaEntry`（隐式解与 `spinSign` 仍用它），另取 `omegaReport = slaved ?
+omegaCommanded : omega_` —— 后者在握住分支之后取，所以那一拍报出的是 κ = −v/vRef。
+
+两条坑都守住：**slaved 轮仍用命令转速**（用内部 `omega_` 会读成永久锁死，`vehicle_impl.cpp:245-251`
+的注释解释过）；**不上报地板**（`slipDenomFloor` 没动，见下面第 4 条）。
+
+**1. 爆炸半径（2025 / 2026 各 4 项，逐项）**：`Braking.decelBuildTimeS` 0.0625 → 0.0583333
+（−6.7%，两季同值：ABS 早一个子步看到锁死，建压段更早被判"已到"）；`Braking.headingChangeDeg`
+0.413164 → 0.47734（+15.5%）/ 0.441607 → 0.554834（+25.6%）（两侧前轮泄压相位错开得更明显，
+绝对值仍 < 0.6°，方向盘全程不动）；`BrakeCreep.creepLast3sM` 0.00116726 → 0.0023147
+（+98%，**绝对值 1.2 mm → 2.3 mm**，仍是 §6.5 ④ 那条抖振残留的量级，不是新缺陷）；
+`LowSpeedKappa.maxAbsError5kmh` 0.00249761 → 0.00162019（−35%，**这是这一项在变好**：它比的是
+"上报值 vs 子步末轮速"，现在两者同源，剩下的 0.0016 是 `vRef` 分母与指标分母的口径差）。
+其余 193 项（2025）逐位相同，含 `Standstill.flatDriftM` 0.000843024 与
+`BrakeCreep.stopTimeToRestS` 2.05833 —— 验收 1 因此是**逐位不变**，不是"没变差"。
+
+**2. 实测否掉了"顺手把磨损也切到 realized κ"**：只改上报时 4 项动；再把 `sliding` /
+`slipMagnitude` 也换成 realized κ 时 **19 项动**（多出 `Kerb` 14 项、`SingleBump.steadyRollDeg`、
+`StepSteer.200kmh` 2 项），全部经 `wear_` → `GripMultiplier` 这条路。那是 O(dt) 的另一处
+物理改动（左端点 vs 右端点），**与 T-17 无关**，没有一起上（AP-05 之外的另一种"顺手改"）。
+极端情形下两者最多差一个子步的磨损量：锁死后第二个子步起 `omegaEntry` 也是 0，两条式子重合。
+
+**3. 新门禁 `RunTireSlipReportTest`**（`src/tests/physics_tests.cpp`，随 `--drive-test` 跑）：
+8 条断言，覆盖"本子步锁死即报锁死""已锁死与刚锁死报同一个值""自由滚动上报 == 子步末轮速
+（且两者确实不同）""slaved 轮上报命令转速、内部转速不泄漏""命令转速为 0 时报锁死"。
+**判别力自证**：旧代码把前 3 条里的 2 条（锁死那拍报 ~0 而非 −1、已锁死与刚锁死不等）直接翻红，
+`--drive-test` 会 2 failures。
+
+**4. `slipDenomFloor` 会不会把低速度的小 κ 放大成假锁死：不会，而且两个口子用的是同一个数。**
+`vRef = max(|vLong|, 0.5)` 是**除**，所以 |v| < 0.5 时 κ 被**压小**（0.5 倍以上衰减），不是放大；
+同时 ABS 的退出闸（`vehicle_impl.cpp:1350-1356`）判的正是 `contactSpeedLong > slipDenomFloor`
+—— 同一个 `0.5`，同一个轮、同一个子步的 `contactVelocity`。所以"地板起作用的区间"与
+"ABS 已经退出的区间"是**同一段**，不存在"被放大后还进得去"的窗口。唯一的边角是交界处两侧：
+κ 来自上一子步、闸看本子步，|v| 跨 0.5 m/s 时放大倍数上界是 0.5/0.499 ≈ 1.002，可忽略。
+（本轮实测里 `Standstill` 的接触速度 0.028 / 0.0387 m/s，离门限两个数量级。）
+
+**5. 基线来源（这一条比改动本身更重要）**：`tools/baselines/*.json` 与
+`feel-metrics.md` §1.1 的 1:29.874 都**不能在本树复现** —— 本树 HEAD 源码跑出 1:29.857 /
+S1 30.282，而主树当前工作副本（含未提交的 `src/lapsim/lapsim.cpp`：把 `drive_share` →
+`comTargetZ`、`rolling_resistance` → `rollingResistance` 接上线）跑出 1:29.874 / S1 30.297。
+同一台机器、同一编译器、同一份地图数据，两条 lap-sim 路径只差这一个文件。也就是说
+**T-06 那次把"脏工作树里的实测"提交成了基线**（197 项里有 6 项 2025 / 13 项 2026 在 HEAD
+上复现不出来，其中 `BrakeCreep.creepLast3sM`、`Braking.headingChangeDeg`、
+`StepSteer.200kmh.settleTimeS` 这类是判据边界上的量）。本轮按"可以重记本地基线"的口径
+重记了两份 JSON 与 §1.1 的圈速，**并把 T-17 自己的 4 项与这 6/13 项分开记账**（§5.7 表）。
 
 ## 7. 明确不做
 

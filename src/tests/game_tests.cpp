@@ -853,6 +853,8 @@ int RunDriveTest(Config& config) {
     failures += RunDifferentialTest();
     std::printf("=== tire align moment ===\n");
     failures += RunTireAlignTest();
+    std::printf("=== tire slip report ===\n");
+    failures += RunTireSlipReportTest();
     std::printf("=== aero stability ===\n");
     failures += RunAeroTest();
     // 只有 RPC 一个后端（docs/track-surface-rework.md §4.1，用户裁定）。
