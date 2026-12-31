@@ -1416,6 +1416,264 @@ void RunKerb(Rig& rig, MetricSink& sink) {
     sink.Add("Kerb.anyLiftoff", anyLiftoff);
 }
 
+// ===========================================================================
+// 8. 静止漂移：车"停住"之后还会不会自己走（docs/feel-metrics.md §6 O-2 补正三、
+//    docs/tyre-model-v2.md §6.4）。
+//
+// 现在的纵向力在 v→0 退化成"力 ∝ 速度残差"：它既给不出静摩擦，又会在零速附近
+// 反复换向。于是"停下了"只是某一帧的巧合 —— 这一组把这件事变成两个数：同样的
+// 刹车输入、10 s 之内车到底走了多远、速度最大到了多少。
+//
+// 读数窗口 t=2 s → 10 s：前 2 s 是刹车建立 + 悬挂点头的瞬态，不属于漂移。
+// `pos` 是**车身原点**（世界 GetTransform 的 body 位姿，不是接地点），所以位移
+// 只取水平模长；垂向那点量是悬挂压缩的残余，混进来会掩盖"有没有爬"。
+//
+// slope 一组用**倾斜重力**造等效坡：世界重力 = n̂ ·(−g)，n̂ 由两个正交的 3°
+// 分量合成，合成坡度 √2·tan3° ≈ 7.4%。**这是"等效坡"，不是几何坡**：地面盒
+// 顶面仍然水平、接触法线仍然竖直，悬架看到的静态载荷分布与同坡度的真实斜面
+// 不同（真实斜面会把法向力、侧偏角与轮心射线一起搬过去）。它只回答一个问题，
+// 而且只回答这一个：小常值重力分量起作用时，刹车能不能把车握住。
+// 车偏航 30°，让这个合成坡在车身的纵/横两个方向都有分量。
+//
+// 重力与 AddGround 的先后：Rig::AddGround() 走 CreateBody，**不碰重力** —— 重力
+// 存在 rpcScene 的成员里，SetGravity 是唯一写入口（rpcScene.cpp:797），所以
+// "先铺地后改重力"不会被覆盖。即便这样，本组仍然在收尾把重力写回竖直：整个
+// --feel 共享一个 world，后面的 StepSteer 复现检查必须跑在竖直重力下。
+
+constexpr float kStandstillSeconds = 10.f;
+constexpr float kStandstillTransientS = 2.f;
+constexpr float kSlopeDeg = 3.f;
+constexpr float kSlopeYawDeg = 30.f;
+
+void RunStandstill(Rig& rig, MetricSink& sink) {
+    std::printf("[feel] Standstill (flat, then a %.1f%% equivalent slope)\n",
+                static_cast<double>(std::sqrt(2.f) * std::tan(kSlopeDeg * kDegToRad) * 100.f));
+
+    CarInput brake;
+    brake.brake = 1.f;   // 油门 0：这里只有刹车，没有第二条输入
+
+    // ---- 平地 ----
+    rig.AddGround();
+    float flatDrift = kNotReached;
+    float flatSpeedMax = kNotReached;
+    {
+        Driver d(rig);
+        d.Spawn();
+        d.Settle();   // 先让悬挂在竖直重力下压到位，再开始记时
+        d.MarkTraceStart();
+        // 多走一步，最后一个采样正好落在 t = 10 s（f[i].t = i·kDt，见 Sample()）。
+        for (int i = 0; i < Steps(kStandstillSeconds) + 1; ++i) d.StepWith(brake);
+        d.DespawnCar();
+
+        const std::vector<Frame>& f = d.frames();
+        const size_t i0 = static_cast<size_t>(Steps(kStandstillTransientS));
+        const size_t i1 = static_cast<size_t>(Steps(kStandstillSeconds));
+        if (f.size() > i1 && i1 > i0) {
+            const Vec3 delta = f[i1].pos - f[i0].pos;
+            flatDrift = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+            flatSpeedMax = PeakAbs(f, i0, i1 + 1, [](const Frame& x) { return x.speed; });
+        }
+    }
+    rig.Clear();
+    sink.Add("Standstill.flatDriftM", flatDrift);
+    sink.Add("Standstill.flatSpeedMax", flatSpeedMax);
+
+    // ---- 等效坡（倾斜重力）----
+    rig.AddGround();   // 先铺地：CreateBody 不会改写重力，下面的 SetGravity 生效到收尾
+    const float tanSlope = std::tan(kSlopeDeg * kDegToRad);
+    const Vec3 slopeUp = Normalize(Vec3{-tanSlope, 1.f, -tanSlope});
+    rig.world.SetGravity(slopeUp * -9.81f);
+
+    float slopeDrift = kNotReached;
+    float slopeSpeedMax = kNotReached;
+    {
+        Driver d(rig);
+        d.Spawn();
+        // Driver::Spawn 不给姿态，所以只把航向这一段通过 SaveState/RestoreState
+        // （引擎公开的回滚入口）写进去，不另开一条 Spawn 路径。
+        VehicleSnapshotState pose = d.car().SaveState();
+        pose.transform.rotation = Quat::FromAxisAngle(Vec3{0.f, 1.f, 0.f}, kSlopeYawDeg * kDegToRad);
+        d.car().RestoreState(pose);
+        // 在倾斜载荷下先让悬挂平衡，而且**平衡时就踩着刹车**：这样后面的漂移
+        // 只归因于"刹车握不住"，不掺"车先滚了一会儿"。
+        for (int i = 0; i < Steps(1.0f); ++i) d.StepWith(brake);
+
+        d.MarkTraceStart();
+        for (int i = 0; i < Steps(kStandstillSeconds) + 1; ++i) d.StepWith(brake);
+        d.DespawnCar();
+
+        const std::vector<Frame>& f = d.frames();
+        const size_t i0 = static_cast<size_t>(Steps(kStandstillTransientS));
+        const size_t i1 = static_cast<size_t>(Steps(kStandstillSeconds));
+        if (f.size() > i1 && i1 > i0) {
+            const Vec3 delta = f[i1].pos - f[i0].pos;
+            slopeDrift = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+            slopeSpeedMax = PeakAbs(f, i0, i1 + 1, [](const Frame& x) { return x.speed; });
+        }
+    }
+    rig.Clear();
+    rig.world.SetGravity(Vec3{0.f, -9.81f, 0.f});   // 后面还有场景要跑，必须还回去
+    sink.Add("Standstill.slopeDriftM", slopeDrift);
+    sink.Add("Standstill.slopeSpeedMax", slopeSpeedMax);
+}
+
+// ===========================================================================
+// 9. 5 km/h 的滑移率定义：低速时引擎报的 κ 还是不是教科书那条 (ω·r − v)/v。
+//
+// 引擎的 κ 用 vRef = max(|vLong|, slipDenomFloor = 0.5) 当分母，分母里的 vLong 是
+// **接地点**速度（车体速度 + 悬挂/偏航在接地点上的分量），不是车身前向速度。两条
+// 分母在 5 km/h（1.39 m/s，已经高于 0.5 的地板）就不完全一样，差多少必须量出来 ——
+// 改低速纵向力之前，先得知道旧定义自己在什么量级上。
+//
+// ω 的来源：`VehicleState::wheels[]` 里**没有** ω 字段（只有 slipRatio / 载荷 /
+// 压缩量 / 接触量），引擎也不归测量台改。这里改用 `Vehicle::SaveState()`（rollback
+// 的公开入口，const、无副作用）读 `wheelOmega`。但有一个坑：驱动的后轴是
+// `slaved`（TireModel::Compute 只在 !slaved 时积分 omega_，见 vehicle_impl.cpp:209），
+// 后轮的 `Omega()` 是一份**不再更新的书签值** —— 拿它算误差量到的是记账，不是模型。
+// 所以误差项只对"ω 真的在积分"的前轮取最大值；后轮的那份误差只打一行诊断，
+// 不进指标。rearSlipRatio5kmh 才是后轴的量级观察（纯滚动应≈0）。
+// 想让这两件事都进指标，需要引擎在 WheelState 里补一个 `omega`（或 `slipDenom`），
+// 见报告。
+
+constexpr float kLowSpeedKmh = 5.f;
+constexpr float kLowSpeedCruiseS = 2.f;
+constexpr float kLowSpeedWindowS = 1.f;
+
+void RunLowSpeedKappa(Rig& rig, MetricSink& sink) {
+    std::printf("[feel] LowSpeedKappa (%.0f km/h, %.0f s cruise, last %.0f s averaged)\n",
+                static_cast<double>(kLowSpeedKmh), static_cast<double>(kLowSpeedCruiseS),
+                static_cast<double>(kLowSpeedWindowS));
+    rig.AddGround();
+    Driver d(rig);
+    d.Spawn();
+    d.Settle();
+    const float target = kLowSpeedKmh / 3.6f;
+    d.ReachSpeed(target);   // 含测量起点归一化（纯滚动 ω = v/r）
+
+    const float r = d.params().wheelRadius;
+    const int total = Steps(kLowSpeedCruiseS);
+    const int windowFrom = total - Steps(kLowSpeedWindowS);
+    float frontMaxErr = 0.f;
+    float rearMaxErr = 0.f;
+    bool haveSample = false;
+    double rearSlipSum = 0.0;
+    int rearSlipCount = 0;
+
+    for (int i = 0; i < total; ++i) {
+        d.StepCruise(target);   // 小油门稳态直行：PI 贴着 5 km/h，不碰刹车
+        if (i < windowFrom) continue;
+        const VehicleState& st = d.car().State();
+        const VehicleSnapshotState snap = d.car().SaveState();
+        // vLong 用**车身前向速度**（指标定义），不是接地点速度。
+        const float vLong = st.forwardSpeed;
+        if (std::fabs(vLong) < 0.1f) continue;   // 定义本身在 v→0 不成立
+        for (int w = 0; w < 4; ++w) {
+            const float kappa = (snap.wheelOmega[w] * r - vLong) / vLong;
+            const float err = std::fabs(st.wheels[w].slipRatio - kappa);
+            if (w < 2) {
+                frontMaxErr = std::max(frontMaxErr, err);
+            } else {
+                rearMaxErr = std::max(rearMaxErr, err);
+            }
+            haveSample = true;
+        }
+        rearSlipSum += 0.5 * (static_cast<double>(st.wheels[2].slipRatio) +
+                             static_cast<double>(st.wheels[3].slipRatio));
+        ++rearSlipCount;
+    }
+    d.DespawnCar();
+    rig.Clear();
+
+    // 诊断（不是指标）：前轮是"模型误差"，后轮是"书签残值"，两者不能混在一起看。
+    std::printf("[feel] LowSpeedKappa wheel error: front %.6g (metric), rear %.6g (slaved omega, "
+                "diagnostic only)\n",
+                static_cast<double>(frontMaxErr), static_cast<double>(rearMaxErr));
+    sink.Add("LowSpeedKappa.maxAbsError5kmh", haveSample ? frontMaxErr : kNotReached);
+    sink.Add("LowSpeedKappa.rearSlipRatio5kmh",
+             rearSlipCount > 0
+                 ? static_cast<float>(rearSlipSum / static_cast<double>(rearSlipCount))
+                 : kNotReached);
+}
+
+// ===========================================================================
+// 10. 停车后的蠕行：100 km/h 全制动之后，车到底什么时候真的停住。
+//
+// 输入与 RunBraking 逐字相同（油门 0、刹车 1；ABS 档位由 APEX_FEEL_ABS 决定，
+// 这里不写死），但**不**在 speed < 0.3 处收摊：ABS=Off 的 100 km/h 制动实测
+// 2.1 s 就停在 28.7 m 处，然后以 ±0.05 m/s 在 0.30 附近抖到 6.1 s 才被判"停住"
+// （docs/feel-metrics.md §6 O-2 补正三）。两个数分开量：
+//   creepLast3sM    —— speed 首次 < 0.3 m/s 之后 3 s 内，车还走了多远（净位移）；
+//   stopTimeToRestS —— speed 首次 < 0.05 m/s、且其后 0.5 s 一直 < 0.05 的时刻。
+// 采样率就是物理步长 1/240 s（4.2 ms）：0.30 m/s 的抖振一个周期约 0.1 s，判据不会
+// 被采样率骗到；但"保持"只回看 0.5 s，不是"一直到仿真结束"—— 所以它是"停住的
+// 首次时刻"，不是"最后一次抖动之后的时刻"。
+
+constexpr float kCreepTriggerSpeed = 0.3f;
+constexpr float kCreepWindowS = 3.f;
+constexpr float kRestSpeed = 0.05f;
+constexpr float kRestHoldS = 0.5f;
+constexpr float kCreepMaxSeconds = 25.f;
+
+void RunBrakeCreep(Rig& rig, MetricSink& sink) {
+    std::printf("[feel] BrakeCreep (100 km/h -> 0, then %.0f s of held brake)\n",
+                static_cast<double>(kCreepMaxSeconds));
+    rig.AddGround();
+    Driver d(rig);
+    d.Spawn();
+    d.Settle();
+    d.ReachSpeed(100.f / 3.6f, 1.5f);
+    d.MarkTraceStart();
+
+    CarInput brake;
+    brake.brake = 1.f;
+    int creepAt = -1;
+    int restAt = -1;
+    int restCandidate = -1;
+    const int holdSteps = Steps(kRestHoldS);
+    const int creepSteps = Steps(kCreepWindowS);
+    for (int i = 0; i < Steps(kCreepMaxSeconds); ++i) {
+        d.StepWith(brake);
+        const std::vector<Frame>& f = d.frames();
+        const int at = static_cast<int>(f.size()) - 1;
+        if (creepAt < 0 && f[at].speed < kCreepTriggerSpeed) creepAt = at;
+        if (restAt < 0) {
+            if (f[at].speed < kRestSpeed) {
+                if (restCandidate < 0) restCandidate = at;
+                else if (at - restCandidate >= holdSteps) restAt = restCandidate;
+            } else {
+                restCandidate = -1;   // 抖回来了：这次"停住"不算
+            }
+        }
+        // 两个读数都定下来了就收摊，不必跑满 25 s
+        if (restAt >= 0 && creepAt >= 0 && at - creepAt >= creepSteps) break;
+    }
+    d.DespawnCar();
+    rig.Clear();
+
+    const std::vector<Frame>& f = d.frames();
+    float creepM = kNotReached;
+    if (creepAt >= 0 && static_cast<int>(f.size()) > creepAt + creepSteps) {
+        const Vec3 delta = f[creepAt + creepSteps].pos - f[creepAt].pos;
+        creepM = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+    }
+    if (creepAt < 0) std::printf("[feel] WARN BrakeCreep never fell below %.2f m/s\n",
+                                 static_cast<double>(kCreepTriggerSpeed));
+    if (restAt < 0) std::printf("[feel] WARN BrakeCreep never held below %.2f m/s for %.1f s "
+                                "(min speed %.3f m/s, final %.3f m/s)\n",
+                                static_cast<double>(kRestSpeed), static_cast<double>(kRestHoldS),
+                                static_cast<double>(f.empty()
+                                                        ? kNotReached
+                                                        : std::min_element(
+                                                              f.begin(), f.end(),
+                                                              [](const Frame& a, const Frame& b) {
+                                                                  return a.speed < b.speed;
+                                                              })
+                                                              ->speed),
+                                static_cast<double>(f.empty() ? kNotReached : f.back().speed));
+    sink.Add("BrakeCreep.creepLast3sM", creepM);
+    sink.Add("BrakeCreep.stopTimeToRestS", restAt >= 0 ? f[restAt].t : kNotReached);
+}
+
 }  // namespace
 
 // ===========================================================================
@@ -1463,6 +1721,12 @@ int RunFeelSuite(IPhysicsWorld& world, const Config& config, const std::string& 
     // 再决定"多大算错"）。
     RunSweepSteerRaw(rig, sink);
     RunRideDecay(rig, sink);
+    // 低速/静止的读数（T-06 的前置条件）：先把"停不住"量成数，再动纵向力模型。
+    // Standstill 会临时把世界重力改成倾斜的等效坡，收尾自己写回竖直 —— 下面的
+    // StepSteer 复现检查依赖这一点。
+    RunStandstill(rig, sink);
+    RunLowSpeedKappa(rig, sink);
+    RunBrakeCreep(rig, sink);
 
     // 返回值非 0 只表示"激励本身没跑起来"，不表示"手感不好"（见 tests.h 的契约）。
     if (!rig.ok) {

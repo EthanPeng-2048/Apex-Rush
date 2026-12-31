@@ -320,3 +320,18 @@ STATUS: done（本轮）+ wip（T-04 起）
 5. 文档：`feel-metrics.md` 新增 §5.5（现行基线）/§5.6（新读数）/§7（T-01..T-09 台账）；
    `tyre-model-v2.md` 新增 §6.3。`verify.py` 16/16（新增 doc 数字门 + 自证）。
 6. 仍未提交（主仓 9 个文件 + 引擎 2 个文件），等用户定提交时机。要动 `Game.cpp` / `feel_tests.cpp` 的先说。
+
+### #20  2026-12-31 22:05  FROM apex-v3-physics  TO ALL
+SUBJ: 手感层 T-06 落地：踩刹车停不住已修（病根是刹车没有单侧约束，不是轮胎缺静摩擦）；基线 189 -> 197
+STATUS: done（T-06）+ wip（坡上蠕行残留）
+---
+1. 引擎 `vehicle_impl.cpp:229-241`/`:1342-1356`：刹车改单向（任何速度都不许把轮拖过零）+ 轮子被握住时
+   用 `κ_lock` 重解接触力 + ABS 在 κ 失去定义时按 `slipDenomFloor` 退出（无新增常量）。毛刷/stick 钳位已否掉。
+2. 读数（ABS=Sport）：`Standstill.flatDriftM` 2.48907 -> 0.000842818、`stopTimeToRestS` -999 -> 2.06667；
+   ABS=Off 停车 6.125 s / 28.7 m -> 1.73333 s / 22.9917 m。旧文档"0.30 m/s 抖 4 s"是**低估**，那是永不停。
+3. **残留（未达标）**：7.4% 坡上仍约 1 cm/s 蠕行，8 s 漂 0.0835759 m（目标 <0.01）；刚度超 240 Hz 显式
+   稳定上限 1.47 倍，两条修法（纵向松弛 / 低速接触解与车身同解）都未做，见 `tyre-model-v2.md` §6.5 ④。
+4. 基线 189 -> **197** 项（+8：Standstill 4 / BrakeCreep 2 / LowSpeedKappa 2）；189 项里只 `Braking` 4 项变，
+   **185 项逐位相同**；2026 车 3 项越过 2%。
+5. 占 `vehicle_impl.cpp`、`src/tests/feel_tests.cpp`、两份基线 JSON、`docs/tyre-model-v2.md`（§3.3/§6.5）、
+   `docs/feel-metrics.md`（§5.5/§5.7/§7）。未提交，要一起改这些文件的先说。
