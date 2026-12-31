@@ -231,7 +231,8 @@ public:
         for (int i = 0; i < Steps(seconds); ++i) StepWith(CarInput{});
     }
 
-    // 油门到底冲到目标车速，再交给 Cruise 贴住 holdSeconds。
+    // 油门到底冲到目标车速，再交给 Cruise 贴住 holdSeconds，最后把**起步历程抹掉**，
+    // 让"测量起点"是一个定义出来的稳态，而不是"起步积分出来的一串历史"。
     void ReachSpeed(float targetSpeed, float holdSeconds = 1.5f) {
         CarInput wot;
         wot.throttle = 1.f;
@@ -239,6 +240,40 @@ public:
             StepWith(wot);
         }
         for (int i = 0; i < Steps(holdSeconds); ++i) StepCruise(targetSpeed);
+        NormalizeRolling(targetSpeed);
+    }
+
+    // 测量起点状态归一化（docs/feel-metrics.md §7 T-11）。
+    //
+    // 问题：0 -> 目标速的 WOT 加速会在状态里留下**与路径有关**的东西 —— 累积的位置与
+    // 姿态、轮子起步打滑后的转速、松弛过的侧偏角。任何低速模型改动都会改变这些，
+    // 于是高速工况的读数也跟着动（实测 2-8%，tyre-model-v2.md §6.4），基线就再也
+    // 归不了因。这不是"物理变了"，是"起点变了"。
+    //
+    // 做法：以真实车状态为底，只覆写"由路径决定"的那几项，保留齿轮/转速/悬挂压缩/
+    // 磨损这些"由车速决定"的项（它们是稳态的一部分，不该被抹掉）。覆写完再短促稳态
+    // 巡航半步，让覆写本身引入的微小瞬态衰减掉。
+    void NormalizeRolling(float targetSpeed) {
+        VehicleSnapshotState s = car_.SaveState();
+        // 只平移，**不动姿态**：rotation 归零会让悬架压缩量跳一下，第一步的压缩率
+        // 就是一个假尖峰，被阻尼放大成一次冲击（第一版把 StepSteer@200 的
+        // overshootPct 打到 324%、riseTimeS 归零，就是这一下）。俯仰/侧倾是稳态姿态
+        // 的一部分，由车速与下压力决定，属于"该保留"的项。
+        s.transform.position.x = 0.f;
+        s.transform.position.z = 0.f;
+        // 速度必须沿**车头轴**，不能强行写世界 +Z：起步会在姿态里留下一点残余偏航，
+        // 强行按 +Z 给速度就凭空造出一个侧向速度，200 km/h 下那点偏差足以把
+        // StepSteer 的 overshoot 打到 300%、riseTime 归零（第一版就是这样）。
+        const Vec3 fwd = Rotate(s.transform.rotation, Vec3{0.f, 0.f, 1.f});
+        s.linearVelocity = fwd * targetSpeed;
+        s.angularVelocity = Vec3{};
+        for (int i = 0; i < 4; ++i) {
+            // 纯滚动 ω = v/r：起步时后轮打过滑，那个 ω 不属于稳态起点。
+            s.wheelOmega[i] = targetSpeed / car_.Params().wheelRadius;
+            s.wheelAlpha[i] = 0.f;
+        }
+        car_.RestoreState(s);
+        for (int i = 0; i < Steps(0.5f); ++i) StepCruise(targetSpeed);
     }
 
     // 时间轴归零：之后 frames()[0] 就是激励起点。

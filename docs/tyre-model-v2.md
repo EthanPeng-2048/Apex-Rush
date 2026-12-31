@@ -216,11 +216,11 @@ F = (1−w)·F_bristle + w·F_curve,  w = smoothstep(1.0, 3.0, |v|)
 
 | 指标 | 现行 | §6.2 表 |
 |---|---|---|
-| Braking.stopDistanceM | 23.398 | 23.40 |
-| Braking.peakDecelG | 1.8497 | 1.850 |
-| Circle.understeerGradientDegPerG | 0.3670 | 0.367 |
-| CornerThrottle.peakRearSlipDeg | **5.61** | 5.763 |
-| CornerThrottle.peakBetaDeg | **3.78** | 3.896 |
+| Braking.stopDistanceM | 23.489 | 23.40 |
+| Braking.peakDecelG | 1.8466 | 1.850 |
+| Circle.understeerGradientDegPerG | 0.3676 | 0.367 |
+| CornerThrottle.peakRearSlipDeg | **5.69** | 5.763 |
+| CornerThrottle.peakBetaDeg | **3.88** | 3.896 |
 
 > 这两项在文档里只写两位小数，不是偷懒：弯中给油峰值是一个**滑移事件**的极值，
 > 落在舍入边界上（基线 3.77541 / 5.60929，AVX2 构建跑出 3.77554 / 5.60946，
