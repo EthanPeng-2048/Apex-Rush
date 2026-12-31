@@ -280,7 +280,9 @@ private:
         AssistLevel absLevel = AssistLevel::Sport;
         AssistLevel tcLevel = AssistLevel::Sport;
         AssistLevel escLevel = AssistLevel::Full;
-        AssistLevel steerLevel = AssistLevel::Full;
+        // 转向辅助默认 Sport（不是 Full）：Full 的反打上限 0.85 行程会把玩家该做
+        // 的救车接过去。真源与解析器都在 game/AssistLevels.h，这里只是初值。
+        AssistLevel steerLevel = AssistLevel::Sport;
         bool seasonDrs = true;
         bool seasonAero = false;
         bool seasonOverride = false;

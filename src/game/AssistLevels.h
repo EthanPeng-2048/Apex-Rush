@@ -10,7 +10,6 @@
 #pragma once
 
 #include <cctype>
-#include <cstring>
 #include <string>
 
 import rush.engine.core;
@@ -18,9 +17,18 @@ import rush.engine.physics;
 
 namespace apex {
 
-// 默认档：转向全助、其余 Sport（可玩性取向，见 Game.cpp 的注释）。
+// 默认档：四项一律 Sport。
+//
+// 转向辅助原来默认 Full（"可玩性取向"）。改成 Sport 的理由是可量化的，不是口味：
+// 反打辅助的上限在 Full 是 0.85 个轮角行程、Sport 是 0.45（`DriverControlsParams::
+// counterSteerMaxFull/Sport`）。Full 会把玩家自己该给的反打量直接补到 0.85 行程，
+// 也就是**车尾滑了是辅助在救，不是玩家在救** —— 手感层要的"边缘上自己救回来"在
+// Full 下测不到（docs/feel-metrics.md §5.5 的弯中给油读数就是在 Full 下取的）。
+// Sport 仍然保留一个有限的反打/防 spin 兜底（不是 Off），所以键盘玩家不会因为这条
+// 改成"开不出弯"。A/B 读数见 docs/feel-metrics.md §6 O-2 补正四。
 inline AssistLevel DefaultAssistLevel(const char* key) {
-    return std::strcmp(key, "steer") == 0 ? AssistLevel::Full : AssistLevel::Sport;
+    (void)key;
+    return AssistLevel::Sport;
 }
 
 // "off"/"sport"/"full"；兼容老的 "true"/"false" 与 "0/1/2"。
