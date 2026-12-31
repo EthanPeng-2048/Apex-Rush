@@ -1553,8 +1553,7 @@ void RunLowSpeedKappa(Rig& rig, MetricSink& sink) {
     const float r = d.params().wheelRadius;
     const int total = Steps(kLowSpeedCruiseS);
     const int windowFrom = total - Steps(kLowSpeedWindowS);
-    float frontMaxErr = 0.f;
-    float rearMaxErr = 0.f;
+    float frontSlipMax = 0.f;
     bool haveSample = false;
     double rearSlipSum = 0.0;
     int rearSlipCount = 0;
@@ -1568,13 +1567,12 @@ void RunLowSpeedKappa(Rig& rig, MetricSink& sink) {
         const float vLong = st.forwardSpeed;
         if (std::fabs(vLong) < 0.1f) continue;   // 定义本身在 v→0 不成立
         for (int w = 0; w < 4; ++w) {
-            const float kappa = (snap.wheelOmega[w] * r - vLong) / vLong;
-            const float err = std::fabs(st.wheels[w].slipRatio - kappa);
-            if (w < 2) {
-                frontMaxErr = std::max(frontMaxErr, err);
-            } else {
-                rearMaxErr = std::max(rearMaxErr, err);
-            }
+            // ⑤ 只读**物理量**：稳态直行时轮子必须给出一点滑移才能产生力，
+            // 所以 κ 应该很小但不为零。T-17 之前这里比的是"上报值 vs 子步末轮速"，
+            // 而 T-17 让上报值就取子步末轮速 —— 那条比较因此退化成恒真（比的是
+            // 同一个数），再也发现不了任何不一致，已退役（见 tyre-model-v2 §6.6）。
+            const float kappa = std::fabs(st.wheels[w].slipRatio);
+            if (w < 2) frontSlipMax = std::max(frontSlipMax, kappa);
             haveSample = true;
         }
         rearSlipSum += 0.5 * (static_cast<double>(st.wheels[2].slipRatio) +
@@ -1584,11 +1582,11 @@ void RunLowSpeedKappa(Rig& rig, MetricSink& sink) {
     d.DespawnCar();
     rig.Clear();
 
-    // 诊断（不是指标）：前轮是"模型误差"，后轮是"书签残值"，两者不能混在一起看。
-    std::printf("[feel] LowSpeedKappa wheel error: front %.6g (metric), rear %.6g (slaved omega, "
-                "diagnostic only)\n",
-                static_cast<double>(frontMaxErr), static_cast<double>(rearMaxErr));
-    sink.Add("LowSpeedKappa.maxAbsError5kmh", haveSample ? frontMaxErr : kNotReached);
+    // 两条读数分开看：前轴是"模型自己给出的滑移"，后轴是"命令转速与实际车速的差"。
+    std::printf("[feel] LowSpeedKappa front |kappa| max %.6g, rear mean kappa %.6g\n",
+                static_cast<double>(frontSlipMax),
+                rearSlipCount > 0 ? rearSlipSum / static_cast<double>(rearSlipCount) : -999.0);
+    sink.Add("LowSpeedKappa.frontSlip5kmh", haveSample ? frontSlipMax : kNotReached);
     sink.Add("LowSpeedKappa.rearSlipRatio5kmh",
              rearSlipCount > 0
                  ? static_cast<float>(rearSlipSum / static_cast<double>(rearSlipCount))

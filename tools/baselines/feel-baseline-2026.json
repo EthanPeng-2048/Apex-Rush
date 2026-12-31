@@ -191,7 +191,7 @@
   "Standstill.flatSpeedMax": 0.0290766,
   "Standstill.slopeDriftM": 0.0862475,
   "Standstill.slopeSpeedMax": 0.040706,
-  "LowSpeedKappa.maxAbsError5kmh": 0.00146812,
+  "LowSpeedKappa.frontSlip5kmh": 0.000771742,
   "LowSpeedKappa.rearSlipRatio5kmh": 0.0281218,
   "BrakeCreep.creepLast3sM": 0.00304363,
   "BrakeCreep.stopTimeToRestS": 2.07083,

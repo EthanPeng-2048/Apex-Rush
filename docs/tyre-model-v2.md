@@ -223,8 +223,8 @@ F = (1−w)·F_bristle + w·F_curve,  w = smoothstep(1.0, 3.0, |v|)
 
 | 指标 | 现行 | §6.2 表 |
 |---|---|---|
-| Braking.stopDistanceM | 23.358 | 23.40 |
-| Braking.peakDecelG | 1.8684 | 1.850 |
+| Braking.stopDistanceM | 23.369 | 23.40 |
+| Braking.peakDecelG | 1.8602 | 1.850 |
 | Circle.understeerGradientDegPerG | 0.0668 | 0.367 |
 | CornerThrottle.peakRearSlipDeg | **5.67** | 5.763 |
 | CornerThrottle.peakBetaDeg | **3.96** | 3.896 |
@@ -351,7 +351,7 @@ ABS=Off 的停车从 6.125 s 拖到 9.996 s，因为 `v_slip → 0` 时 `z` 冻�
   本子步时的 `omegaEff`（`:246`），所以锁死那一拍报出的 κ 还像在转，下一拍才跳到 −v/vRef；
   ABS 又在下一子步才读到它，合计约 2 个子步（8.3 ms）的滞后 —— 锁死瞬间 ABS 会先漏泄压、
   随后满额泄压。修法是把 `omegaReport` 换成非 slaved 轮的实际 `omega_`；**代价是 ABS/TC 的
-  输入整体变化**，所以没有跟着 T-06 一起上，单独排在 T-17。
+  输入整体变化**，所以没有跟着 T-06 一起上，单独排在 T-17。**→ 已做，见 §6.6。**
 - **ABS 的低速退出门没有滞环。** 接触速度在 0.5 m/s 附近会让泄压门 240 Hz 通断。本轮的
   实测里没有出现（静止段的速度是 0.028 / 0.0387 m/s，远低于门限），但没有证据说它不会在
   别的工况里出现。要修就得加滞环，而那会引入新的门限常量 —— 得先想清楚它归谁。
@@ -433,6 +433,45 @@ ABS=Off 的停车从 6.125 s 拖到 9.996 s，因为 `v_slip → 0` 时 `z` 冻�
 `src/tests/feel_tests.cpp`（`RunStandstill` / `RunBrakeCreep` / `RunLowSpeedKappa` 三组共 8 项）、
 两份基线 JSON（189 → 197）、`docs/feel-metrics.md` §5.5/§5.7/§7、本文档 §3.3/§6.5。
 `python tools/check_doc_numbers.py` 与 `--self-test` 均 PASS。
+
+### 6.6 T-17：上报滑移率对齐本子步真正生效的轮速（2026-12-31）
+
+§6.5 那条"还欠一"的收口。**只改上报，不改力**：TireModel::Compute 把进入子步的轮速
+命名 omegaEntry（隐式解与 spinSign 仍用它），另取 omegaReport = slaved ?
+omegaCommanded : omega_，且在**握住分支之后**取值 —— 所以锁死那一拍报出的就是
+κ = −v/vRef，不再是"还像在转"。slaved 轮继续用命令转速（用内部 omega_ 会读成永久锁死）。
+
+**合并后的实测（主树，T-07 之上）**，2025：
+
+| 指标 | T-17 前 | T-17 后 | 判读 |
+|---|---|---|---|
+| Braking.decelBuildTimeS | 0.0666667 | 0.0625 | ABS 早一个子步看到锁死，建压段更早判顶 |
+| Braking.headingChangeDeg | 0.466071 | 0.551839 | 两侧前轮泄压相位错开更明显；绝对值仍 < 0.6°，方向盘全程不动 |
+| BrakeCreep.creepLast3sM | 0.0028469 | 0.00100057 | 停车末段蠕行**变小**（3 mm 级，仍在 §6.5 ④ 的抖振量级内） |
+| LowSpeedKappa.frontSlip5kmh | （旧指标 0.00200534） | 0.000753551 | 见下面第 2 条：指标换定义了，不可直接比 |
+
+**1. 一条旧指标被退役。** LowSpeedKappa.maxAbsError5kmh 原本比的是"上报 κ 与子步末轮速
+算出的 κ 之差"；T-17 让上报值**就等于**子步末轮速算出的 κ，这条比较于是退化成恒真
+（自己比自己），再也发现不了任何不一致。现在换成 LowSpeedKappa.frontSlip5kmh
+（稳态 5 km/h 直行时前轴 |κ| 的最大值）。它是**物理读数**不是定义比对：轮子要产生力就得有一点
+滑移，实测 0.000754（前轴几乎自由滚动），后轴 earSlipRatio5kmh 0.0293262（传动系要在
+稳态巡航时供扭，所以后轴带约 2.9% 滑移）。任何一项突然变一个数量级都是真信号。
+
+**2. 验收 ③ 改由物理层门禁承担。** RunTireSlipReportTest（src/tests/physics_tests.cpp，
+随三张地图的 --drive-test 跑）有 8 条断言：本子步锁死即报锁死、已锁死与刚锁死报同一个值、
+自由滚动上报值等于子步末轮速且两者确实不同、slaved 轮上报命令转速且内部转速不泄漏、
+命令转速为 0 时报锁死。**判别力自证**：把上报值换回旧写法时其中 2 条直接翻红。
+
+**3. 顺带否掉一处"顺手改"。** 只改上报时动 4 项；若把磨损 sliding / slipMagnitude 也
+换成 realized κ，会再动 19 项（Kerb 14 项、SingleBump.steadyRollDeg、StepSteer.200kmh 2 项），
+全部经 wear_ → GripMultiplier 这条路。那是左端点与右端点的另一处 O(dt) 改动，
+**与 T-17 无关**，没有一起上。
+
+**4. 基线来源（比改动本身更重要）。** 本轮的所有 before/after 都是**主树同一套构建**内测的。
+不要拿不同 worktree 的读数互相比较：实测同一提交在两个 worktree 里会给出不同的 lap-sim
+（1:29.857 对 1:29.874，各自连跑两次完全相同），而三张 .rushmap 逐字节相同 —— 所以这不是
+地图差异，也**不是**本文档能给出的解释；已登记为待查项。规矩：**逐字不变只能在同树同构建内比，
+跨树只能比窗口**。
 
 ## 7. 明确不做
 
