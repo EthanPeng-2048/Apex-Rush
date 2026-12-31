@@ -224,3 +224,24 @@ ers_continuous, drive_share, rolling_resistance
    因此**包名与 exe 名暂不一致**（`paceborne-formula-*.zip` 里仍是 `apex-rush.exe`），这是有意的取舍。
 5. 商标仍未核：WIPO / USPTO / TMview 三个入口在本机被反爬拦下，发布前必须人工在浏览器完成。
 6. 门禁：`python tools/verify.py --quick` 14/14 PASS（三张图 drive-test 全 0 failures）。
+
+## 9. 建筑摆放（2026-12-30 重排 + 新增门禁）
+
+一句话：**上赛的 props 从来没人管过和路面的关系**，15 栋外包建筑里有 4~6 栋直接站在
+沥青上（玩家原话"建筑物全跑赛道上了，都没法开"）。本轮把 `PROPS` 整表按真实建筑
+重排，并补上零容差门禁。
+
+1. 改 `tools/make_shanghai_intl.py` 的 `PROPS`（规则写在表头上）→ 重生成
+   `assets/maps/shanghai_intl/props.csv` → 重烧 `.rushmap`。**其它 CSV 逐字未变**
+   （`git diff --stat assets/maps/shanghai_intl/` 只有 props.csv）。
+2. 新门禁 `props: no footprint on the racing surface` / `... on the pit lane`：
+   `src/tests/track_tests.cpp` 的 `RunPropPlacementTest`，三张图都跑，带 AP-09 判别力自证。
+   A/B 已验证：旧 `props.csv` 报 4 栋压主赛道 + 1 栋压维修道，现行报 0。
+3. 摆放表、规则、OSM 锚点与门禁细节：**`docs/buildings-shanghai.md` §4.2 / §4.3**。
+   根因与实测：**`docs/shanghai-intl-status.md` §9**。
+4. **留给下一轮的头号欠账**：本图**维修区相对真实世界是镜像的**（OSM
+   `building=garages` 在 `rgt` 负号侧，本图维修道在正号侧）。就是
+   `docs/track-orientation.md` §5 那条 `PIT_SIDE` 常量，一直没落地。修它要同时翻
+   维修道偏移 / 主赛道加宽侧 / `PROPS` 符号，会动路面几何与 5 条门禁基线 ——
+   单独一轮做，别顺手改。修好之后 `start_gantry` 在维修道沥青上的那个例外要删掉。
+5. 门禁现状：三张图 `--drive-test` 0/0/0，`python tools/verify.py --quick` 14/14 PASS。

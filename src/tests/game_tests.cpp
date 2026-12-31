@@ -511,6 +511,12 @@ int RunDriveTestBody(Config& config) {
         failures += RunPitCorridorTest(*pitWorld, config);
     }
 
+    // 5g1) 建筑摆放：props 的贴地足迹不许压在行驶面上（零容差）。
+    {
+        std::unique_ptr<IPhysicsWorld> propWorld = MakeWorld();
+        failures += RunPropPlacementTest(*propWorld, config);
+    }
+
     // 5h) 多层走廊：桥下/桥上互不干扰。
     {
         std::unique_ptr<IPhysicsWorld> stackWorld = MakeWorld();

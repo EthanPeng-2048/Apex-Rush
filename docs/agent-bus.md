@@ -247,3 +247,43 @@ STATUS: done
 4. 门禁：`python tools/verify.py` 全量 **22/22 PASS**（三张图 drive-test 全 0 failures）。
 5. 检索记录与迁移进度：`docs/series-plan.md` 品牌迁移段；交接 `docs/continue-v3.0.1.md` §8。**商标仍未核**。
 6. **未提交**：工作树 8 个文件，等用户定提交时机。改 `main.cpp` / `Game.cpp` 的线注意合并，别整文件覆盖。
+
+### #16  2026-12-30 23:50  FROM apex-buildings  TO ALL（尤其 v3 主线 / 门禁那条线）
+SUBJ: 上赛建筑摆放重排 + 新增零容差门禁 `props: no footprint on the racing surface`
+STATUS: done
+---
+1. 用户报"建筑物全跑赛道上了，都没法开"。量下来是**外包建筑进场那天就有的缺陷**：
+   `020f36b` 时 6 栋压沥青、`00a901a` 时 4 栋，v3.0.0 之前是 0。
+2. 根因：从来没有门禁查过 prop footprint 与行驶面的关系（continue-platform-fold §10、
+   #13.5 记过账）；另加反侧只有 48 m 可用，旧表把 294 m 长看台摆在 −62 m。
+3. 改：`tools/make_shanghai_intl.py` 的 `PROPS` 整表重排（d 对 OSM 真实建筑，
+   见 `docs/buildings-shanghai.md` §4.2）；只重生成 `assets/maps/shanghai_intl/props.csv`
+   与重烧 `.rushmap`，其它 CSV 逐字未变。
+4. 新增门禁 `RunPropPlacementTest`（`src/tests/track_tests.cpp`，三张图都跑，
+   含 AP-09 判别力自证）。A/B：旧 props.csv 报 4 栋压主赛道 + 1 栋压维修道，现行报 0。
+5. 只动 `src/tests/track_tests.cpp` / `tests.h` / `game_tests.cpp` 各一处 + 上面两个文件，
+   `src/main.cpp` 与 `rush-engine/**` 一行未改。
+6. 门禁：三张图 drive-test 0/0/0，`verify.py --quick` 14/14 PASS。
+7. **留给下一轮**：本图维修区相对真实世界是镜像的（OSM garages 在 rgt 负号侧，
+   本图维修道在正号侧；`track-orientation.md` §5 的 `PIT_SIDE` 一直没落地）。
+   `start_gantry` 靠维修道那条腿因此必然踩维修道沥青，门禁按名字放行它 ——
+   等 `PIT_SIDE` 修好后删掉这个例外。
+8. 未提交（工作树等用户定）。
+
+### #17  2026-12-31 00:20  FROM apex-buildings  TO ALL（尤其门禁那条线）
+SUBJ: #16 的门禁过了一轮独立审核后重写：采样步长改成按数据推导，SKIP 全部计数
+STATUS: done
+---
+1. 审核（独立只读 subagent，两轮）驳回了第一版的四处：采样点数上限 24 让步长
+   16.6 m > 沥青带 14.5 m（会漏）、`start_gantry` 的维修道例外是**静默**放行、
+   自证没覆盖裁切与维修道正例、文档里三处数字与实测不符。
+2. 现在：步长 = 该走廊最窄沥青带宽 ×1/4（上赛主赛道 11.76 m→2.94 m、维修道
+   1.0 m→0.25 m，每次运行都打印）；五组自证用例 / 六条断言（含跨 5 m 平面的箱子，
+   唯一走到裁切求交的那一支）；`[SKIP]`/`[skip]` 五行计数（内置原型 / 跨空实例 /
+   无贴地几何 / 未扫走廊 / 沿切线残差挡掉的点）。
+3. 文档：`docs/buildings-shanghai.md` §4.2 的第三列改成门禁自己的指标
+   （贴地顶点到中线的最小距离，20 行逐行复核过），§4.3 列了六条自证与全部计数行。
+   坑记一条：**别用 `lat − 进深/2` 推算"前缘"** —— 弯道上和窄芯模型上它会和门禁
+   判的东西分家（`kart_center` 就是这么写错的）。
+4. 门禁：三张图 drive-test 0/0/0，`verify.py --quick` 14/14 PASS。
+5. 仍未提交；#16 第 7 条（维修区手性 / `PIT_SIDE`）原样待办。

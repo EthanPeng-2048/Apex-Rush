@@ -2025,6 +2025,523 @@ int RunTrackWindingTest(IPhysicsWorld& world) {
 // pit 走廊（docs/track-v3.md §6）：独立走廊 + 独立剖面 + Zone{PitSpeed}。主赛道
 // 在同一段弧长上把左外侧让给维修道（straight_pit），两条剖面边对边相接——
 // "pit 能不能开进去"因此是几何问题，不是某处的特判。
+// 建筑摆放：props 的**贴地足迹**不许压在行驶面上（docs/buildings-shanghai.md §4.3）。
+//
+// 为什么需要它：2026-12 那批外包建筑进 props.csv 时，全文没有一条门禁查过
+// "footprint 与行驶面的关系"（docs/continue-platform-fold.md §10、agent-bus #13 第 5
+// 条都记着这笔账）。于是 6 栋楼直接站在沥青上 —— 上赛开出去第一脚就开进看台，
+// 而几何、碰撞、圈速、区域全部自洽，门禁全绿，只有人眼能发现。这条门禁就是把
+// "人眼发现的东西"写成零容差断言。
+//
+// 判据（零容差，AP-05 / AP-11）：
+//   1. 把每栋楼的三角形**沿 y = 落点地面 + kPropBodyClearance 平面裁开**，只留可能
+//      挡车的那一段。裁切不是可选优化：一堵 0→15 m 的墙，三角形跨过 5 m 平面，
+//      不裁就会把 5 m 以上的部分一起算进足迹（多报），而"只留整片都在 5 m 以下的
+//      三角形"又会漏掉这种墙（少报）。裁切是唯一同时正确的做法。
+//   2. 裁出来的多边形按**每条走廊各自的步长**采样（步长 = 该走廊最窄沥青带宽 ×
+//      kPropStepToBandRatio，带宽由 MinAsphaltWidthPerCorridor 量），
+//      逐点问"这个横向位置上哪条带"——用的是
+//      `Track::BandsAt` + `SampleCrossProfile`，即全图唯一的几何来源（AP-01），
+//      落到 Asphalt 带（带表下标 4，顺序即契约）即违规。
+//   3. 门限 kPropBodyClearance = 5.0 m 取自设计而不是实测：发车灯架的灯箱底在
+//      5.70 m（docs/buildings-shanghai.md §3.6），车高约 1.2 m。5.0 落在这两个
+//      数之间的空档里：距车顶 3.80 m、距灯箱底 0.70 m —— 两侧都不贴身，而且
+//      没有任何实例的几何落在这 4.5 m 宽的空档里（AP-11）。
+//
+// `start_gantry` 是**唯一**允许在维修道沥青上落地的实例：本图维修道内沿
+// PIT_EDGE = 7.16 m 紧贴主赛道沥青边（7.25 m），灯架腿在 ±10…±11.5 m，落在维修道
+// 沥青上无处可避。主赛道沥青对它照样断言（腿在 10 m > 7.25 m 通过）；维修道那一支
+// 显式放行并**单独打印计数**（不许静默）：见 `[SKIP] props: … spanning instance(s)`。
+// 等 pit 侧手性问题（docs/track-orientation.md §5 的 PIT_SIDE）修好、维修道翻到
+// 另一侧之后，这个例外应当自然消失，届时删掉它并重新断言。
+//
+// 判别力自证（AP-09）：同一函数里喂四个合成实例 —— 压在主赛道中线（必须报）、
+// 离开 30 m（不许报）、压在维修道中线（必须报维修道那一条）、整栋悬空 ≥ 6 m
+// （不许报，证明裁切门限真的在起作用）。四半都过，这条门禁才算能用。
+namespace {
+
+constexpr float kPropBodyClearance = 5.0f;   // m，见上面的设计依据
+constexpr int kPropAsphaltBand = 4;          // 带表下标：左外→右外，第 5 条是沥青
+// 采样步长相对"最窄沥青带宽"的比例：1/4 意味着一条比带宽窄 4 倍的凸交集不可能
+// 被跳过。步长本身由 MinAsphaltWidthPerCorridor() 按本图数据算出来，不是手挑的常数。
+constexpr float kPropStepToBandRatio = 0.25f;   // 步长 = 最窄沥青带宽 × 它
+
+// 允许在维修道沥青上落地的实例（见上面的注释）。
+bool IsSpanningProp(const std::string& name) { return name == "start_gantry"; }
+
+struct PropHits {
+    int onAsphalt = 0;        // 压在主赛道沥青上的实例数
+    int onPitAsphalt = 0;     // 压在维修道沥青上的实例数
+    int spanningSkipped = 0;  // 维修道那一支被放行的跨空实例数（会打印出来）
+    int noGround = 0;         // 没有任何贴地几何的实例数（会打印出来）
+    int alongDropped[2] = {0, 0};   // 沿切线残差超限、被判为"不在这个站位旁边"的点数
+                                    // （[0] = 主赛道走廊，[1] = 维修道走廊）
+};
+
+// 三角形按 y = ymax 平面裁切（只留 y ≤ ymax 的部分），输出 3 或 4 个顶点。
+int ClipTriangleBelowY(const Vec3 tri[3], float ymax, Vec3 out[4]) {
+    int n = 0;
+    for (int i = 0; i < 3; ++i) {
+        const Vec3& a = tri[i];
+        const Vec3& b = tri[(i + 1) % 3];
+        const bool ain = a.y <= ymax;
+        const bool bin = b.y <= ymax;
+        if (ain) out[n++] = a;
+        if (ain != bin) {
+            const float t = (ymax - a.y) / (b.y - a.y);
+            out[n++] = a + (b - a) * t;
+        }
+    }
+    return n;
+}
+
+// 每条走廊沥青带的最窄宽度：横断面逐 0.25 m 采样（0.25 m = profile 里最细的特征
+// 尺度，即边线宽 line_w），取 material == asphaltMaterial 的连续段。0 = 这条走廊
+// 没有沥青带（那时门禁无从谈起，由调用方报错）。
+// 按走廊分别算，是因为主赛道 14 m 宽、维修道首尾会收到 1.1 m —— 用全局最小值当
+// 步长基准会让主赛道那一条走廊白扫 10 倍的点。
+std::vector<float> MinAsphaltWidthPerCorridor(const Track& track, int asphaltMaterial) {
+    std::vector<float> out(static_cast<size_t>(track.CorridorCount()), 0.f);
+    for (int c = 0; c < track.CorridorCount(); ++c) {
+        const TrackCorridor& corridor = track.CorridorAt(c);
+        const float dStep = std::max(corridor.length / 200.f, 1.f);
+        float best = 0.f;
+        for (float d = 0.f; d <= corridor.length; d += dStep) {
+            const CrossProfile cp = track.BandsAt(c, d);
+            if (!cp.valid) continue;
+            const float lo = cp.lateral[0];
+            const float hi = cp.lateral[kBandBoundaryCount - 1];
+            float run = 0.f;
+            for (float lat = lo; lat <= hi + 0.001f; lat += 0.25f) {
+                const ProfileValue pv = SampleCrossProfile(cp, lat);
+                if (pv.material == asphaltMaterial) {
+                    run += 0.25f;
+                } else if (run > 0.f) {
+                    best = (best == 0.f) ? run : std::min(best, run);
+                    run = 0.f;
+                }
+            }
+            if (run > 0.f) best = (best == 0.f) ? run : std::min(best, run);
+        }
+        out[static_cast<size_t>(c)] = best;
+    }
+    return out;
+}
+
+// 每条走廊的剖面外沿最大值（剪枝用）。用整条走廊的最大值而不是落点处的值：
+// 违反点可能在这个实例的另一个站位上，那里剖面可能更宽（本图宽窄差约 7 m）。
+std::vector<float> MaxProfileReach(const Track& track) {
+    std::vector<float> out(static_cast<size_t>(track.CorridorCount()), 0.f);
+    for (int c = 0; c < track.CorridorCount(); ++c) {
+        const TrackCorridor& corridor = track.CorridorAt(c);
+        const float dStep = std::max(corridor.length / 100.f, 2.f);
+        for (float d = 0.f; d <= corridor.length; d += dStep) {
+            out[static_cast<size_t>(c)] = std::max(out[static_cast<size_t>(c)],
+                                                   track.ProfileReach(c, d));
+        }
+    }
+    return out;
+}
+
+// 扫描一组实例，返回压在带上的实例数。
+//
+// 两道剪枝，否则一栋 6k 面的楼 × 20 个实例 × 2 条走廊会跑成分钟级：
+//   1) 实例级：落点到该走廊的横向距离已经超过"楼的水平半径 + 该走廊剖面外沿"，
+//      这条走廊直接跳过（`radius` 取**全部**顶点，裁切点落在低顶点与高顶点之间时
+//      水平位置可以超出任何贴地顶点，取全部才是保守上界 —— 剪枝只许多扫，不许少扫）；
+//   2) 三角形级：先按贴地平面裁，裁不出东西就跳过。
+PropHits ScanPropsOnAsphalt(const Track& track, const std::vector<PropProto>& protos,
+                            const std::vector<PropInstance>& instances, int asphaltMaterial,
+                            const std::vector<float>& sampleStep, int mainCorridor,
+                            int pitCorridor, bool verbose) {
+    PropHits hits;
+    const Vec3 up{0.f, 1.f, 0.f};
+    const std::vector<float> maxReach = MaxProfileReach(track);
+    for (const PropInstance& inst : instances) {
+        if (inst.proto < 0 || static_cast<size_t>(inst.proto) >= protos.size()) continue;
+        const PropProto& proto = protos[static_cast<size_t>(inst.proto)];
+        const size_t count = proto.positions.size() / 3;
+        if (count == 0 || proto.indices.size() < 3) continue;
+        const bool spanning = IsSpanningProp(proto.name);
+        const Quat yaw = Quat::FromAxisAngle(up, inst.yawDeg * kDegToRad);
+        // 落点世界坐标：与 geometry.cpp 的实例化一致（地形高度 + 数据里的 y 偏移）。
+        const Vec3 base{inst.position.x,
+                        track.TerrainHeightAt(inst.position.x, inst.position.z) + inst.position.y,
+                        inst.position.z};
+        const float clipY = base.y + kPropBodyClearance;
+        const float heightTol = 1e-3f;   // 贴地判定：局部高度就是世界高度 - base.y
+
+        float radius = 0.f;
+        bool anyLow = false;
+        for (size_t v = 0; v < count; ++v) {
+            if (proto.positions[v * 3 + 1] * inst.scale <= kPropBodyClearance) anyLow = true;
+            radius = std::max(radius, std::sqrt(proto.positions[v * 3 + 0] * proto.positions[v * 3 + 0] +
+                                                proto.positions[v * 3 + 2] * proto.positions[v * 3 + 2]) *
+                                           inst.scale);
+        }
+        if (!anyLow) {
+            ++hits.noGround;
+            if (verbose) {
+                std::printf("  [skip] %s: no geometry within %.1f m of its own base\n",
+                            proto.name.c_str(), kPropBodyClearance);
+            }
+            continue;
+        }
+
+        for (int slot = 0; slot < 2; ++slot) {
+            const int corridor = (slot == 0) ? mainCorridor : pitCorridor;
+            if (corridor < 0) continue;
+            if (slot == 1 && spanning) {
+                ++hits.spanningSkipped;
+                continue;   // 见上面的注释；计数会打印出来，不许静默
+            }
+
+            const float d0 = track.ProjectDistance(corridor, base);
+            const Vec3 c0 = track.PositionAt(corridor, d0);
+            const Vec3 f0 = Normalize(track.ForwardAt(corridor, d0));
+            const float lat0 = std::fabs(Dot(base - c0, Cross(up, f0)));
+            const float reach = maxReach[static_cast<size_t>(corridor)];
+            if (lat0 > reach + radius) continue;
+
+            // 只要**开放**走廊才需要这条判据：闭环走廊没有"端头之外"，弧长不会被钳位。
+            const bool needsAlongTest = !track.CorridorAt(corridor).closed;
+            const float alongTol = 2.f * std::max(track.CorridorAt(corridor).spacing, 0.1f);
+            float hint = d0;
+            int localHits = 0;
+            for (size_t t = 0; t + 2 < proto.indices.size() && localHits == 0; t += 3) {
+                const uint32_t ia = proto.indices[t + 0];
+                const uint32_t ib = proto.indices[t + 1];
+                const uint32_t ic = proto.indices[t + 2];
+                if (ia >= count || ib >= count || ic >= count) continue;
+                Vec3 tri[3];
+                bool lowEnough = false;
+                for (int k = 0; k < 3; ++k) {
+                    const uint32_t idx = (k == 0) ? ia : (k == 1 ? ib : ic);
+                    const Vec3 local{proto.positions[idx * 3 + 0], proto.positions[idx * 3 + 1],
+                                     proto.positions[idx * 3 + 2]};
+                    tri[k] = Rotate(yaw, local * inst.scale) + base;
+                    if (tri[k].y <= clipY + heightTol) lowEnough = true;
+                }
+                if (!lowEnough) continue;                 // 整片都在头顶上：跨空结构
+                Vec3 rc[4];
+                const int rn = ClipTriangleBelowY(tri, clipY, rc);
+                if (rn < 3) continue;
+                for (int e = 0; e < rn && localHits == 0; ++e) {
+                    const Vec3 from = rc[e];
+                    const Vec3 to = rc[(e + 1) % rn];
+                    const float len = Length(to - from);
+                    const float step = sampleStep[static_cast<size_t>(corridor)];
+                    const int n = std::max(static_cast<int>(std::ceil(len / step)), 1);
+                    for (int k = 0; k <= n; ++k) {
+                        const Vec3 p = from + (to - from) * (static_cast<float>(k) / static_cast<float>(n));
+                        const float d = track.ProjectDistance(corridor, p, hint);
+                        hint = d;
+                        const CrossProfile cp = track.BandsAt(corridor, d);
+                        if (!cp.valid) continue;
+                        const Vec3 centre = track.PositionAt(corridor, d);
+                        const Vec3 fwd = Normalize(track.ForwardAt(corridor, d));
+                        const float lat = Dot(p - centre, Cross(up, fwd));
+                        const ProfileValue pv = SampleCrossProfile(cp, lat);
+                        if (!pv.inside) continue;        // 不在这条走廊的剖面范围内：正常
+                        // 开放走廊（维修道）的 ProjectDistance 会把弧长钳到 [0, length]：
+                        // 站在维修道**出口之外**、横向却落在剖面里的点会被误判成"贴着
+                        // d=0/length 那一段"。判据是"这个点是不是真的落在这个站位旁边"：
+                        // 横向投影之后沿切线还剩多少，门限取该走廊采样间距的 2 倍。
+                        // 被这条判据挡掉的点会计数并打印 —— 这是本门禁唯一的启发式，
+                        // 不许静默（AP-10）。
+                        if (needsAlongTest && std::fabs(Dot(p - centre, fwd)) > alongTol) {
+                            ++hits.alongDropped[slot];
+                            continue;
+                        }
+                        if (pv.material != asphaltMaterial) continue;
+                        localHits = 1;
+                        break;
+                    }
+                }
+            }
+            if (localHits == 0) continue;
+            if (slot == 0) {
+                ++hits.onAsphalt;
+            } else {
+                ++hits.onPitAsphalt;
+            }
+            if (verbose) {
+                std::printf("  [prop-on-surface] %s (%s)  corridor %d  d=%.1f\n",
+                            proto.name.c_str(), slot == 0 ? "racing surface" : "pit lane",
+                            corridor, hint);
+            }
+        }
+    }
+    return hits;
+}
+
+// 合成地图：一个闭环主走廊 + 一条并列的开放走廊（名字 "pit"），剖面平坦。
+MapData MakeSyntheticPropMap() {
+    MapData map;
+    map.materials = DefaultMaterials();
+    ProfileKey key;
+    key.u = 0.f;
+    key.params.halfWidthL = 7.f;
+    key.params.halfWidthR = 7.f;
+    key.params.kerbWidth = 0.f;
+    Corridor loop;
+    loop.name = "main";
+    loop.closed = true;
+    for (int i = 0; i < 16; ++i) {
+        const float a = static_cast<float>(i) * (2.f * kPi / 16.f);
+        CorridorPoint p;
+        p.position = {400.f * std::cos(a), 0.f, 400.f * std::sin(a)};
+        loop.points.push_back(p);
+    }
+    loop.profile.push_back(key);
+    map.corridors.push_back(loop);
+
+    // 维修道：与主赛道同向、横向偏 20 m（主赛道半宽 7 + 缝 6 + 维修道半宽 7），
+    // 只覆盖半圈，这样"出口之外"的钳位支也有机会被踩到。
+    Corridor pit;
+    pit.name = "pit";
+    pit.closed = false;
+    for (int i = 0; i <= 8; ++i) {
+        const float a = static_cast<float>(i) * (2.f * kPi / 16.f);
+        CorridorPoint p;
+        p.position = {400.f * std::cos(a) + 20.f * std::cos(a + 0.5f * kPi),
+                      0.f,
+                      400.f * std::sin(a) + 20.f * std::sin(a + 0.5f * kPi)};
+        pit.points.push_back(p);
+    }
+    pit.profile.push_back(key);
+    map.corridors.push_back(pit);
+
+    // 20 × 20 m 的方块，底面在 y=0、顶面 6 m（0..3 = 底面，4..7 = 顶面）。
+    // 底面两个三角形就够：顶点全在沥青之外，只有**边**跨过 14 m 宽的沥青 ——
+    // 这正是"只查顶点会漏"的那种输入。
+    PropProto box;
+    box.name = "synthetic_box";
+    for (const float y : {0.f, 6.f}) {
+        for (const float dx : {-10.f, 10.f}) {
+            for (const float dz : {-10.f, 10.f}) {
+                box.positions.push_back(dx);
+                box.positions.push_back(y);
+                box.positions.push_back(dz);
+            }
+        }
+    }
+    for (const uint32_t idx : {0u, 1u, 3u, 0u, 3u, 2u}) box.indices.push_back(idx);
+    map.propProtos.push_back(box);
+
+    // 跨过贴地平面的箱子：局部 y 从 -1 m 到 +6 m。这是唯一真正走到
+    // ClipTriangleBelowY 求交那一支的输入（整片在门限之上/之下都只验过滤器）。
+    PropProto straddle;
+    straddle.name = "synthetic_straddle";
+    for (const float y : {-1.f, 6.f}) {
+        for (const float dx : {-10.f, 10.f}) {
+            for (const float dz : {-10.f, 10.f}) {
+                straddle.positions.push_back(dx);
+                straddle.positions.push_back(y);
+                straddle.positions.push_back(dz);
+            }
+        }
+    }
+    // 底面（0..3）+ **四个侧面**：侧面三角形一头在 -1 m、一头在 +6 m，才真的跨过
+    // 贴地平面；只给底面的话整片都在平面之下，裁切求交那一支根本不会走到。
+    for (const uint32_t idx : {0u, 1u, 3u, 0u, 3u, 2u,
+                               0u, 4u, 5u, 0u, 5u, 1u,
+                               1u, 5u, 6u, 1u, 6u, 2u,
+                               2u, 6u, 7u, 2u, 7u, 3u,
+                               3u, 7u, 4u, 3u, 4u, 0u}) {
+        straddle.indices.push_back(idx);
+    }
+    map.propProtos.push_back(straddle);
+
+    // 完全悬空的桁架：局部 y 从 6 m 起，整片都在贴地门限之上 → 跨空结构，合法。
+    PropProto truss;
+    truss.name = "synthetic_truss";
+    for (const float y : {6.f, 12.f}) {
+        for (const float dx : {-10.f, 10.f}) {
+            for (const float dz : {-10.f, 10.f}) {
+                truss.positions.push_back(dx);
+                truss.positions.push_back(y);
+                truss.positions.push_back(dz);
+            }
+        }
+    }
+    for (const uint32_t idx : {0u, 1u, 3u, 0u, 3u, 2u}) truss.indices.push_back(idx);
+    map.propProtos.push_back(truss);
+    // proto 下标：0 = box（底面 y=0）、1 = straddle（-1..+6）、2 = truss（6..12）
+    return map;
+}
+
+// 判别力自证：同一条扫描函数喂合成输入。四个方向都要对。
+int PropGateSelfProof(IPhysicsWorld& world) {
+    const MapData map = MakeSyntheticPropMap();
+    Track track;
+    track.BuildOffline(map, world);
+    const std::vector<BandDef>& bands = BandTable(map);
+
+    int failures = 0;
+    auto check = [&](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] %s (got %.1f, want %.1f)\n", ok ? "PASS" : "FAIL", what, got, want);
+        if (!ok) ++failures;
+    };
+    if (bands.size() <= static_cast<size_t>(kPropAsphaltBand) ||
+        bands[static_cast<size_t>(kPropAsphaltBand)].kind != BandKind::Asphalt) {
+        std::printf("[FAIL] props: synthetic band table has no asphalt at index %d\n",
+                    kPropAsphaltBand);
+        return failures + 1;
+    }
+    const int asphaltMaterial = bands[static_cast<size_t>(kPropAsphaltBand)].material;
+    std::vector<float> step;
+    {
+        const std::vector<float> band = MinAsphaltWidthPerCorridor(track, asphaltMaterial);
+        for (float b : band) step.push_back(std::max(kPropStepToBandRatio * b, 0.05f));
+    }
+    const int mainId = 0;
+    const int pitId = 1;
+
+    auto place = [&](const Vec3& pos) {
+        std::vector<PropInstance> v(1);
+        v[0].proto = 0;
+        v[0].position = pos;
+        return ScanPropsOnAsphalt(track, map.propProtos, v, asphaltMaterial, step, mainId, pitId,
+                                  false);
+    };
+
+    // 1) 压在中心线上 —— 四个角都在沥青之外，只有边跨过去
+    const PropHits onTrack = place(track.PositionAt(0.f));
+    check(onTrack.onAsphalt >= 1, "props: gate catches a footprint on the centreline",
+          static_cast<float>(onTrack.onAsphalt), 1.f);
+
+    // 2) 离开 30 m —— 合法看台的位置
+    const float d0 = 400.f;
+    const Vec3 right = Normalize(Cross(Vec3{0.f, 1.f, 0.f}, track.ForwardAt(d0)));
+    const PropHits beside = place(track.PositionAt(d0) + right * 30.f);
+    check(beside.onAsphalt == 0, "props: gate ignores a footprint 30 m off the track",
+          static_cast<float>(beside.onAsphalt), 0.f);
+    check(beside.onPitAsphalt == 0, "props: that footprint also misses the pit lane",
+          static_cast<float>(beside.onPitAsphalt), 0.f);
+
+    // 3) 压在维修道中线上 —— 维修道那一条断言也要有正例
+    const PropHits onPit = place(track.PositionAt(pitId, 0.5f * track.CorridorAt(pitId).length));
+    check(onPit.onPitAsphalt >= 1, "props: gate catches a footprint on the pit lane",
+          static_cast<float>(onPit.onPitAsphalt), 1.f);
+
+    // 4) 整片都在 6 m 以上的桁架 —— 贴地门限必须让它通过（跨空结构合法）
+    std::vector<PropInstance> floating(1);
+    floating[0].proto = 2;
+    floating[0].position = track.PositionAt(0.f);
+    const PropHits air = ScanPropsOnAsphalt(track, map.propProtos, floating, asphaltMaterial, step,
+                                            mainId, pitId, false);
+    check(air.onAsphalt == 0, "props: gate ignores a truss that starts 6 m above the track",
+          static_cast<float>(air.onAsphalt), 0.f);
+
+    // 5) 跨过贴地平面的箱子（-1…+6 m）—— 必须被裁到 y=5，并且裁出来的那一段要报警。
+    //    这一例是唯一走到裁切求交的输入：前四例的几何都整片在平面之上或之下。
+    std::vector<PropInstance> straddling(1);
+    straddling[0].proto = 1;
+    straddling[0].position = track.PositionAt(0.f);
+    const PropHits straddleHits = ScanPropsOnAsphalt(track, map.propProtos, straddling,
+                                                     asphaltMaterial, step, mainId, pitId, false);
+    check(straddleHits.onAsphalt >= 1, "props: gate clips a box that straddles the 5 m plane",
+          static_cast<float>(straddleHits.onAsphalt), 1.f);
+    return failures;
+}
+
+}  // namespace
+
+int RunPropPlacementTest(IPhysicsWorld& world, const Config& config) {
+    world.SetGravity({0.f, -9.81f, 0.f});
+    int failures = PropGateSelfProof(world);
+
+    const std::string mapName = config.GetString("race", "map", "test_circuit");
+    const MapData map = LoadMapData(DataPath("assets/maps"), mapName);
+    if (!map.ok) {
+        std::printf("[FAIL] props: map '%s' failed to load\n", mapName.c_str());
+        return failures + 1;
+    }
+    auto check = [&](bool ok, const char* what, float got, float want) {
+        std::printf("[%s] %s (got %.3f, target %.3f)\n", ok ? "PASS" : "FAIL", what, got, want);
+        if (!ok) ++failures;
+    };
+
+    const std::vector<BandDef>& bands = BandTable(map);
+    const bool bandOk = bands.size() > static_cast<size_t>(kPropAsphaltBand) &&
+                        bands[static_cast<size_t>(kPropAsphaltBand)].kind == BandKind::Asphalt;
+    check(bandOk, "props: band table contract (index 4 is asphalt)", bandOk ? 1.f : 0.f, 1.f);
+    if (!bandOk) return failures;
+    const int asphaltMaterial = bands[static_cast<size_t>(kPropAsphaltBand)].material;
+
+    Track track;
+    track.BuildOffline(map, world);
+
+    // 走廊按名字找，不写死下标；多余的走廊必须报出来（不许静默不扫）。
+    int mainCorridor = 0;
+    int pitCorridor = -1;
+    for (int c = 0; c < track.CorridorCount(); ++c) {
+        const std::string& name = track.CorridorAt(c).name;
+        if (name == "main") mainCorridor = c;
+        if (name == "pit") pitCorridor = c;
+    }
+
+    // 采样步长由**本图每条走廊的最窄沥青带宽**推出（AP-11：不许按实测挑）。
+    const std::vector<float> bandWidth = MinAsphaltWidthPerCorridor(track, asphaltMaterial);
+    float narrowest = 0.f;
+    for (float b : bandWidth) {
+        if (b > 0.f) narrowest = (narrowest == 0.f) ? b : std::min(narrowest, b);
+    }
+    std::vector<float> sampleStep;
+    for (float b : bandWidth) sampleStep.push_back(std::max(kPropStepToBandRatio * b, 0.05f));
+    check(narrowest > 0.f, "props: map has a measurable asphalt band width", narrowest, 1.f);
+    if (narrowest <= 0.f) return failures;
+
+    int builtin = 0;
+    for (const PropInstance& inst : map.props) {
+        if (inst.proto >= 0 && static_cast<size_t>(inst.proto) < map.propProtos.size() &&
+            map.propProtos[static_cast<size_t>(inst.proto)].builtin >= 0) {
+            ++builtin;
+        }
+    }
+    if (builtin > 0) {
+        std::printf("[SKIP] props: %d built-in prototype instance(s) are not covered "
+                    "(they are generated from the instance, not a mesh)\n", builtin);
+    }
+
+    const PropHits hits = ScanPropsOnAsphalt(track, map.propProtos, map.props, asphaltMaterial,
+                                             sampleStep, mainCorridor, pitCorridor, true);
+    if (hits.spanningSkipped > 0) {
+        std::printf("[SKIP] props: %d spanning instance(s) exempt from the pit-lane assertion "
+                    "(start_gantry; docs/buildings-shanghai.md §4.3)\n", hits.spanningSkipped);
+    }
+    if (hits.noGround > 0) {
+        std::printf("[SKIP] props: %d instance(s) have no geometry within %.1f m of their base\n",
+                    hits.noGround, kPropBodyClearance);
+    }
+    for (int slot = 0; slot < 2; ++slot) {
+        const int corridor = (slot == 0) ? mainCorridor : pitCorridor;
+        if (corridor < 0 || hits.alongDropped[slot] == 0) continue;
+        std::printf("[skip] props: %d sample point(s) on corridor '%s' were rejected by the "
+                    "along-track residual test (> 2 x sample spacing)\n",
+                    hits.alongDropped[slot], track.CorridorAt(corridor).name.c_str());
+    }
+    const int extra = track.CorridorCount() - (pitCorridor >= 0 ? 2 : 1);
+    if (extra > 0) {
+        std::printf("[SKIP] props: %d corridor(s) other than main/pit are not scanned\n", extra);
+    }
+    check(hits.onAsphalt == 0, "props: no footprint on the racing surface",
+          static_cast<float>(hits.onAsphalt), 0.f);
+    check(hits.onPitAsphalt == 0, "props: no footprint on the pit lane",
+          static_cast<float>(hits.onPitAsphalt), 0.f);
+    std::printf("  (map '%s': %d prop instance(s) scanned; narrowest asphalt %.2f m, "
+                "step %s %.2f m", mapName.c_str(), static_cast<int>(map.props.size()),
+                narrowest, track.CorridorAt(mainCorridor).name.c_str(),
+                sampleStep[static_cast<size_t>(mainCorridor)]);
+    if (pitCorridor >= 0) {
+        std::printf(", %s %.2f m", track.CorridorAt(pitCorridor).name.c_str(),
+                    sampleStep[static_cast<size_t>(pitCorridor)]);
+    }
+    std::printf(")\n");
+    return failures;
+}
+
 int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
     world.SetGravity({0.f, -9.81f, 0.f});
     const std::string mapName = config.GetString("race", "map", "test_circuit");

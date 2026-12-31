@@ -56,6 +56,8 @@ int RunTrackSectionTest(IPhysicsWorld& world, const Config& config);
 int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config);
 int RunTrackWindingTest(IPhysicsWorld& world);
 int RunPitCorridorTest(IPhysicsWorld& world, const Config& config);
+// 建筑摆放：props 的贴地足迹不许压在行驶面上（零容差，含判别力自证）。
+int RunPropPlacementTest(IPhysicsWorld& world, const Config& config);
 int RunCorridorStackTest(IPhysicsWorld& world);
 // 计时线语义：越线/圈内弧长/发车格读地图的 lap_line，不读走廊原点（T25）。
 int RunLapLineTest(IPhysicsWorld& world);
