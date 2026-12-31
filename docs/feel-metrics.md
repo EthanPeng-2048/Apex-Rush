@@ -562,7 +562,7 @@ Rush Engine 9300169 的 vehicle_impl.cpp 和修改后的实现。旧实现的 20
 | **T-03** 🔶 | 测量台扩频到 0.1–10 Hz + 悬挂阻尼比 | 已落地：偏航模态 6 Hz、heave 2.11 Hz/ζ0.28、roll 8.02 Hz/ζ0.30（§5.6）。**未做**：修正频率（要复用 drive-test 的 AI，属另一条通道，留下一步） |
 | **T-04** | 平衡判据换掉"K ∈ 0.5–2"：改用 ① 侧偏角随 ay 单调且 1.5 g 非零 ② 前后轴侧偏角差随 ay 单调为正 ③ 转向包络余量 ≥15% | 三条同时成立；`a2p0g` 半径误差 <2%；lap-sim 圈速不动（它看不见这些参数，同时是自证） |
 | **T-05** | 悬挂去 hack：解析滑柱速度 `(v_chassis − v_contact)·up` 替代 `Δcompression/dt`，删 `*0.35` 与压缩侧钳制；**另修 ARB**（现在只改轮胎载荷、不改车身侧倾刚度，`vehicle_impl.cpp:567-583`） | `Ride.heaveDampingRatio` 从 0.280 升到 0.6–0.8；`Ride.rollFreqDampedHz` 从 8.02 落到 3–5；`Kerb.220kmh_400mm.peakCompressionM` 从 0.2169 降下来且不触底 |
-| **T-06** | tyre phase 1b：Dahl 毛刷（闭式 BDF1）+ 隐式松弛；修 `alphaTarget` 里残留的 2 m/s 地板 | ABS=Off 的 `stopTimeS` 与 `stopDistanceM` 一致（0.30 m/s 极限环消失）；合成坡道静止 10 s 位移 < 1 cm |
+| **T-06** ⛔ | tyre phase 1b：Dahl 毛刷（闭式 BDF1）+ 隐式松弛；修 `alphaTarget` 里残留的 2 m/s 地板 | **已试并回滚**（`tyre-model-v2.md` §6.4）：毛刷单独上会把 ABS=Off 的蠕行从 6.1 s 拖到 10.0 s —— 力元轮胎握不住静止的车。前置条件是 ① 刹车/轮速自由度的静态区、或把接触解成约束；② 测量台的状态归一化（否则低速改动会通过起步段污染全部高速读数 2–8%） |
 | **T-07** | 接 `drive_share` / `rolling_resistance`（T19 的最小一半） | 静态四轮载荷比 45.5 / 54.5（±0.5%）；K 与侧偏角变化进 before/after 表 |
 | **T-08** | ABS 阈值改成峰值滑移率的函数（曲线的 κ_peak ≈ 0.076，常数 0.18 是旧模型遗产）；转向辅助默认 Full→Sport | `APEX_FEEL_ABS` 三档重跑；峰值减速提升而圈速窗口仍 PASS |
 | **T-09** | 抽 `TireLaw`（`PeakMu` / `Shape`）给 lap-sim 与驾驶侧共用；新增驾驶侧整圈标尺 | lap-sim 圈速**逐字不变**（抽取是 no-op，最强自证）；整圈时间与逐弯速度表一起打印 |
