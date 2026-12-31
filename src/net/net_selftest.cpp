@@ -19,6 +19,14 @@
 namespace {
 
 int g_failures = 0;
+int g_skips = 0;
+
+// SKIP 是一种失败：AP-10 的教训是"静默跳过"和"真的通过"在汇总行同形。
+// 缺 ENet / 缺 socket 时台架什么都没测，不能返回 0 冒充绿。
+void Skip(const char* why) {
+    std::printf("  SKIP %s", why);
+    ++g_skips;
+}
 
 void Check(bool ok, const char* what) {
     if (!ok) {
@@ -466,7 +474,7 @@ void TestRealSockets() {
     auto hostTransport = MakeEnetTransport();
     auto clientTransport = MakeEnetTransport();
     if (!hostTransport || !clientTransport) {
-        std::printf("  SKIP no enet\n");
+        Skip("no enet");
         return;
     }
     auto hostDiscovery = MakeNullDiscovery();
@@ -700,7 +708,7 @@ void TestAnnounceCarriesBoundPort() {
     auto hostDisco = MakeUdpDiscovery(kDiscoveryPortDefault);
     auto searcher = MakeUdpDiscovery(kDiscoveryPortDefault);
     if (!transport || !hostDisco || !searcher) {
-        std::printf("  SKIP no sockets\n");
+        Skip("no sockets");
         return;
     }
     Check(hostDisco->BeginSearch().has_value(), "host discovery socket");
@@ -749,11 +757,13 @@ int RunNetSelfTest() {
     TestIdentityAndSeats();
     TestSessions();
     TestRealSockets();
-    if (g_failures == 0) {
+    if (g_failures == 0 && g_skips == 0) {
         std::printf("net self-test: OK\n");
         return 0;
     }
-    std::printf("net self-test: %d FAILURE(S)\n", g_failures);
+    // SKIP 与 FAIL 一样算不通过：缺 ENet / 缺 socket 时这台架什么都没测，
+    // 返回 0 会让 verify.py 的退出码判据把"没测"当成"通过"（AP-10）。
+    std::printf("net self-test: %d FAILURE(S), %d SKIP(S)\n", g_failures, g_skips);
     return 1;
 }
 
