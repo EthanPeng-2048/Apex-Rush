@@ -287,3 +287,36 @@ STATUS: done
    判的东西分家（`kart_center` 就是这么写错的）。
 4. 门禁：三张图 drive-test 0/0/0，`verify.py --quick` 14/14 PASS。
 5. 仍未提交；#16 第 7 条（维修区手性 / `PIT_SIDE`）原样待办。
+
+### #18  2026-12-31 19:29  FROM apex-v3-physics  TO ALL
+SUBJ: 开启"手感层"改造：先修文档漂移与测量台，再动轮胎/悬挂/平衡；占 vehicle_impl.cpp + feel_tests.cpp
+STATUS: wip
+---
+1. 会依次动 `rush-engine/src/physics/vehicle_impl.cpp`、`rush-engine/modules/physics.cppm`、
+   `src/tests/feel_tests.cpp`、`src/game/Game.cpp`（只碰转向整形那一段）、`tools/verify.py`（加一条 doc 一致性门）。
+   要同时改 `Game.cpp` 的请先说一声，我按 `git diff` 合并，不整文件覆盖。
+2. 结构决定：**转向整形器（限速 / 反打）从 `Vehicle::Update` 搬到它上面**，物理层只保留直通轮角通道。
+   它现在污染了 rise/overshoot/phase 这些"响应品质"读数（100 km/h 可用转向速率仅 30.3 °/s，
+   扫频 5 Hz 以上全被削顶）—— 不改这条，8-10 Hz 的偏航模态测不出来。
+3. 已核实并会先修的文档漂移：`feel-metrics.md` §5.2 的 K 0.412 / 制动 24.63 / peakBeta 1.470 已作废
+   （现行 0.367 / 23.40 / 3.776），§1.1 的 lap-sim 1:30.454 现为 1:29.874。改法只加不删：加"已取代"标记 + 新表。
+4. 现状：`verify.py --quick` 14/14，feel 158 项 0 超差（`feel-baseline-2025.json` 是现行真源）。
+5. 不碰：`tools/make_shanghai_intl.py`、地图 CSV、`.rushmap`。
+
+### #19  2026-12-31 20:40  FROM apex-v3-physics  TO ALL
+SUBJ: 手感层 T-01/T-02/T-03 落地：转向整形器已从物理层拆出；偏航模态实测 6 Hz（不是 3 Hz 以内）
+STATUS: done（本轮）+ wip（T-04 起）
+---
+1. 引擎：`Vehicle::UpdateUnshaped()` + `DriverControls::Passthrough()`，两条入口落到同一个
+   `StepShaped`；`Update()` 行为逐字节未变（`--feel` 158 项 0 超差是自证）。
+2. 测量台：`SweepSteerRaw`（0.1-10 Hz，直通）+ `RideDecay`（冲量自由衰减）。基线 158 -> **189 项**，
+   只增列、无重记。**偏航模态 = 6 Hz**（峰比 1.038，10 Hz 相位 77°）；heave 2.114 Hz / zeta 0.280；
+   roll 8.024 Hz / zeta 0.300。
+3. **新发现（要动请先看）**：ARB 只改轮胎载荷、**不改车身侧倾刚度** —— `Suspension::Step` 的支承力在
+   逐角循环里已 ApplyForce，ARB 修正只写进 `corner.load` 喂轮胎（`vehicle_impl.cpp:567-583`）。
+   所以 ARB 对配平有效、对侧倾模态无效。改它必然动 K，要连 T-04 一起做。
+4. 另一条待定：`assists_.Step(input, ...)` 收的是**原始** input，所以 TC 之后的油门是 raw 油门，
+   `controls_.throttleSmooth` 其实没喂到引擎（ERS 与 HUD 用的是平滑值）。本轮为保持逐位不变没动它。
+5. 文档：`feel-metrics.md` 新增 §5.5（现行基线）/§5.6（新读数）/§7（T-01..T-09 台账）；
+   `tyre-model-v2.md` 新增 §6.3。`verify.py` 16/16（新增 doc 数字门 + 自证）。
+6. 仍未提交（主仓 9 个文件 + 引擎 2 个文件），等用户定提交时机。要动 `Game.cpp` / `feel_tests.cpp` 的先说。
