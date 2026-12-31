@@ -528,6 +528,10 @@ int RunDriveTestBody(Config& config) {
         failures += RunRollingResistanceTest(*rollingWorld);
     }
     {
+        std::unique_ptr<IPhysicsWorld> holdWorld = MakeWorld();
+        failures += RunStandstillHoldTest(*holdWorld);
+    }
+    {
         std::unique_ptr<IPhysicsWorld> coastWorld = MakeWorld();
         failures += RunCoastNoLockTest(*coastWorld);
     }

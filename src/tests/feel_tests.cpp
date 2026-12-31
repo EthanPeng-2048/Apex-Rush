@@ -271,6 +271,8 @@ public:
             // 纯滚动 ω = v/r：起步时后轮打过滑，那个 ω 不属于稳态起点。
             s.wheelOmega[i] = targetSpeed / car_.Params().wheelRadius;
             s.wheelAlpha[i] = 0.f;
+            // 纵向松弛状态同样是路径依赖的，不归零就不是定义的稳态起点。
+            s.wheelKappaRelax[i] = 0.f;
         }
         car_.RestoreState(s);
         for (int i = 0; i < Steps(0.5f); ++i) StepCruise(targetSpeed);

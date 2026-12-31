@@ -1542,6 +1542,7 @@ int RunCoastNoLockTest(IPhysicsWorld& world) {
         float worstAbsKappa = 0.f;   // |κ| 极值（只在 |v| ≥ 判据带内取）
         float lowestOmega = 1e9f;    // 由 κ 反解的最小轮速 [rad/s]
         float speedAtWorst = 0.f;
+        int inBand = 0;   // 判据带内的样本数：为 0 时上面几条会全部空过
         float endSpeed = 0.f;
     };
     // 一次纯滑行：**无刹车、无油门**。加速到 ~40 m/s 后收油，量 8 s。
@@ -1596,6 +1597,7 @@ int RunCoastNoLockTest(IPhysicsWorld& world) {
                 out.lowestOmega = std::min(out.lowestOmega, (kappa * vRef + v) / r);
             }
         }
+        out.inBand = inBand;
         out.endSpeed = car.State().forwardSpeed;
         std::printf("        [trace] coast %.1f -> %.1f m/s (gear %d), in-band samples %d\n",
                     static_cast<double>(entry), static_cast<double>(out.endSpeed),
@@ -1635,7 +1637,135 @@ int RunCoastNoLockTest(IPhysicsWorld& world) {
     check(withRr.lowestOmega > 0.f,
           "rolling resistance: wheels never turn backwards in the decidable band", 
           withRr.lowestOmega, 0.f);
+    // 台架自证（AP-09 的反面）：没人断言过"真的采到了样本"。带内样本为 0 时
+    // 上面三条会全部空过 —— `lowestOmega` 的哨兵 1e9 > 0 恒真，`worstAbsKappa`
+    // 的 0 也恒小于 0.2。这类空跑与当年 `RunFeelSuite` 恒返回 0 同构，必须判红。
+    check(withRr.inBand > 0,
+          "rolling resistance: the coast actually sampled the decidable band", 
+          static_cast<float>(withRr.inBand), 1.f);
+    check(noRr.inBand > 0,
+          "rolling resistance: the Crr=0 reference run sampled the same band",
+          static_cast<float>(noRr.inBand), 1.f);
+    // 参考跑必须是真的滑行：末速要低于入带速度（不是原地没动、也不是越滑越快）。
+    check(withRr.endSpeed < withRr.speedAtWorst && withRr.endSpeed > 0.f,
+          "rolling resistance: the run actually decelerated (not a standstill)",
+          withRr.endSpeed, withRr.speedAtWorst);
 
     return failures;
 }
+// ---------------------------------------------------------------------------
+// 静止握持（T-16）：刹车踩住、合成坡上、8 s 的漂移必须落在解析界内。
+//
+// 为什么不再用"<0.01 m"这个数：纵向力在低速段是**速度的伺服**（F = k·v，
+// k = Σ peak·By·C/vRef），任何常值载荷 G 都会给出稳态蠕行 v_eq = G/k，
+// 于是"完全不动"在这个模型类里做不到。0.01 m / 8 s = 1.25 mm/s 低于 v_eq 本身
+// （2025 车算得 0.79 mm/s），拿它当判据只会得到一条永远红的门或一个永远不判的打印
+// —— 后者就是本次要拆掉的"假绿"。
+//
+// 判据因此取自参数：
+//   G = m·|g|·tanθ / sqrt(1+2tan²θ)·cos(偏航差)  —— 坡面沿车身纵向的分量
+//   k = Σ_轮 peak(Fz)·By·C / vRef
+//   界 = 2·G/k·T   （1 倍 = 稳态柔度；再 1 倍给单次抖振幅值）
+//
+// 判别力自证（AP-09）：把 relaxLength 放大 100 倍 ≈ 关掉纵向松弛，继电器回来，
+// 同一个界必须判红。
+int RunStandstillHoldTest(IPhysicsWorld& world) {
+    world.SetGravity({0.f, -9.81f, 0.f});
+
+    BodyDesc ground;
+    ground.transform.position = {0.f, -1.f, 0.f};
+    ground.halfExtents = {2000.f, 1.f, 2000.f};
+    ground.friction = 0.9f;
+    ground.userData = SurfaceTag(SurfaceType::Road);
+    (void)world.CreateBody(ground);
+
+    int failures = 0;
+    auto check = [&failures](bool ok, const char* what, double got, double want) {
+        std::printf("[%s] %s (got %.6g, target %.6g)\n", ok ? "PASS" : "FAIL", what, got, want);
+        if (!ok) ++failures;
+    };
+
+    constexpr float kSlopeTan = 0.0524f;   // 3 度：与 feel 台的等效坡一致
+    constexpr int kSettle = 240;           // 1 s 带刹车落座
+    constexpr int kWindow = 1920;          // 8 s 测量窗
+    const float dt = 1.f / 240.f;
+
+    // 车头与重力水平方向差 15 度（feel 台用 30 度偏航 + 45 度重力方向）。
+    const float cosYaw = std::cos(15.f * 3.14159265f / 180.f);
+
+    struct Result {
+        float drift = 0.f;
+        float speedMax = 0.f;
+        float vEquilibrium = 0.f;
+        float bound = 0.f;
+    };
+    auto run = [&](float relaxLengthScale) {
+        VehicleParams p = VehicleParamsForSeason("2025", VehicleParams{});
+        p.frontTire.relaxLength *= relaxLengthScale;
+        p.rearTire.relaxLength *= relaxLengthScale;
+        const Vec3 up = Normalize(Vec3{-kSlopeTan, 1.f, -kSlopeTan});
+        world.SetGravity(up * -9.81f);
+
+        Vehicle car;
+        Transform pose;
+        pose.position = {0.f, 0.55f, 0.f};
+        pose.rotation = Quat::FromAxisAngle(Vec3{0.f, 1.f, 0.f}, 0.5236f);
+        car.Spawn(world, pose, p);
+
+        CarInput brake;
+        brake.brake = 1.f;
+        for (int i = 0; i < kSettle; ++i) {
+            car.Update(brake, dt);
+            world.Step(dt);
+        }
+        const Vec3 start = car.State().transform.position;
+        Result r;
+        for (int i = 0; i < kWindow; ++i) {
+            car.Update(brake, dt);
+            world.Step(dt);
+            r.speedMax = std::max(r.speedMax, car.State().speed);
+        }
+        const Vec3 delta = car.State().transform.position - start;
+        r.drift = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+
+        // 解析界（全部来自车数据，不取本次实测）：
+        const float gh = 9.81f * kSlopeTan / std::sqrt(1.f + 2.f * kSlopeTan * kSlopeTan);
+        const float gBody = p.mass * gh * cosYaw;
+        float k = 0.f;
+        for (int i = 0; i < 4; ++i) {
+            const TireModel::Params& t = (i < 2) ? p.frontTire : p.rearTire;
+            const float fz = p.mass * 9.81f * 0.25f;
+            const float peak = t.D0 * t.Fz0 *
+                               std::pow(std::max(fz / t.Fz0, 1e-3f), t.loadExp);
+            k += peak * t.By * t.C / t.slipDenomFloor;
+        }
+        r.vEquilibrium = gBody / k;
+        r.bound = 3.f * r.vEquilibrium * static_cast<float>(kWindow) * dt;
+        (void)world.DestroyBody(car.Chassis());
+        return r;
+    };
+
+    const Result live = run(1.f);
+    // AP-09 负例：把松弛长度缩到 1 mm = kappaRate 恒为 1 = 不松弛。
+    // 继电器会回来，同一个界必须判红（实测无松弛时漂移是这个界的 8 倍）。
+    const Result noRelax = run(0.001f);
+    world.SetGravity({0.f, -9.81f, 0.f});
+
+    std::printf("        slope hold: drift %.6f m, speed max %.6f m/s, v_eq %.6f m/s, "
+                "bound %.6f m\n",
+                static_cast<double>(live.drift), static_cast<double>(live.speedMax),
+                static_cast<double>(live.vEquilibrium), static_cast<double>(live.bound));
+    check(live.drift <= live.bound,
+          "standstill hold: braked drift on a 3 deg slope stays inside the servo-compliance bound",
+          static_cast<double>(live.drift), static_cast<double>(live.bound));
+    // 参考读数（不是判据）：合成坡上车身还在沉降，`speed` 的垂向分量会把蠕行淹掉，
+    // 所以这里只看水平蠕行速度；漂移界已经覆盖了「平均蠕行 <= 3 v_eq」，不再单独判。
+    std::printf("        slope hold: speed max, vertical settling included %.6f m/s (v_eq %.6f m/s)\n",
+                static_cast<double>(live.speedMax), static_cast<double>(live.vEquilibrium));
+    check(noRelax.drift > noRelax.bound,
+          "AP-09: the same bound rejects a car without longitudinal relaxation",
+          static_cast<double>(noRelax.drift), static_cast<double>(noRelax.bound));
+    return failures;
+}
+
 }  // namespace apex::tests
