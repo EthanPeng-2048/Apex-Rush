@@ -995,11 +995,40 @@ void RunCircle(Rig& rig, MetricSink& sink) {
         const float radiusMeas = yawRadPerS > 1e-5f ? speedAvg / yawRadPerS : 1e4f;
 
         const std::string tag = std::string("Circle.") + level.label + ".";
+        const float betaDeg = MeanSigned(f, i0, i1, [](const Frame& x) { return x.betaDeg; });
         sink.Add(tag + "ayG", ayG);
         sink.Add(tag + "steerDeg", steerDeg);
-        sink.Add(tag + "betaDeg",
-                 MeanSigned(f, i0, i1, [](const Frame& x) { return x.betaDeg; }));
+        sink.Add(tag + "betaDeg", betaDeg);
         sink.Add(tag + "radiusErrPct", (radiusMeas - kCircleRadius) / kCircleRadius * 100.f);
+        // 平衡的两条直接观测量（docs/feel-metrics.md §7 T-04 判据 ①②③；门禁在
+        // tools/check_balance.py）。原来的"K 落在 0.5–2"在仓库里没有出处，这两个量有：
+        //
+        // dSlipDeg = 前轴两侧滑移角模的均值 − 后轴的（轮序 0/1 = 前，2/3 = 后，
+        //   与 loadFrac 一致）。正 = 前轴先滑 = 推头。取模的理由同 RearSlipDeg：
+        //   稳态圆周里左右轮的滑移角同号但量级不同，带符号求均值会把两侧差抵消。
+        //   它比 K 好在**不经拟合**：K 是"所需转角对 ay 的斜率"，气动车的下压力随
+        //   ay 变，极限那档（a2p0g 半径误差 5.9%）会把斜率拉低，斜率于是既受配平
+        //   影响又受极限影响；dSlip 直接读"哪一轴先用完摩擦圆"。
+        //
+        // envelopeFrac = 实际前轮转角 / SteerEnvelopeDeg(该档实测车速)。包络本身是
+        //   1.2·L·aMax/v²（rush-engine/src/physics/vehicle_impl.cpp:276），所以这个
+        //   比值同时回答"车还有多少转向余量"与"这一档是不是已经在极限上"。
+        const float slipFront = MeanAbs(f, i0, i1, [](const Frame& x) {
+            return 0.5f * (std::fabs(x.slipDeg[0]) + std::fabs(x.slipDeg[1]));
+        });
+        const float slipRear = MeanAbs(f, i0, i1, [](const Frame& x) {
+            return 0.5f * (std::fabs(x.slipDeg[2]) + std::fabs(x.slipDeg[3]));
+        });
+        // 包络按**本档实测车速**取，与 steerDeg 的窗口同一个（分子分母同一时刻）。
+        const float envelopeDeg = d.car().SteerEnvelopeDeg(speedAvg);
+        sink.Add(tag + "dSlipDeg", slipFront - slipRear);
+        sink.Add(tag + "envelopeFrac", steerDeg / std::max(1e-3f, envelopeDeg));
+        std::printf("[feel]   %s: beta %+.4f deg, slip F/R %.4f/%.4f -> dSlip %+.4f deg, "
+                    "steer %.4f / envelope %.4f deg\n",
+                    level.label, static_cast<double>(betaDeg),
+                    static_cast<double>(slipFront), static_cast<double>(slipRear),
+                    static_cast<double>(slipFront - slipRear), static_cast<double>(steerDeg),
+                    static_cast<double>(envelopeDeg));
         if (level.ayG >= 1.f) {
             float meanLoad[4] = {0.f, 0.f, 0.f, 0.f};
             float totalLoad = 0.f;
