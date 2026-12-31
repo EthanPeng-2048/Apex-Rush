@@ -251,6 +251,26 @@ def check_hygiene():
     print("      changed:", (out.strip().splitlines() or ["(clean)"])[-1][:110])
 
 
+def check_doc_numbers():
+    """文档里引用的手感数字必须等于基线 JSON（tools/check_doc_numbers.py）。
+
+    历史：`docs/feel-metrics.md` §5.2 曾长期写着 K = 0.412 / 制动 24.63 m /
+    峰值侧偏 1.470°，而基线早已是 0.367 / 23.40 / 3.78 —— 三个数字同出一份 JSON，
+    被手抄进文档后各自漂移，谁照旧表调物理就是在打一个不存在的靶子。
+    这是 AP-01 在文档层的同一种病：同一个量只许有一处定义。
+    """
+    script = os.path.join(REPO, "tools", "check_doc_numbers.py")
+    rc, out = run([sys.executable, script, "--with-engine"])
+    fails = re.findall(r"^\[(?:FAIL|\?)\].*$", out, re.M)
+    note("doc numbers vs baseline", rc == 0 and not fails,
+         f"{len(fails)} 条不一致" if fails else "文档引用的数逐字等于基线")
+    for f in fails[:8]:
+        print("      " + f.strip())
+    # AP-09：判别力随门一起自证（把每条声明的值改 1%，必须全部报警）。
+    rc, out = run([sys.executable, script, "--self-test"])
+    note("doc numbers self-test", rc == 0, out.strip().splitlines()[-1][:90] if out else "")
+
+
 def main():
     quick = "--quick" in sys.argv
     if not quick:
@@ -262,6 +282,7 @@ def main():
     check_lapsim()
     check_lapsim_script()
     check_feel()
+    check_doc_numbers()
     check_selftests()
     check_visuals(quick)
     check_hygiene()
