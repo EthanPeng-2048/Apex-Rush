@@ -1,4 +1,5 @@
 #pragma once
+#include <rush/core/WheelAxes.h>
 
 // R-01/R-02 需要的两个引擎查询（docs/rules-v3.md §1.2 第 1、2 条）。
 //
@@ -23,8 +24,11 @@ import rush.engine.track;
 
 namespace apex::rules {
 
-// 轮心顺序与引擎一致：FL, FR, RL, RR（vehicle_impl.cpp:928-934 的硬点表）。
-enum WheelCorner : int { kFl = 0, kFr = 1, kRl = 2, kRr = 3 };
+// 与引擎共用轮位。车手左侧为 +X。
+enum WheelCorner : int {
+    kFl = wheel::kFrontPlusX, kFr = wheel::kFrontMinusX,
+    kRl = wheel::kRearPlusX, kRr = wheel::kRearMinusX
+};
 
 // 走廊弧长处的中线与横向基（与 TrackCorridor::samples 同一批样品、同一插值）。
 struct TrackFrame {
@@ -47,10 +51,8 @@ float LateralAt(const Track& track, int corridorId, float distance, const Vec3& 
 // 前轴 +wheelbase/2、后轴 −wheelbase/2、左右 ±trackWidth/2，局部 +Z 向前。
 std::array<Vec3, 4> WheelHubs(const Transform& chassis, float wheelbase, float trackWidth);
 
-// 四轮出界判据（R-01）。白线外沿 = BandsAt 的 lateral[3]（左，负）/ lateral[7]
-// （右，正）；`+lateral` 的几何定义是 Cross(up, forward)，所以**负 = 车手左侧**
-// （profile.cpp:117-121：b4 = −halfWidthL、b3 = b4 − lineWidth）。
-// 严格不等式，没有米级 epsilon（AP-03）。
+// 白线外沿按车手方向命名。+lateral = Cross(up, forward)，左边界为
+// lateral[7]，右边界为 lateral[3]。严格不等式（AP-03）。
 struct WheelOutside {
     float lateral[4] = {};
     float distance[4] = {};
@@ -64,10 +66,10 @@ struct WheelOutside {
         return (outLeft[kFl] && outLeft[kFr] && outLeft[kRl] && outLeft[kRr]) ||
                (outRight[kFl] && outRight[kFr] && outRight[kRl] && outRight[kRr]);
     }
-    // 出界侧：−1 左 / +1 右 / 0 没出界。
+    // 出界侧：−1 右 / +1 左 / 0 没出界。
     int side() const {
-        if (outLeft[kFl] && outLeft[kFr] && outLeft[kRl] && outLeft[kRr]) return -1;
-        if (outRight[kFl] && outRight[kFr] && outRight[kRl] && outRight[kRr]) return 1;
+        if (outLeft[kFl] && outLeft[kFr] && outLeft[kRl] && outLeft[kRr]) return 1;
+        if (outRight[kFl] && outRight[kFr] && outRight[kRl] && outRight[kRr]) return -1;
         return 0;
     }
 };
@@ -77,15 +79,10 @@ struct WheelOutside {
 WheelOutside WheelsOutside(const Track& track, int corridorId, const std::array<Vec3, 4>& hubs,
                            float carDistance);
 
-// 带符号的曲率。**注意**：`Track::CurvatureAt` 是**无符号**的
-// （track_model.cpp:349-363：acos(f0·f1)/local，恒 ≥ 0），所以 rules-v3 §R-02 的
-// `curvSign = sign(CurvatureAt(d))` 照抄会把每个弯都判成"内侧 = +1"。这里自己求
-// 水平转向方向：Cross(forward_prev, forward_next).y > 0 = 向右转（= 向 +lateral
-// 一侧转，因为 right = Cross(up, forward)），返回值符号与 CurvatureAt 的量级相乘，
-// 所以 |SignedCurvatureAt| == CurvatureAt。
+// 方向来自 Track 的统一曲率接口，正为车手左弯。
 float SignedCurvatureAt(const Track& track, int corridorId, float distance);
 
-// 弯心在横向的哪一侧：+1 = 正 lateral（右），−1 = 负（左）。
+// 弯心在横向的哪一侧：+1 = 正 lateral（左），−1 = 负（右）。
 int InsideSide(float signedCurvature);
 
 // 环形归约差值：把 (a − b) 折到 (−len/2, +len/2]。

@@ -1715,7 +1715,7 @@ int RunFeelSuite(IPhysicsWorld& world, const Config& config, const std::string& 
     // 共用它，语义不能动）。手感基线要求"世界 + 车"成对，所以这里用 MakeFeelWorld()
     // 现造一份，步长也显式给成 1/240。底层那份因此不用——是故意换掉，不是漏了。
     (void)world;
-    TestWorld test = MakeFeelWorld(SeasonCarParams(config), kDt);
+    TestWorld test = MakeFeelWorld(SeasonCarParams(config, kDt), kDt);
     std::printf("[feel] fixed step 1/240 s; assists/first-party params as shipped\n");
     if (hz != 240) {
         std::printf("[feel] WARN config physics.hz = %d, but the harness world is built at "

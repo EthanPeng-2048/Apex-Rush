@@ -34,7 +34,7 @@ TestWorld MakeFeelWorld(const VehicleParams& car, float stepDt = 1.f / 240.f);
 // 玩家这一季**实际开的那台车**：与游戏同一条链路（VehicleParamsForSeason 读
 // assets/cars/<season>.csv，系统位按赛季闸门拼），不引入任何新的默认值。
 // 链路见 src/game/Game.cpp:274-318。APEX_FEEL_SEASON=2025|2026 可覆盖配置。
-VehicleParams SeasonCarParams(const Config& config);
+VehicleParams SeasonCarParams(const Config& config, float dt);
 
 // --- physics_tests.cpp -------------------------------------------------------
 int RunFlatStabilityTest(IPhysicsWorld& world);

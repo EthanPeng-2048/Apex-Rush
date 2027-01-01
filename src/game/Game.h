@@ -269,6 +269,7 @@ private:
         std::string mapName;
         float fixedDt = 1.f / 240.f;
         int carCount = 4;
+        bool autopilot = false;
         // LAN grid: the frozen roster (empty offline). When set, cars are built
         // from seats instead of `carCount` synthetic AI entries, and `lanClient`
         // spawns only the local player's car.

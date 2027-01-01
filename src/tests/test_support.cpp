@@ -11,6 +11,7 @@ import rush.engine.core;
 
 #include "audio/MiniaudioAudio.h"
 #include "game/AssistLevels.h"
+#include "game/PlayerControls.h"
 #include "game/Game.h"
 #include "game/ScriptedInput.h"
 #include "game/net/Rc1Cars.h"
@@ -47,7 +48,7 @@ TestWorld MakeFeelWorld(const VehicleParams& car, float stepDt) {
 //      再由 VehicleParamsForSeason() 读 assets/cars/<season>.csv；
 //   2. 系统位由四个赛季闸门拼（Game.cpp:314-318）。
 // 少了第 2 步，2026 车会带着 2025 的 Drs 位、没有 Ers/ActiveAero，就不是同一台车了。
-VehicleParams SeasonCarParams(const Config& config) {
+VehicleParams SeasonCarParams(const Config& config, float dt) {
     Config cfg = config;   // 覆盖只作用于本地副本，不动调用方的配置
     if (const char* overrideSeason = std::getenv("APEX_FEEL_SEASON")) {
         const bool want2026 = std::strcmp(overrideSeason, "2026") == 0;
@@ -62,6 +63,7 @@ VehicleParams SeasonCarParams(const Config& config) {
     const bool overtake = cfg.GetBool("season", "overtake", false);
     const std::string season = activeAero ? "2026" : "2025";
     VehicleParams params = VehicleParamsForSeason(season, VehicleParams{});
+    TunePlayerControls(params.controls, dt);
 
     params.capabilities = 0u;
     if (cfg.GetBool("season", "drs", true)) params.capabilities |= VehicleCapability::Drs;
@@ -104,6 +106,11 @@ VehicleParams SeasonCarParams(const Config& config) {
             std::printf("[car-data] feel: APEX_FEEL_ARB_R=%g -> kArbR %.0f N/m\n",
                         static_cast<double>(k), static_cast<double>(params.suspension.kArbR));
         }
+    }
+    // Test-only negative control: loss of rear grip, independent of roll stiffness.
+    if (const char* rear = std::getenv("APEX_FEEL_REAR_GRIP")) {
+        const float factor = std::strtof(rear, nullptr);
+        if (factor > 0.f) params.rearTire.D0 *= factor;
     }
     params.assists.absLevel = ParseAssistLevel(cfg, "abs", DefaultAssistLevel("abs"));
     params.assists.tcLevel = ParseAssistLevel(cfg, "tc", DefaultAssistLevel("tc"));

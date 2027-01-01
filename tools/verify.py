@@ -183,7 +183,7 @@ def check_balance():
     1.5 g 为正 ③ 转向包络余量 ≥15%），阈值推导写在新工具的模块 docstring 里。
 
     判据只读 `--feel` 的 JSON，不碰物理；`--self-test` 是同一条 AP-09 自证：
-    后防倾杆放大 20 倍（真实过度转向）必须让 ① ② 变红，合成合法读数必须全绿。
+    后防倾杆放大 20 倍检查轮荷转移，后胎抓地下降检查过度转向与失稳。
     """
     script = os.path.join(REPO, "tools", "check_balance.py")
     rc, out = run([sys.executable, script])

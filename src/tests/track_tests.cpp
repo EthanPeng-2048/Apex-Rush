@@ -403,11 +403,11 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
                 if (m < 0 || static_cast<size_t>(m) >= mats.size()) continue;
                 if (mats[static_cast<size_t>(m)].surface != SurfaceClass::Road) continue;
                 const bool quadLeft = 0.5f * (cp.lateral[q] + cp.lateral[q + 1]) < 0.f;
-                if (quadLeft != strip.left) continue;
+                if (quadLeft == strip.left) continue;
                 road = std::max(road, std::max(std::fabs(cp.lateral[q]),
                                                std::fabs(cp.lateral[q + 1])));
             }
-            const float edge = strip.left ? cp.lateral[0] : cp.lateral[kBandBoundaryCount - 1];
+            const float edge = !strip.left ? cp.lateral[0] : cp.lateral[kBandBoundaryCount - 1];
             const float inner = std::fabs(edge) + strip.OffsetAt(c, c.samples[k].distance);
             ++wallSamples;
             if (inner + 1e-3f < road) ++wallOverRoad;
@@ -424,7 +424,7 @@ int RunProfileFieldTest(IPhysicsWorld& world, const Config& config) {
         for (int side = 0; side < 2; ++side) {
             std::vector<std::pair<std::pair<float, float>, const WallStrip*>> seg;
             for (const WallStrip& strip : track.Walls()) {
-                if (strip.corridor != ci || (strip.left ? 0 : 1) != side) continue;
+                if (strip.corridor != ci || (!strip.left ? 0 : 1) != side) continue;
                 if (strip.wall < 0 || static_cast<size_t>(strip.wall) >= map.walls.size()) continue;
                 const WallSegment& w = map.walls[static_cast<size_t>(strip.wall)];
                 seg.push_back({{w.u0, w.u1}, &strip});
@@ -1710,7 +1710,7 @@ int RunTerrainCoverTest(IPhysicsWorld& world, const Config& config) {
             const Vec3 center = track.PositionAt(ci, d);
             const Vec3 right = Normalize(Cross(up, track.ForwardAt(ci, d)));
             for (int side = 0; side < 2; ++side) {
-                const float edgeLat = track.EdgeLateralAt(ci, d, side == 0);
+                const float edgeLat = track.EdgeLateralAt(ci, d, side == 1);
                 const ProfileHit edge = track.ProfileAt(ci, d, edgeLat);
                 if (!edge.inside) continue;
                 // 探针放在外沿外 1.0 m：外沿本身是按插值剖面算的，而地形按离散
@@ -2621,8 +2621,8 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
         const Vec3 midRight = Normalize(Cross(up, track.ForwardAt(0, midMain)));
         const float pitCentreLat =
             Dot(track.PositionAt(pitId, 0.5f * pit.length) - track.PositionAt(0, midMain), midRight);
-        const bool pitOnRight = pitCentreLat > 0.f;
-        const int pitInnerEdge = pitOnRight ? 0 : kBandBoundaryCount - 1;
+        const bool pitOnLeft = pitCentreLat > 0.f;
+        const int pitInnerEdge = pitOnLeft ? 0 : kBandBoundaryCount - 1;
         for (size_t i = 0; i < pit.samples.size(); i += 3) {
             const float d = pit.samples[i].distance;
             const CrossProfile cp = track.BandsAt(pitId, d);
@@ -2634,9 +2634,9 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
             const float mainD = track.ProjectDistance(0, p);
             const Vec3 mainRight = Normalize(Cross(up, track.ForwardAt(0, mainD)));
             const float mainLat = Dot(p - track.PositionAt(0, mainD), mainRight);
-            const float mainEdge = track.EdgeLateralAt(0, mainD, !pitOnRight);
+            const float mainEdge = track.EdgeLateralAt(0, mainD, pitOnLeft);
             const ProfileHit mainHit = track.ProfileAt(0, mainD, mainLat);
-            const float lateralGap = pitOnRight ? (mainEdge - mainLat) : (mainLat - mainEdge);
+            const float lateralGap = pitOnLeft ? (mainEdge - mainLat) : (mainLat - mainEdge);
             const float heightGap = std::fabs(pitEdge.height - mainHit.height);
             ++seamChecked;
             if (lateralGap < -0.01f || lateralGap > 0.12f || heightGap > 0.06f) {
@@ -2647,7 +2647,7 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
                     std::printf("[info] pit seam deviates: d=%.1f latGap=%.3f heightGap=%.3f "
                                 "pitLat=%.2f mainEdge=%.2f mainD=%.1f side=%s\n",
                                 d, lateralGap, heightGap, lat, mainEdge, mainD,
-                                pitOnRight ? "right" : "left");
+                                pitOnLeft ? "left" : "right");
                 }
             }
         }
@@ -2923,9 +2923,9 @@ int RunLapLineTest(IPhysicsWorld& world) {
     main.profile.push_back(key);
     // Reuse the offset timing-line fixture to prove zones are relative
     // to the corridor origin, without changing the opposite shoulder.
-    main.profile.front().params.runoffOuterL = 3.f;
+    main.profile.front().params.runoffOuterL = 4.f;
     main.profile.front().params.runoffOuterR = 3.f;
-    main.zones.push_back({ZoneKind::RunoffRight, .20f, .40f, 4}); // grass over gravel
+    main.zones.push_back({ZoneKind::RunoffLeft, .20f, .40f, 4}); // grass over gravel
     main.lapLine = 300.f;   // ← 线不在原点：300 不是 0 的整数倍，取模也不会归零
     map.corridors.push_back(main);
 
@@ -2955,6 +2955,9 @@ int RunLapLineTest(IPhysicsWorld& world) {
 
     const auto trap = track.BandsAt(0, .30f*L);
     const auto outside = track.BandsAt(0, .60f*L);
+    check(track.EdgeLateralAt(0, .30f*L, true) > -track.EdgeLateralAt(0, .30f*L, false),
+          "profile: wider driver left shoulder is positive lateral",
+          track.EdgeLateralAt(0, .30f*L, true), 10.f);
     check(trap.material[kBandCount-1] == 4 && trap.material[0] == 5 &&
               outside.material[kBandCount-1] == 5,
           "runoff: material survives the round trip on one side and interval only",

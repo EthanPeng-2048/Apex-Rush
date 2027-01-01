@@ -1,6 +1,7 @@
 #include "game/Game.h"
 
 #include "game/AssistLevels.h"
+#include "game/PlayerControls.h"
 
 #include <algorithm>
 #include <vector>
@@ -270,8 +271,9 @@ void Game::SpawnRacersInto(std::vector<Racer>& out, const Track& track, IPhysics
         racer.isPlayer = (racer.seat == cfg.localSeat);
 
         VehicleParams params = seasonParams;
-        if (racer.isPlayer) {
-            // Difficulty assists only apply to the player's car.
+        // Every LAN peer must simulate each human seat with the same controls.
+        if (racer.isPlayer || seatEntry) {
+            if (seatEntry || !cfg.autopilot) TunePlayerControls(params.controls, cfg.fixedDt);
             params.assists.absLevel = cfg.absLevel;
             params.assists.tcLevel = cfg.tcLevel;
             params.assists.escLevel = cfg.escLevel;
@@ -437,6 +439,7 @@ void Game::BuildRuleFrame(bool countdown, float secondsToGreen, rules::Frame& ou
 Game::RaceBuildConfig Game::MakeRaceBuildConfig() {
     RaceBuildConfig cfg;
     cfg.mapName = mapName_;
+    cfg.autopilot = config_.GetBool("race", "autopilot", false);
     cfg.fixedDt = fixedDt_;
 
     cfg.carCount = std::clamp(config_.GetInt("race", "cars", 4), 1, 120);

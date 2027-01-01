@@ -37,10 +37,10 @@ void Info(const char* fmt, Args... args) {
 // **合成夹具**上：几何是我自己给的，所以"哪边是弯心"这种事实**由构造决定**，
 // 不靠被测代码自证。
 
-// 一段圆弧：半径 R，从 θ=0 扫到 90°。`toRight` 决定向 +X 还是 −X 转。
-// θ=0 处切线 = +Z；toRight 时圆心在 +X 一侧（= right 一侧），所以**内侧 = 正
+// 一段圆弧：半径 R，从 θ=0 扫到 90°。`toLeft` 决定向 +X 还是 −X 转。
+// θ=0 处切线 = +Z；toLeft 时圆心在 +X 一侧（车手左侧），所以**内侧 = 正
 // lateral**。这就是 R-02 符号的独立事实来源。
-MapData MakeArcMap(bool toRight, float radius = 120.f) {
+MapData MakeArcMap(bool toLeft, float radius = 120.f) {
     MapData map;
     map.materials = DefaultMaterials();
     ProfileKey key;
@@ -57,7 +57,7 @@ MapData MakeArcMap(bool toRight, float radius = 120.f) {
     main.name = "main";
     main.closed = false;
     main.terrainBlend = false;
-    const float sign = toRight ? 1.f : -1.f;
+    const float sign = toLeft ? 1.f : -1.f;
     for (int i = 0; i <= 10; ++i) {
         const float th = (3.14159265f / 2.f) * (static_cast<float>(i) / 10.f);
         CorridorPoint p;
@@ -258,7 +258,7 @@ void DumpFixture(const char* what, const Track& track) {
 // =========================================================== R-01 四轮出界 ==
 //
 // 判别力：① 四轮在外 → 判 ② 三轮在外 → 不判 ③ 四轮在线内 → 不判
-// ④ 右侧镜像同 ① ⑤ 只漂 0.14 s（< offtrack_min_s）→ 不判（去抖确实在跑）
+// ④ 左侧镜像同 ① ⑤ 只漂 0.14 s（< offtrack_min_s）→ 不判（去抖确实在跑）
 int RunRulesOffTrackTest(IPhysicsWorld& world, const Config& config) {
     g_fail = 0;
     const std::string mapName = config.GetString("race", "map", "test_circuit");
@@ -280,26 +280,26 @@ int RunRulesOffTrackTest(IPhysicsWorld& world, const Config& config) {
         return sys;
     };
 
-    // ① 四轮在外 → 判 ② 三轮在外 → 不判 ③ 四轮在线内 → 不判 ④ 右侧镜像同 ①
+    // ① 四轮在外 → 判 ② 三轮在外 → 不判 ③ 四轮在线内 → 不判 ④ 左侧镜像同 ①
     float lat4 = 0.f;
     float lat3 = 0.f;
     float lat0 = 0.f;
-    float lat4r = 0.f;
+    float lat4l = 0.f;
     const bool found4 = FindLateral(track, 0, d, 0.f, 4, -1.f, &lat4);
     const bool found3 = FindLateral(track, 0, d, 45.f, 3, -1.f, &lat3);
     const bool found0 = FindLateral(track, 0, d, 0.f, 0, -1.f, &lat0);
-    const bool found4r = FindLateral(track, 0, d, 0.f, 4, 1.f, &lat4r);
-    Check(found4 && found3 && found0 && found4r,
+    const bool found4l = FindLateral(track, 0, d, 0.f, 4, 1.f, &lat4l);
+    Check(found4 && found3 && found0 && found4l,
           "rules: the fixture can place 4/3/0 wheels outside (the placement is real)",
           (found4 ? 1.f : 0.f) + (found3 ? 2.f : 0.f) + (found0 ? 4.f : 0.f) +
-              (found4r ? 8.f : 0.f),
+              (found4l ? 8.f : 0.f),
           15.f);
 
     const RuleSystem four = run(lat4, 4);
     const RuleSystem three = run(lat3, 4, 45.f);   // 三轮在外的姿态是斜着的，必须同一个姿态
     const RuleSystem zero = run(lat0, 4);
-    Info("off-track: lat(4 out)=%.2f lat(3 out)=%.2f lat(0 out)=%.2f lat(4 out, right)=%.2f", lat4,
-         lat3, lat0, lat4r);
+    Info("off-track: lat(4 out)=%.2f lat(3 out)=%.2f lat(0 out)=%.2f lat(4 out, left)=%.2f", lat4,
+         lat3, lat0, lat4l);
     Check(four.Car(0).offPhase == OffPhase::Off, "rules: four wheels past the line is off-track",
           static_cast<float>(four.Car(0).offPhase), static_cast<float>(OffPhase::Off));
     Check(three.Car(0).offPhase != OffPhase::Off,
@@ -308,11 +308,11 @@ int RunRulesOffTrackTest(IPhysicsWorld& world, const Config& config) {
     Check(zero.Car(0).offPhase == OffPhase::OnTrack, "rules: four wheels inside the line is clean",
           static_cast<float>(zero.Car(0).offPhase), static_cast<float>(OffPhase::OnTrack));
 
-    // 右侧镜像：白线是剖面 lateral[7]，符号搞反会让整条判定镜像。
-    const RuleSystem fourRight = run(lat4r, 4);
-    Check(fourRight.Car(0).offPhase == OffPhase::Off,
-          "rules: the right-hand line is judged too (sign convention holds)",
-          static_cast<float>(fourRight.Car(0).offPhase), static_cast<float>(OffPhase::Off));
+    // 左侧镜像：白线是剖面 lateral[7]，符号搞反会让整条判定镜像。
+    const RuleSystem fourLeft = run(lat4l, 4);
+    Check(fourLeft.Car(0).offPhase == OffPhase::Off,
+          "rules: the left-hand line is judged too (sign convention holds)",
+          static_cast<float>(fourLeft.Car(0).offPhase), static_cast<float>(OffPhase::Off));
 
     // 去抖：只在外 0.10 s（2 个判定周期）→ 不能进入 Off。
     const RuleSystem brief = run(lat4, 2);
@@ -327,22 +327,22 @@ int RunRulesCutTest(IPhysicsWorld& world, const Config& config) {
     (void)config;
     g_fail = 0;
     // ---- 符号自证：合成右弯/左弯，内侧由构造给定，不看被测代码 ----
-    Fixture right;
-    right.map = MakeArcMap(true);
-    right.Build(world);
     Fixture left;
-    left.map = MakeArcMap(false);
+    left.map = MakeArcMap(true);
     left.Build(world);
-    const float dMid = 0.5f * right.track.CorridorAt(0).length;
-    const float curvRight = SignedCurvatureAt(right.track, 0, dMid);
+    Fixture right;
+    right.map = MakeArcMap(false);
+    right.Build(world);
+    const float dMid = 0.5f * left.track.CorridorAt(0).length;
     const float curvLeft = SignedCurvatureAt(left.track, 0, dMid);
-    Info("cut: signed curvature right=%.5f left=%.5f", curvRight, curvLeft);
-    Check(curvRight > 0.f, "rules: a bend toward +lateral is a right-hand corner (positive)",
-          curvRight, 0.05f);
-    Check(curvLeft < 0.f, "rules: the mirrored bend is a left-hand corner (negative)", curvLeft,
+    const float curvRight = SignedCurvatureAt(right.track, 0, dMid);
+    Info("cut: signed curvature left=%.5f right=%.5f", curvLeft, curvRight);
+    Check(curvLeft > 0.f, "rules: a bend toward +lateral is a left-hand corner (positive)",
+          curvLeft, 0.05f);
+    Check(curvRight < 0.f, "rules: the mirrored bend is a right-hand corner (negative)", curvRight,
           -0.05f);
-    Check(InsideSide(curvRight) == 1, "rules: the inside of a right-hand corner is +lateral",
-          static_cast<float>(InsideSide(curvRight)), 1.f);
+    Check(InsideSide(curvLeft) == 1, "rules: the inside of a left-hand corner is +lateral",
+          static_cast<float>(InsideSide(curvLeft)), 1.f);
 
     // ---- 20 m 内侧出界 → cut（arc ≈ 20）----
     // 轨迹：3 个采样在同一点（过 offtrack_min_s 去抖），再沿弧长推进 10 步 × 2 m，
@@ -364,8 +364,8 @@ int RunRulesCutTest(IPhysicsWorld& world, const Config& config) {
     };
 
     RuleSystem inside;
-    ConfigureFixture(inside, right.track, DefaultRuleLimits(), 1);
-    driveSegment(inside, right.track, 40.f, 9.f, 20.f, 10);   // +lateral = 内侧
+    ConfigureFixture(inside, left.track, DefaultRuleLimits(), 1);
+    driveSegment(inside, left.track, 40.f, 9.f, 20.f, 10);   // +lateral = 内侧
     const std::vector<PenaltyEvent> inEvents = inside.DrainEvents();
     Check(HasEvent(inEvents, 0, PenaltyKind::LapInvalid),
           "rules: cutting the inside earns the arc it skipped",
@@ -378,8 +378,8 @@ int RunRulesCutTest(IPhysicsWorld& world, const Config& config) {
 
     // ---- 外侧出界 20 m → 不判（同样四轮在外，只是不在弯心那一侧）----
     RuleSystem outside;
-    ConfigureFixture(outside, right.track, DefaultRuleLimits(), 1);
-    driveSegment(outside, right.track, 40.f, -9.f, 20.f, 10);
+    ConfigureFixture(outside, left.track, DefaultRuleLimits(), 1);
+    driveSegment(outside, left.track, 40.f, -9.f, 20.f, 10);
     const std::vector<PenaltyEvent> outEvents = outside.DrainEvents();
     Check(!HasEvent(outEvents, 0, PenaltyKind::LapInvalid),
           "rules: running wide on the outside is not a cut",
@@ -387,8 +387,8 @@ int RunRulesCutTest(IPhysicsWorld& world, const Config& config) {
 
     // ---- 内侧 1.5 m（< cut_gain_min_m）→ 不判 ----
     RuleSystem small;
-    ConfigureFixture(small, right.track, DefaultRuleLimits(), 1);
-    driveSegment(small, right.track, 40.f, 9.f, 1.5f, 3);
+    ConfigureFixture(small, left.track, DefaultRuleLimits(), 1);
+    driveSegment(small, left.track, 40.f, 9.f, 1.5f, 3);
     Check(!HasEvent(small.DrainEvents(), 0, PenaltyKind::LapInvalid),
           "rules: a 1.5 m inner excursion is below cut_gain_min_m", 1.5f, 2.f);
 
@@ -396,16 +396,16 @@ int RunRulesCutTest(IPhysicsWorld& world, const Config& config) {
     RuleLimits loose = DefaultRuleLimits();
     loose.cutGainMinM = 0.5f;
     RuleSystem smallLoose;
-    ConfigureFixture(smallLoose, right.track, loose, 1);
-    driveSegment(smallLoose, right.track, 40.f, 9.f, 1.5f, 3);
+    ConfigureFixture(smallLoose, left.track, loose, 1);
+    driveSegment(smallLoose, left.track, 40.f, 9.f, 1.5f, 3);
     Check(HasEvent(smallLoose.DrainEvents(), 0, PenaltyKind::LapInvalid),
           "rules: cut_gain_min_m really drives the threshold (0.5 m -> judged)", 0.5f, 1.f);
 
-    // ---- 左弯镜像：同侧的 −lateral 出界必须判 ----
-    RuleSystem leftInside;
-    ConfigureFixture(leftInside, left.track, DefaultRuleLimits(), 1);
-    driveSegment(leftInside, left.track, 40.f, -9.f, 20.f, 10);
-    Check(HasEvent(leftInside.DrainEvents(), 0, PenaltyKind::LapInvalid),
+    // ---- 右弯镜像：同侧的 −lateral 出界必须判 ----
+    RuleSystem rightInside;
+    ConfigureFixture(rightInside, right.track, DefaultRuleLimits(), 1);
+    driveSegment(rightInside, right.track, 40.f, -9.f, 20.f, 10);
+    Check(HasEvent(rightInside.DrainEvents(), 0, PenaltyKind::LapInvalid),
           "rules: the mirrored corner judges its own inside", 0.f, 1.f);
     return g_fail;
 }

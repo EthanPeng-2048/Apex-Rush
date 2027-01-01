@@ -20,6 +20,7 @@ import rush.engine.core;
 
 #include "audio/MiniaudioAudio.h"
 #include "game/Game.h"
+#include "game/PlayerControls.h"
 #include "game/ScriptedInput.h"
 #include "game/net/Rc1Cars.h"
 #include "game/rules/RuleGates.h"
@@ -155,6 +156,57 @@ int RunAIDifficultyIsolationTest() {
           static_cast<float>(aiParams.controls.steerLevel), 2.f);
     check(aiParams.assists.escLevel == AssistLevel::Full, "diff: ai esc assist fixed",
           static_cast<float>(aiParams.assists.escLevel), 2.f);
+
+    check(playerParams.controls.steerTauWindBase > aiParams.controls.steerTauWindBase,
+          "keyboard: human rack calibration active", playerParams.controls.steerTauWindBase, 0.2f);
+
+    for (const char* season : {"2025", "2026"}) {
+        const VehicleParams car = VehicleParamsForSeason(season, VehicleParams{});
+        for (int hz : {120, 240, 480}) {
+            CarFrame frame{};
+            frame.dt = 1.f / hz;
+            auto tuning = car.controls;
+            TunePlayerControls(tuning, frame.dt);
+            tuning.steerLevel = AssistLevel::Off;
+            DriverControls controls;
+            controls.Init(tuning);
+            CarInput keys{};
+            keys.steer = keys.throttle = 1.f;
+            auto advance = [&](int ticks) {
+                while (--ticks > 0) controls.Process(keys, frame, car);
+                return controls.Process(keys, frame, car);
+            };
+            const auto tap = advance(hz / 20);
+            const float lowLock = SteerEnvelopeDeg(car, 0.f) * kDegToRad;
+            const float fraction = -tap.steer / lowLock;
+            check(fraction > 0.20f && fraction <= 0.251f,
+                  "keyboard: 50ms parking tap", fraction, 0.25f);
+            check(tap.throttle > 0.3f && tap.throttle < 0.4f,
+                  "keyboard: 50ms throttle blip", tap.throttle, 0.37f);
+            const auto held = advance(hz / 5);
+            check(std::fabs(held.throttle - 0.9f) < 1e-4f &&
+                      std::fabs(held.steer + lowLock) < 1e-5f,
+                  "keyboard: full rack and 90% throttle at 250ms", held.throttle, 0.9f);
+            keys = {};
+            keys.brake = 1.f;
+            const auto lift = advance(hz / 8);
+            check(std::fabs(lift.brake - 0.9f) < 1e-4f && lift.steer == 0.f &&
+                      lift.throttle < 0.3f, "keyboard: lift and brake", lift.brake, 0.9f);
+
+            frame.speed = frame.forwardSpeed = 70.f;
+            const float lock = SteerEnvelopeDeg(car, frame.speed) * kDegToRad;
+            keys = {};
+            keys.steer = 1.f;
+            const float fast = -advance(hz / 20).steer / lock;
+            check(lock < lowLock && fast > 0.12f && fast < 0.16f,
+                  "keyboard: 50ms high speed tap", fast, 0.14f);
+            const auto full = advance(hz / 2);
+            keys.steer = -1.f;
+            const float reverse = advance(hz / 8).steer / lock;
+            check(std::fabs(full.steer + lock) < 1e-5f && reverse > 0.f && reverse < 0.1f,
+                  "keyboard: full lock then reverse through centre", reverse, 0.056f);
+        }
+    }
 
     const Track& track = game.GetTrack();
     const float d0 = track.ProjectDistance(game.Racers()[1].vehicle.State().transform.position);
