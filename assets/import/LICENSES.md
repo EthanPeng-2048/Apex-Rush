@@ -39,9 +39,9 @@ Editorial Use 或授权不明的模型**一律不收**。
 
 ## 署名文本（CC BY 4.0 要求，可直接粘进游戏 credits）
 
-> "2022-2025 Formula 1 car" by Granty231 — https://sketchfab.com/3d-models/2022-2025-formula-1-car-3c052943c5744675bee3a2950a728b17 — licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Modified: re-exported via glTF, rescaled and re-oriented for in-game use.
+> "2022-2025 Formula 1 car" by Granty231 — https://sketchfab.com/3d-models/2022-2025-formula-1-car-3c052943c5744675bee3a2950a728b17 — licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Modified: re-exported via glTF, rescaled and re-oriented for in-game use. Added team materials, normal maps, baked occlusion, driver and cockpit geometry, wheel and aero articulation.
 >
-> "F1 2026 Release Car" by Nimaxo — https://sketchfab.com/3d-models/f1-2026-release-car-outdatedinaccurate-b5c4f3ef041345c68b8e918190d32a9c — licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Modified: re-exported via glTF, rescaled and re-oriented for in-game use.
+> "F1 2026 Release Car" by Nimaxo — https://sketchfab.com/3d-models/f1-2026-release-car-outdatedinaccurate-b5c4f3ef041345c68b8e918190d32a9c — licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Modified: re-exported via glTF, rescaled and re-oriented for in-game use. Added team materials, normal maps, baked occlusion, driver and cockpit geometry, wheel and aero articulation.
 
 CC BY 4.0 三件事必须做：**署名作者**、**给出授权链接**、**说明做过修改**（缩放/转向/重导出即为修改）。
 

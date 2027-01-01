@@ -575,8 +575,18 @@ def build_tyre_wall(m: Mesh) -> None:
     for r in range(rows):
         for c in range(cols):
             x = (c - (cols - 1) / 2) * pitch
-            m.add(cylinder(x, 0.0, radius, r * 0.36, r * 0.36 + row_h,
-                           segments=12, phase=r * 0.35 + c * 0.2), "sic_tyre")
+            # Revolve a closed cross section with an open hub and rounded shoulders.
+            section = [(0.18, 0), (0.29, 0), (radius, .045),
+                       (radius, row_h-.045), (.29, row_h), (.18, row_h)]
+            def ring(rad, h):
+                return [(snap(x+rad*math.cos(a*math.pi/8)), snap(r*.36+h),
+                         snap(rad*math.sin(a*math.pi/8))) for a in range(16)]
+            rings = [ring(*v) for v in section]
+            m.add([[lo[i-1],lo[i],hi[i],hi[i-1]]
+                   for lo,hi in zip(rings,rings[1:]+rings[:1]) for i in range(16)], "sic_tyre")
+    for x in (-.33, .33):
+        m.add(box(x-.025, x+.025, .01, 1.07, -.345, .345), "sic_tyre")
+
 
 
 def build_billboard(m: Mesh) -> None:

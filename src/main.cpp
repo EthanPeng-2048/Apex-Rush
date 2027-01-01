@@ -285,6 +285,7 @@ int main(int argc, char** argv) {
     CameraDesc shotCamera;
     bool fixedShot = false;
     int shotFrames = 90;
+    int mountedView = 0;
     const char* dumpPath = nullptr;
     std::string mapOverride;   // --map <name>: 截图/圈速标尺换地图
     bool lapSim = false;             // --lap-sim：圈速标尺（docs/physics-v3.md §4）
@@ -370,6 +371,10 @@ int main(int argc, char** argv) {
             movedTestFlag = argv[i];
         } else if (std::strcmp(argv[i], "--shot") == 0 && i + 1 < argc) {
             shotPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--cockpit") == 0) {
+            mountedView = 2;
+        } else if (std::strcmp(argv[i], "--tcam") == 0) {
+            mountedView = 3;
         } else if (std::strcmp(argv[i], "--shot-camera") == 0 && i + 1 < argc) {
             auto& eye = shotCamera.position;
             auto& at = shotCamera.target;
@@ -428,6 +433,7 @@ int main(int argc, char** argv) {
         !settingsShot) {
         config.SetString("race", "autostart", "true");
     }
+    if (mountedView) config.SetString("video","camera",std::to_string(mountedView));
     if (settingsShot) config.SetString("race", "settings_qa", "true");
     if (!mapOverride.empty()) config.SetString("race", "map", mapOverride);
     if (netAuto) config.SetString("net", "autostart_race", "true");

@@ -4,8 +4,8 @@
 
 | 文件 | 车 | 三角面 | 渲染尺寸（长 × 宽 × 高） |
 |---|---|---|---|
-| `f1_2025.cvb` | 2025 技术规则外观（默认） | 43,570 | 5.300 × 1.909 × 1.018 m |
-| `f1_2026.cvb` | 2026 规则概念车 | 205,876 | 5.300 × 1.933 × 1.178 m |
+| `f1_2025.cvb` | 2025 技术规则外观（默认） | 46,822 | 5.300 × 1.964 × 1.018 m |
+| `f1_2026.cvb` | 2026 规则概念车 | 209,128 | 5.300 × 1.968 × 1.178 m |
 
 源模型在 `assets/import/`（CC BY 4.0，署名与授权见 `assets/import/LICENSES.md`），
 本目录的东西是它们的派生品：**重导出、缩放、转向、并按本项目渲染器的能力重排顶点**。
@@ -23,22 +23,30 @@ python tools/make_car_visuals.py --check    # 只量不写
 
 ## 材质和分块
 
-2025 原件只有纯色材质。工具用车体坐标生成红色双条纹、碳纤维和胎壁细节。
-2026 保留源 UV、涂装和轮组贴图。两车都在离线阶段校正法线变换与镜像绕序，
-按材质和 16 位索引容量拆分。当前分别有 26 和 11 个部件，未增加三角面。
-重烘另需 Pillow、NumPy。引擎也能加载旧版顶点色资产。
+两代车共用红黑涂装、金色细线、碳布和胎面材质。2026 通过原 UV 区分漆面与裸露零件。
+胎面用圆柱投影，胎壁和轮盖用轮心平面投影。车漆微纹、碳布交织、胎壁压印与胎面磨损
+各自形成切线空间法线。车身顶点记录离线天空遮蔽。重烘需要 Pillow、NumPy、SciPy。
+
+当前分别有 40 和 30 个绘制部件。每车新增 3,252 个三角面，包括原创头盔、躯干、
+方向盘、拨片、按钮、手套及衣袖。四轮沿各自悬架行程移动，转向节不随轮胎滚动。
+悬架用每个角的一组近似铰链，衣袖用双连杆逆运动学跟随手腕。两者均为视觉近似。
+默认车型的轴距分别对齐 3.60 和 3.40 m，轮距为 1.58 m。若更改这些参数需同步重新绑定。
+按 C 依次切换跟车、远跟车、驾驶舱、T-cam、车头、环绕。启动时可用
+`--cockpit` 或 `--tcam`。驾驶舱仅隐藏本车头盔，保留 Halo 和方向盘仪表。
+按 F 请求 2025 DRS，按 V 切换 2026 主动翼。视觉翼片按已生效的状态在 160 ms 内切换。
 
 ## 二进制格式 `.cvb`（小端）
 
 ```
 char[4] "CVB1"
-u32 version = 2
+u32 version = 3
 u32 partCount
 u32 wheelCount = 4
 f32 bodyDropRadius, lengthZ, widthX, heightY
 wheelCount × { f32 hubX, hubY, hubZ, radius }
 u32 materialCount
-materialCount × { u32 colorSize, u8 colorPNG[colorSize], u32 armSize, u8 armPNG[armSize] }
+materialCount × { u32 colorSize, u8 colorPNG[colorSize], u32 armSize, u8 armPNG[armSize],
+                  u32 normalSize, u8 normalPNG[normalSize] }
 partCount × { u32 role, u32 vc, u32 ic, u32 materialIndex,
               f32 position[3*vc], f32 normal[3*vc], f32 uv[2*vc],
               u8 color[4*vc], u16 index[ic] }
@@ -46,7 +54,9 @@ partCount × { u32 role, u32 vc, u32 ic, u32 materialIndex,
 
 底色为 sRGB，ARM 三通道依次存放遮蔽、粗糙度和金属度。版本 1 省去材质表、
 材质索引与 UV。role 0 表示车身，1 到 4 分别为左前、右前、左后、右后。
-车轮顶点相对各自轮心存放。
+车轮顶点相对各自轮心存放。版本 2 不含法线图，加载器为它提供平面法线。
+版本 3 的衣袖使用局部 +Z 轴，其余顶点留在车身空间。5–8 是悬架，9–12 是不滚动的轮内件，
+13 是后翼，14 是主动前翼，15 是方向盘及双手，16 是头盔，17 和 18 是前臂与上臂，左右共用。外部视角每车额外绘制 340 个复用三角面。
 
 ## 坐标约定（与 `Vehicle::RenderPose` 一致）
 

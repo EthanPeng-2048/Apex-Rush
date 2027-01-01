@@ -22,6 +22,7 @@ struct AudioState {
     float ersKw = 0.f;        // 部署为正、回收为负
     float lateralG = 0.f;
     int gear = 1;             // 1..N，0 = 倒挡
+    float trackside = 0.f;
     bool lockup = false;      // 有轮子锁死
 };
 

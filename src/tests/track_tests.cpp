@@ -2921,6 +2921,11 @@ int RunLapLineTest(IPhysicsWorld& world) {
         main.points.push_back(p);
     }
     main.profile.push_back(key);
+    // Reuse the offset timing-line fixture to prove zones are relative
+    // to the corridor origin, without changing the opposite shoulder.
+    main.profile.front().params.runoffOuterL = 3.f;
+    main.profile.front().params.runoffOuterR = 3.f;
+    main.zones.push_back({ZoneKind::RunoffRight, .20f, .40f, 4}); // grass over gravel
     main.lapLine = 300.f;   // ← 线不在原点：300 不是 0 的整数倍，取模也不会归零
     map.corridors.push_back(main);
 
@@ -2947,6 +2952,24 @@ int RunLapLineTest(IPhysicsWorld& world) {
     check(L > 800.f, "laps: synthetic loop has a length", L, 800.f);
     check(std::fabs(track.LapLine() - 300.f) < 0.5f, "laps: lap line comes from the map",
           track.LapLine(), 300.f);
+
+    const auto trap = track.BandsAt(0, .30f*L);
+    const auto outside = track.BandsAt(0, .60f*L);
+    check(trap.material[kBandCount-1] == 4 && trap.material[0] == 5 &&
+              outside.material[kBandCount-1] == 5,
+          "runoff: material survives the round trip on one side and interval only",
+          static_cast<float>(trap.material[kBandCount-1]),4.f);
+    int tested = 0, wrong = 0;
+    for (const auto& cell : track.Cells()) {
+        if (cell.band != kBandQuadCount-1 || cell.d0 < .21f*L || cell.d0 > .39f*L) continue;
+        ++tested;
+        if (cell.material != 4) ++wrong;
+    }
+    check(tested && !wrong,"runoff: tessellated strips use the zone material",
+          static_cast<float>(wrong),0.f);
+    MapData invalidZone = map;
+    invalidZone.corridors.front().zones.front().material = -1;
+    check(!ValidateMap(invalidZone,why),"runoff: reject missing material", -1.f,-1.f);
 
     // 圈内弧长：以线为原点，且绕得过去（负数要加一整圈）。
     check(std::fabs(track.LapDistance(300.f)) < 1e-3f, "laps: lap distance is zero on the line",

@@ -485,6 +485,8 @@ private:
 
     std::unique_ptr<IPhysicsWorld> world_;
     Track track_;
+    std::vector<Vec3> standCentres_;
+    void CacheStandCentres(const MapData& map);
     std::vector<Racer> racers_;
 
     // --- 判罚（docs/rules-v3.md）------------------------------------------------
@@ -514,7 +516,8 @@ private:
     std::vector<std::string> mapList_;
 
     // Camera
-    int cameraMode_ = 0;  // 0 chase, 1 far chase, 2 hood, 3 orbit
+    std::vector<CarPresentation> presentations_;
+    int cameraMode_ = 0;  // 0 chase, 1 far chase, 2 cockpit, 3 T-cam, 4 hood, 5 orbit
     float cameraSmooth_ = 0.f;
     Vec3 cameraPos_{0.f, 8.f, -14.f};
     Vec3 cameraTarget_;
