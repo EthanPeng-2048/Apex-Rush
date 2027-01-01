@@ -28,11 +28,11 @@ aero_actuator_ms,         0,                 ms,     无主动空力 → 无切�
 aero_straight_radius_m,   400,               m,      "低阻位只在 R>400 m 的路段启用"（DRS 区等价口径）
 # ---- 动力 ---------------------------------------------------------------------
 power_ice_kw,             620,               kW,     2025 PU 内燃峰值 ≈ 850 hp（公开）
-power_ers_deploy_kw,      129,               kW,     FIA 2025：MGU-K 129 kW / 175 hp
+power_ers_deploy_kw,      120,               kW,     FIA 2025：MGU-K 120 kW / 161 hp
 power_ers_regen_kw,       120,               kW,     MGU-K 制动回收峰值（公开量级，≤ 部署功率）
 ers_energy_mj,            4.0,               MJ,     FIA 2025：ES 每圈部署 4 MJ
 ers_recover_mj,           2.0,               MJ,     FIA 2025：ES 每圈回收 2 MJ
-ers_continuous,           1,                 bool,   1 = 有 MGU-H：MGU-K 由 MGU-H 直供，129 kW 可连续用
+ers_continuous,           1,                 bool,   1 = 有 MGU-H：MGU-K 由 MGU-H 直供，120 kW 可连续用
 # ---- 传动 / 制动 ---------------------------------------------------------------
 drive_share,              0.545,             -,     后轴静态载荷比（F1 约 54–55%，公开）
 brake_decel_cap_g,        5.5,               g,      F1 峰值制动 ≈ 5.5 g（公开遥测量级）

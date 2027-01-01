@@ -41,13 +41,13 @@ turbo.surge_threshold,0.5,-,涡轮转速高于该值收油才会喘振
 turbo.surge_drop_rate,1.2,1/s,触发喘振所需的最小收油速率
 turbo.chuff_hz,42,Hz,喘振"突突"重复率
 # ---- MGU-K / ERS（2025 与 2026 两套规则）------------------------------------
-ers.gain,0.06,-,窄带啸叫幅度
+ers.gain,0.075,-,窄带啸叫幅度
 ers.q,12.0,-,窄带 Q（电啸叫是极窄带）
 ers.harm2,0.15,-,开关谐波（二倍频）权重
 ers.tone_blend,0.6,-,正弦/带噪混合比例
 ers.attack_s,0.02,s,功率变化时的起振（去拉链）
 ers.recover_ratio,0.55,-,回收（发电）时中心频率相对部署的比值
-ers.recover_gain,0.45,-,回收时幅度相对部署的比值
+ers.recover_gain,0.58,-,回收时幅度相对部署的比值
 ers.2025.deploy_kw,120,kW,FIA 2025：MGU-K 部署上限 120 kW
 ers.2025.freq_base_hz,3000,Hz,听感下限（3 kHz）
 ers.2025.freq_span_hz,4500,Hz,满功率上移量（-> 7.5 kHz）
@@ -75,7 +75,7 @@ tyre.lock_attack_s,0.03,s,锁死起振（去咔嗒）
 # ---- 风噪 -------------------------------------------------------------------
 trackside.crowd,0.055,-,近看台人群声
 trackside.reflection,0.14,-,看台早期反射
-wind.gain,0.17,-,参考车速下的幅度
+wind.gain,0.20,-,参考车速下的幅度
 wind.speed_ref_ms,90,m/s,参考车速（≈324 km/h）
 wind.power_law,2.0,-,幅度 ∝ 车速^2（动压）
 wind.cut_hz_min,180,Hz,低速截止

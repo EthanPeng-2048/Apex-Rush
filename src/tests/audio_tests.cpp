@@ -849,6 +849,43 @@ void MeasureGearbox(CaptureAudio& audio, Metrics& metrics) {
 // 12. 邻车：多普勒 + 距离衰减 + 距离低通。
 void MeasureNeighbor(CaptureAudio& audio, Metrics& metrics) {
     MuteAllExcept(audio, {"neighbor"});
+    // Differential arrival cancels the identical limiter/HRTF latency.
+    auto arrival = [&](float distance, float azimuth, bool pair) {
+        audio.ResetAll();
+        AudioNeighborInput car;
+        car.active = true;
+        car.distanceM = distance;
+        car.azimuthDeg = azimuth;
+        car.rpm = 9000.f;
+        car.throttle = .9f;
+        audio.SetNeighbor(0, car);
+        if (pair) {
+            car.azimuthDeg = -azimuth;
+            audio.SetNeighbor(1, car);
+        }
+        std::vector<float> pcm;
+        Render(audio, kFrameRate/4, pcm);
+        int first = -1;
+        double left = 0., right = 0.;
+        for (int i = 0; i < kFrameRate/4; ++i) {
+            const float l = pcm[2*i], r = pcm[2*i+1];
+            if (first < 0 && std::fabs(l)+std::fabs(r) > .00001f) first = i;
+            left += l*l;
+            right += r*r;
+        }
+        const bool balance = pair ? std::fabs(left-right) < .05*(left+right)
+                                  : (azimuth > 0 ? left > right : right > left);
+        metrics.Gate(pair ? "neighbor.independent_pair" :
+                     (azimuth > 0 ? "neighbor.left" : "neighbor.right"),
+                     first >= 0 && balance, "独立双耳定位与左右对称性");
+        return first;
+    };
+    const int early = arrival(3.43f, 90.f, false);
+    const int late = arrival(37.73f, -90.f, false);
+    arrival(12.f, 90.f, true);
+    metrics.Add("neighbor.delay_delta_ms", 1000.*(late-early)/kFrameRate);
+    metrics.Gate("neighbor.propagation", std::abs(late-early-kFrameRate/10) < 12,
+                 "34.3 m 的距离差对应 100 ms 的传播时间差");
     // 距离与接近速度必须自洽（closing = -d(distance)/dt）：游戏层就是这么给的，
     // 而"距离不变却报接近速度"在物理上无意义——延迟线的做法会让它收敛回真实
     // 延迟（因此没有持续的移调）。所以这里按物理把距离一起推进。

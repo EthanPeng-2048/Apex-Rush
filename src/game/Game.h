@@ -334,7 +334,7 @@ private:
     // --- 音频接线（docs/audio.md §3）-----------------------------------------
     // 车辆状态 -> 音频控制量。两条 Update 路径（线程化快照 / 内联）共用同一份
     // 映射，避免"接一次改两处、漏一处"。
-    AudioState MakeAudioState(const VehicleState& state, const ErsParams& ers) const;
+    AudioState MakeAudioState(const VehicleState& state) const;
     // 邻车：挑最近的 kAudioMaxNeighbors 辆（120 m 内），给出距离/径向速度/方位。
     // 多普勒、距离衰减、空气吸收都在引擎的 DSP 里（这里只给几何）。
     void PushNeighborAudio(const VehicleState& local, const VehicleState* const* others,
@@ -485,6 +485,7 @@ private:
     InputSystem& input_;
     Config& config_;
     IAudio* audio_ = nullptr;  // optional; null in headless tests
+    int neighborSlots_[kAudioMaxNeighbors]{};
 
     std::unique_ptr<IPhysicsWorld> world_;
     Track track_;

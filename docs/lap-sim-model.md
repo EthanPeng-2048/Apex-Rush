@@ -55,7 +55,7 @@ apex-rush --lap-sim --map shanghai_intl --car 2025 # 只跑一套
 | `width_mm` | 2000 | 1900 | 2025 上限 / 2026 "更窄" |
 | `aero_cla_corner` | 6.60 | 5.73 | 2025：250 km/h 下压力/车重 2.48；2026：×0.868（**不是**文档的 −30%，见 §6.2） |
 | `aero_cda_straight_ratio` | 0.78 | 0.499 | 2025 DRS / 2026 X 模式（X 位比 2025 低 56.5%） |
-| `power_ice_kw` + `power_ers_deploy_kw` | 620 + 129 | 400 + 350 | 内燃公开值；MGU-K 129 / 350 kW 为规则值 |
+| `power_ice_kw` + `power_ers_deploy_kw` | 620 + 120 | 400 + 350 | 内燃公开值；MGU-K 120 / 350 kW 为规则值 |
 | `aero_active` | 0 | 1 | 2026 主动空力 Z↔X |
 | `tyre_*` | 同 | 同 | 无公开数据支持 2026 换胎族 |
 
@@ -162,7 +162,7 @@ v(i+1) = min( sqrt(v^2 + 2*a*ds), vCap(i+1) )      前向 30 遍、后向 40 遍
 ```
 回收：  P_regen(i) = min(regenKw, F_brake(i)*v(i))   只在 a(i) < 0 的样品上
         E_recover  = min(ersRecoverMJ, Σ P_regen*dt)        2025: 2 MJ / 2026: 8.5 MJ
-预算：  ersContinuous(2025, 有 MGU-H)  → 预算 = ES 的 4 MJ（MGU-K 129 kW 由 MGU-H 直供，
+预算：  ersContinuous(2025, 有 MGU-H)  → 预算 = ES 的 4 MJ（MGU-K 120 kW 由 MGU-H 直供，
                                           所以 11.7 MJ 的总部署里只有 4.0 MJ 过电池）
         无 MGU-H(2026)                 → 预算 = min(ersEnergyMJ, E_recover) = 回收到的电量
 部署：  同样一焦耳，放在低速端换来的 Δv 最大（Δv = ΔP·ds/v²），所以按 v 从低到高
@@ -197,7 +197,7 @@ QSS 的"驾驶"是速度前馈：剖面本身就是目标速度，`v(s)` 由几�
 | `aero_cda_straight_ratio`(2026) | 0.499 | X 位 CdA 0.774 m² = 2025 的 1.78 的 **−56.5%**（docs §2 的 −55%） | 规则 |
 | `aero_cla_straight_ratio`(2026) | 0.60 | X 模式前后翼同时变平；取它使 X 位 L/D 高于 Z 位（低阻位必须更高效） | **反推** |
 | `power_ice_kw` | 620 / 400 | 内燃公开峰值（≈850 hp / ≈535 hp） | 公开量级 |
-| `power_ers_deploy_kw` | 129 / 350 | FIA 规则 | 规则 |
+| `power_ers_deploy_kw` | 120 / 350 | FIA 规则 | 规则 |
 | `ers_energy_mj` / `ers_recover_mj` | 4.0/2.0 · 8.5/8.5 | FIA 规则 | 规则 |
 | `drive_share` | 0.545 / 0.555 | 后轴静态载荷比（F1 公开 54–55%） | 公开量级 |
 | `brake_decel_cap_g` | 5.5 | F1 峰值制动 ≈5.5 g | 公开量级（**实测未生效**，见 §5.2） |
