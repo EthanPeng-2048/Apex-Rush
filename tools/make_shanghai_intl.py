@@ -287,9 +287,9 @@ PROPS = [
     ("kart_center", 2400.0, -80.0, 0.0, 1.0, 0.0),
     # ---- 自建小件（未随外包包交付，仍由 make_sic_buildings.py 生成）----
     ("start_gantry", 0.0, 0.0, 0.0, 1.0, 0.0),   # d 被 LINE_BOUND_PROPS 覆盖
-    ("billboard", 330.0, 20.0, 0.0, 1.0, 0.0),
+    ("billboard", 330.0, 46.0, 0.0, 1.0, 0.0),
     ("billboard", 1000.0, -22.0, 0.0, 1.0, 0.0),
-    ("tyre_wall", 2050.0, 20.0, 0.0, 1.0, 0.0),
+    ("tyre_wall", 2050.0, 42.0, 0.0, 1.0, 0.0),
 ]
 
 
@@ -1087,6 +1087,31 @@ def assert_world_orientation(lap, lap_line):
     raise SystemExit("[FAIL] 世界朝向：计时线后 12 m 内找不到弯，无法验证朝向")
 
 
+# Approximate outer traps and paved escape roads by arc distance (metres).
+# Source and assumptions: docs/shanghai-surfaces.md. The inner strip stays paved.
+OUTER_RUNOFF = [
+    ("right", 145, 445, "gravel"), ("left", 525, 724, "asphalt_runoff"),
+    ("right", 1200, 1345, "gravel"), ("left", 1590, 1870, "gravel"),
+    ("right", 1948, 2145, "asphalt_runoff"), ("left", 2210, 2410, "asphalt_runoff"),
+    ("left", 2770, 2880, "gravel"), ("right", 2910, 3240, "gravel"),
+    ("right", 4400, 4540, "asphalt_runoff"), ("left", 4815, 4890, "asphalt_runoff"),
+]
+
+
+def write_barriers(f, side, start, end, lap):
+    # Keep the wall's collision line continuous, including at material joins.
+    packs = {"right": [(276, 390), (1250, 1310), (4460, 4518)],
+             "left": [(1675, 1750), (2810, 2860), (4850, 4880)]}
+    def span(a, b, material):
+        f.write(f"main,{a:.9g},{b:.9g},{side},0,{WALL_HEIGHT},{WALL_THICK},{material}\n")
+    for a, b in packs[side]:
+        assert start < a / lap < b / lap < end
+        span(start, a/lap, "catch_fence")
+        span(a/lap, b/lap, "tyre_fence")
+        start = b/lap
+    span(start, end, "catch_fence")
+
+
 def write_map(check_only=False, no_pit=False):
     g = geom()
     dense, s_dense, total = g["dense"], g["s"], g["total"]
@@ -1202,14 +1227,14 @@ def write_map(check_only=False, no_pit=False):
     with open(os.path.join(OUT_DIR, "walls.csv"), "w", encoding="utf-8", newline="\n") as f:
         f.write("# corridor, u0, u1, side, offset, height, thickness, material\n")
         u = lambda d: (d % lap) / lap
-        f.write(f"main,0,1,left,0,{WALL_HEIGHT},{WALL_THICK},wall\n")
+        write_barriers(f, "left", 0, 1, lap)
         # 右侧：维修区出入口两段敞开（真实 pit entry/exit 靠白线和分流岛，没有横在
         # 路边的硬墙）。区间必须按**环绕**写：维修道停在 [span0, span3]，其中
         # span3 = 5600 已经越过一圈（= lap + 148.76），直接取 u 会得到 1.027 ——
         # 上一版就是这样写出一行 u0 > u1，被当成 0..1 全段，于是入口段也有墙
         # （门禁量到首个墙面 7.25 m，要求 > 15）。
         end_u = u(span[3])          # 出口尖（跨线后折算回 [0,1)）
-        f.write(f"main,{end_u:.9g},{u(span[0]):.9g},right,0,{WALL_HEIGHT},{WALL_THICK},wall\n")
+        write_barriers(f, "right", end_u, u(span[0]), lap)
         # 平行段：贴主赛道外沿的 pit wall，更厚。
         f.write(f"main,{u(span[1]):.9g},{u(span[2]):.9g},right,0,{WALL_HEIGHT},"
                 f"{PIT_WALL_THICK},wall\n")
@@ -1220,7 +1245,7 @@ def write_map(check_only=False, no_pit=False):
 
     # zones.csv
     with open(os.path.join(OUT_DIR, "zones.csv"), "w", encoding="utf-8", newline="\n") as f:
-        f.write("# kind, start_frac, end_frac[, corridor]\n")
+        f.write("# kind, start_frac, end_frac[, corridor, material]\n")
         f.write(f"drs,0.002,0.075\n")           # 主直道 DRS
         f.write(f"drs,{3600 / lap:.6f},{4400 / lap:.6f}\n")   # 大直道 DRS（T13–T14）
         f.write("sector,0.0,0.3333\n")
@@ -1228,6 +1253,9 @@ def write_map(check_only=False, no_pit=False):
         f.write("sector,0.6667,0.9999\n")
         if not no_pit:
             f.write(f"pit_speed,{0.02:.4f},{0.98:.4f},pit\n")
+
+        for side, begin, end, material in OUTER_RUNOFF:
+            f.write(f"runoff_{side},{begin/lap:.9g},{end/lap:.9g},main,{material}\n")
 
     # markings.csv（起终点棋盘格：贴在计时线上，不是 u=0）
     with open(os.path.join(OUT_DIR, "markings.csv"), "w", encoding="utf-8", newline="\n") as f:
@@ -1243,10 +1271,12 @@ def write_map(check_only=False, no_pit=False):
             # 实机截图就是这样白掉一整条赛道的）。
             ("asphalt", 1.00, 0.02, 0.285, 0.29, 0.30, 1, 0, 0.285, 0.29, 0.30, 1, "road"),
             ("line", 1.00, 0.02, 0.91, 0.91, 0.89, 1, 0, 0.91, 0.91, 0.89, 1, "road"),
-            ("kerb", 0.95, 0.03, 0.77, 0.16, 0.15, 1, 8, 0.93, 0.93, 0.91, 1, "road"),
-            ("asphalt_runoff", 0.80, 0.02, 0.38, 0.39, 0.42, 1, 0, 0.38, 0.39, 0.42, 1, "road"),
-            ("grass", 0.55, 0.01, 0.31, 0.39, 0.22, 1, 0, 0.31, 0.39, 0.22, 1, "grass"),
+            ("kerb", 0.95, 0.03, 0.76, 0.12, 0.10, 1, 2.0, 0.91, 0.90, 0.85, 1, "road"),
+            ("asphalt_runoff", 0.80, 0.02, 0.245, 0.255, 0.27, 1, 0, 0.245, 0.255, 0.27, 1, "road"),
+            ("grass", 0.55, 0.01, 0.34, 0.395, 0.235, 1, 0, 0.34, 0.395, 0.235, 1, "grass"),
             ("gravel", 0.30, 0.02, 0.69, 0.63, 0.50, 1, 0, 0.69, 0.63, 0.50, 1, "gravel"),
+            ("catch_fence", 0.40, 0.10, 0.68, 0.68, 0.66, 1, 0, 0.68, 0.68, 0.66, 1, "wall"),
+            ("tyre_fence", 0.40, 0.10, 0.12, 0.29, 0.25, 1, 8, 0.15, 0.34, 0.29, 1, "wall"),
             ("wall", 0.40, 0.10, 0.69, 0.70, 0.71, 1, 8, 0.59, 0.60, 0.61, 1, "wall"),
             ("marking", 1.00, 0.02, 0.94, 0.94, 0.93, 1, 0, 0.94, 0.94, 0.93, 1, "road"),
             ("marking_dark", 1.00, 0.02, 0.16, 0.16, 0.17, 1, 0, 0.16, 0.16, 0.17, 1, "road"),

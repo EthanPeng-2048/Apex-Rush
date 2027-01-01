@@ -350,6 +350,14 @@ void MeasureEngineRpmCurve(CaptureAudio& audio, Metrics& metrics) {
     metrics.Gate("engine.firing_hz_at_6000rpm", std::fabs(measured - 300.0) / 300.0 < 0.02,
                  "点火频率 = rpm/60 × 缸数/2 = 300 Hz ±2%");
 
+    // The two banks alternate. A one-firing phase reset erases this order.
+    const double half = spectrum.PeakHz(125.,175.);
+    const double halfDb = spectrum.BandDb(140.,160.);
+    metrics.Add("engine.half_order_hz",half);
+    metrics.Add("engine.half_order_db",halfDb);
+    metrics.Gate("engine.half_order",std::fabs(half-150.) < 3. && halfDb > -40.,
+                 "V6 6000 rpm 的半阶成分应为 150 Hz ±2%，能量高于 -40 dB");
+
     // 高阶谐波存在（音色不是纯正弦）。
     const double h2 = spectrum.BandDb(560.0, 640.0);   // 2 阶 ~600 Hz
     const double h4 = spectrum.BandDb(1160.0, 1240.0); // 4 阶 ~1200 Hz
@@ -357,6 +365,18 @@ void MeasureEngineRpmCurve(CaptureAudio& audio, Metrics& metrics) {
     metrics.Add("engine.harmonic4_db", h4);
     metrics.Gate("engine.harmonics_present", h2 > -30.0 && h4 > -45.0,
                  "2 阶 > -30 dB、4 阶 > -45 dB（谐波叠加，不是纯音）");
+    audio.ResetAll();
+    Settle(audio,fast,.45);
+    std::vector<float> dry;
+    Render(audio,kFftSize,dry);
+    audio.ResetAll();
+    AudioState stand = fast;
+    stand.trackside = 1.f;
+    Settle(audio,stand,.45);
+    Render(audio,kFftSize,buffer);
+    for (std::size_t i=0;i<dry.size();++i) buffer[i] -= dry[i];
+    metrics.Gate("engine.stand_return",RmsOf(buffer) > 1.e-5,
+                 "主看台附近应有非零环境回声");
 }
 
 // 2. 倍频程能量分布（全场混音）。

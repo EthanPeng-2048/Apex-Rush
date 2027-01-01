@@ -103,6 +103,7 @@ def grove(folder, name, seed):
 
 
 def populate(root):
+    from sic_furniture import audience, board, fascia, mast
     root=Path(root)
     folder=root/"props"
     rng=random.Random(545124)
@@ -110,6 +111,17 @@ def populate(root):
            "office":district(folder,"office",84,28,26,True),
            "workshop":district(folder,"workshop",12,58,26,True),
            "elm":grove(folder,"elm",92), "plane":grove(folder,"plane",81)}
+    from sic_facades import bake
+    bake(folder)
+    costs["floodlight"] = mast(Prototype(folder,"floodlight"))
+    costs["stand_fascia"] = fascia(Prototype(folder,"stand_fascia"))
+    for distance in (50,100,150):
+        key=f"brake_{distance}"
+        costs[key]=board(Prototype(folder,key),distance)
+    spectators = {"main_grandstand":"crowd_main", "umbrella_stand_a":"crowd_a",
+                  "umbrella_stand_b":"crowd_b"}
+    for name,key in spectators.items():
+        costs[key]=audience(Prototype(folder,key),folder/(name+".obj"))
     path=root/"props.csv"
     rows=[row for row in path.read_text().splitlines() if row.split(",")[0] not in costs]
     authored=[row.split(",") for row in rows if row and not row.startswith("#")]
@@ -151,7 +163,62 @@ def populate(root):
             distance=side*rng.uniform(55,105)
             x,z=main[i]+distance*np.array([dz,-dx])/math.hypot(dx,dz)
             put(rng.choice(("elm","plane")),x,z,rng.uniform(0,180),rng.uniform(.65,1.34),4.6,46)
+    # Staggered tree belts and perimeter sheds soften the exposed skyline.
+    for x,z,r in list(occupied):
+        if r < 11 or r > 37: continue
+        for j in range(14):
+            a=rng.uniform(0,math.tau)
+            dist=r+rng.uniform(9,42)
+            put(rng.choice(("elm","plane")),x+dist*math.cos(a),z+dist*math.sin(a),
+                rng.uniform(0,180),rng.uniform(.52,1.26),4.5,48)
+    for x,z in [(-260,348),(-635,320),(-1000,-180),(358,-553),
+                (418,-305),(-310,-932),(100,-925)]:
+        for j in range(4):
+            put("workshop",x+58*j,z+rng.uniform(-18,18),rng.uniform(-12,12),.7,24,95)
     if total>12500: raise ValueError(f"surroundings exceed triangle budget: {total}")
+    scenery_total=total
+    arcs=np.r_[0,np.cumsum(np.linalg.norm(np.diff(main,axis=0),axis=1))]
+    def frame(d):
+        idx=min(len(main)-2,int(np.searchsorted(arcs,d)))
+        dx,dz=main[idx+1]-main[idx]
+        yaw=math.atan2(dx,dz)
+        return main[idx],np.array([math.cos(yaw),-math.sin(yaw)]),math.degrees(yaw)
+    for d in range(20,5400,85):
+        point,side,angle=frame(d)
+        sign=rng.choice((-1,1))
+        x,z=point+side*sign*44
+        put("floodlight",x,z,angle+90*sign,1,1,39)
+    # Brake references follow the approach tangent. Offsets clear the rail
+    # and reference the sampled width on the same side as the escape area.
+    profile={}
+    keys=[]
+    for line in (root/"profile.csv").read_text().splitlines():
+        f=line.split(",")
+        if f[0]!="main": continue
+        profile.update({k:float(v) for k,v in (item.split("=") for item in f[2:])})
+        keys.append((float(f[1])*arcs[-1],profile.copy()))
+    for turn,sign in [(173.5,1),(1247,1),(2806.5,-1),(4461.5,1),(4844.5,-1)]:
+        for distance in (150,100,50):
+            d=turn-distance
+            if turn==173.5 and d<150: continue  # open pit exit
+            point,side,angle=frame(d)
+            params=min(keys,key=lambda k:abs(k[0]-d))[1]
+            suffix="l" if sign<0 else "r"
+            edge=sum(params[k+suffix] for k in ("half_width_","runoff_in_","runoff_out_"))
+            edge+=params["line_w"]+params["kerb_w"]
+            x,z=point+side*sign*(edge+1.25)
+            key=f"brake_{distance}"
+            rows.append(f"{key},{x:.2f},{z:.2f},1.55,{angle:.1f},1")
+            total+=costs[key]
+    for name,x,z,y,yaw,scale in authored:
+        if name == "main_grandstand":
+            rows.append(",".join(("stand_fascia",x,z,y,yaw,scale)))
+            total+=costs["stand_fascia"]
+        if name in spectators:
+            key=spectators[name]
+            rows.append(",".join((key,x,z,y,yaw,scale)))
+            total+=costs[key]
+    if total-scenery_total>6000: raise ValueError("track furniture exceeds 6000 triangles")
     path.write_text("\n".join(rows)+"\n")
     print("scenery triangles",total,{n:sum(r.startswith(n+",") for r in rows) for n in costs})
 

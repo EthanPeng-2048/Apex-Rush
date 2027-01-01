@@ -200,6 +200,7 @@ void Game::LoadSettings() {
     if (std::find(mapList_.begin(), mapList_.end(), mapName_) == mapList_.end()) {
         mapName_ = defaultMap;
     }
+    cameraMode_ = std::clamp(config_.GetInt("video","camera",0),0,5);
     totalLaps_ = std::clamp(config_.GetInt("race", "laps", 3), 1, 20);
 
     // Video: window mode / size / fps cap / quality shadows.
@@ -608,6 +609,7 @@ void Game::FinishRaceLoad() {
     world_ = std::move(pending_->world);
     track_ = std::move(pending_->track);
     track_.BuildMeshes(pending_->map, renderer_);
+    CacheStandCentres(pending_->map);
     racers_ = std::move(pending_->racers);
     drsWanted_ = false;
     phase_ = RacePhase::Countdown;
@@ -656,6 +658,7 @@ Game::~Game() {
 void Game::BuildWorld() {
     const MapData map = LoadMapData(DataPath("assets/maps"), mapName_);
     track_.Build(map, *world_, renderer_);
+    CacheStandCentres(map);
 }
 
 void Game::Update() {
@@ -717,7 +720,9 @@ void Game::Update() {
         // snapshot (never touches racers_ while the worker owns them).
         // statusTimer_ is sim-owned and decremented in UpdateSim.
         if (frameSnap_ && frameSnap_->valid && !frameSnap_->cars.empty()) {
-            const VehicleState& s = SnapshotLocalCar(*frameSnap_).state;
+            const auto& own = SnapshotLocalCar(*frameSnap_);
+            VehicleState s = own.state;
+            if (cameraMode_ == 2 || cameraMode_ == 3) s.transform = own.chassis;
             UpdateCameraFrom(s, frameDt);
         }
         if (audio_ && frameSnap_ && frameSnap_->valid && !frameSnap_->cars.empty()) {
@@ -935,6 +940,15 @@ void Game::StopSimWorker() {
 
 void Game::Render3D() {
     track_.Render(renderer_);
+    auto presentation = [&](std::size_t i, const VehicleState& state, bool local) {
+        if (presentations_.size() <= i) presentations_.resize(i+1);
+        auto& view = presentations_[i];
+        view.Advance(state.drsActive || state.wingMode == WingMode::XMode, renderer_.FrameTime());
+        view.instruments = local && (cameraMode_==2 || cameraMode_==3) &&
+            phase_!=RacePhase::Menu && phase_!=RacePhase::Settings && phase_!=RacePhase::RaceSetup;
+        view.cockpit = view.instruments && cameraMode_==2;
+        return view;
+    };
 
     // While the sim worker owns racers_, draw only the frame snapshot taken
     // in Update() — never a live Front() that Publish can retarget mid-loop.
@@ -955,8 +969,11 @@ void Game::Render3D() {
         for (std::size_t i = 0; frameSnap_ && i < frameSnap_->cars.size(); ++i) {
             const CarPose& pose = frameSnap_->cars[i];
             Transform drawT = pose.chassis;
-            drawT.position += pose.state.velocity * ahead;
-            Vehicle::RenderPose(renderer_, drawT, pose.state, pose.params, pose.tint);
+            // Rigid onboards and the local cockpit need the exact same tick.
+            const auto view = presentation(i,pose.state,static_cast<int>(i)==frameSnap_->localIndex);
+            if (!view.instruments)
+                drawT.position += pose.state.velocity * ahead;
+            Vehicle::RenderPose(renderer_, drawT, pose.state, pose.params, pose.tint, view);
         }
         // RC1: remotes are real racers_ bodies; viewOff only affects draw.
         // (v4 netInterp path retired — no mass=0 proxies.)
@@ -964,6 +981,8 @@ void Game::Render3D() {
     }
 
     for (Racer& racer : racers_) {
+        const auto view = presentation(static_cast<std::size_t>(&racer-racers_.data()),
+                                       racer.vehicle.State(),&racer==&LocalRacer());
         Color tint = racer.isPlayer ? Color{0.88f, 0.92f, 1.0f, 1.f} : Color{1.0f, 0.86f, 0.74f, 1.f};
         // RC1: remotes may carry a draw-only viewOff — apply at render, never
         // to the physics body. Collision already ran on R only.
@@ -981,11 +1000,11 @@ void Game::Render3D() {
                 chassis.position.y += drawn.position.y - racer.vehicle.State().transform.position.y;
                 chassis.position.z += drawn.position.z - racer.vehicle.State().transform.position.z;
                 Vehicle::RenderPose(renderer_, chassis, racer.vehicle.State(),
-                                    racer.vehicle.Params(), tint);
+                                    racer.vehicle.Params(), tint, view);
                 continue;
             }
         }
-        racer.vehicle.Render(renderer_, tint);
+        racer.vehicle.Render(renderer_, tint, view);
     }
 }
 
@@ -1012,7 +1031,10 @@ void Game::UpdatePlayerInput() {
         return;
     }
 
-    if (raw.cameraCycle) cameraMode_ = (cameraMode_ + 1) % 4;
+    if (raw.cameraCycle) {
+        cameraMode_ = (cameraMode_ + 1) % 6;
+        cameraSmooth_ = 0.f;
+    }
 
     // ESC/P drops back to the menu from any race phase. phase_ is atomic and
     // this is the only main-thread write during a race — the worker observes
@@ -1284,9 +1306,24 @@ void Game::StepPhysics(float dt) {
 // 车辆状态 -> 音频控制量（docs/audio.md §3）。两条 Update 路径共用这一份映射：
 // 线程化路径读快照里的 CarPose，内联路径读 LocalRacer()，所以两边听到的是同一套
 // 声音（"同一状态两种声音"是这一层唯一要防的事）。
+void Game::CacheStandCentres(const MapData& map) {
+    standCentres_.clear();
+    for (const auto& prop : map.props) {
+        if (prop.proto < 0 || static_cast<size_t>(prop.proto) >= map.propProtos.size()) continue;
+        const auto& name = map.propProtos[prop.proto].name;
+        if (name.find("stand") != std::string::npos) standCentres_.push_back(prop.position);
+    }
+}
+
 AudioState Game::MakeAudioState(const VehicleState& state, const ErsParams& ers) const {
     AudioState audio;
     audio.engineRpm = state.rpm;
+    for (const auto& centre : standCentres_) {
+        Vec3 delta = state.transform.position - centre;
+        delta.y = 0;
+        const float t = Clampf((260.f - Length(delta)) / 205.f, 0.f, 1.f);
+        audio.trackside = std::max(audio.trackside, t*t*(3.f-2.f*t));
+    }
     audio.engineLoad = state.throttle;
     audio.speed = state.speed;
     audio.brake = state.brake;
@@ -1596,14 +1633,20 @@ void Game::UpdateCameraFrom(const VehicleState& state, float dt) {
     Vec3 desiredTarget;
     switch (cameraMode_) {
         case 0:  // chase — aim above the car so it sits below screen centre
-            desiredPos = state.transform.position - forward * 9.5f + up * 3.4f;
-            desiredTarget = state.transform.position + forward * 6.f + up * 1.8f;
+            desiredPos = state.transform.position - forward * 7.65f + up * 2.10f;
+            desiredTarget = state.transform.position + forward * 8.f + up * 0.72f;
             break;
         case 1:  // far chase
             desiredPos = state.transform.position - forward * 15.f + up * 6.5f;
             desiredTarget = state.transform.position + forward * 4.f + up * 2.6f;
             break;
-        case 2:  // hood
+        case 2:  // eye point just ahead of the visor
+        case 3: { // camera on roll hoop
+            renderer_.SetCamera(MountedCamera(state.transform,
+                seasonDrs_ ? CarAppearance::F1_2025 : CarAppearance::F1_2026, cameraMode_==2));
+            return;
+        }
+        case 4:  // hood
             desiredPos = state.transform.position + forward * 1.2f + up * 1.1f;
             desiredTarget = desiredPos + forward * 20.f;
             break;
@@ -1632,7 +1675,7 @@ void Game::UpdateCameraFrom(const VehicleState& state, float dt) {
     // Narrow vertical FOV: the old 62+speed*0.12 fisheyed to 72 deg at racing
     // speed, shrinking the road ahead into the distance. Keep it tight and let
     // speed widen it only slightly so the sense of speed survives.
-    cam.fovYDeg = 50.f + Clampf(state.speed * 0.03f, 0.f, 2.f);
+    cam.fovYDeg = (cameraMode_ == 0 ? 44.f : 50.f) + Clampf(state.speed * 0.03f, 0.f, 2.f);
     renderer_.SetCamera(cam);
 }
 

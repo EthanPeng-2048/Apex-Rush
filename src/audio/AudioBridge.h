@@ -18,6 +18,7 @@ inline AudioSourceInput ToSourceInput(const AudioState& state) {
     input.lateralG = state.lateralG;
     input.gear = state.gear;
     input.lockup = state.lockup;
+    input.trackside = state.trackside;
     return input;
 }
 

@@ -122,6 +122,7 @@ bool Equivalent(const apex::MapData& a, const apex::MapData& b, std::string& why
         }
         for (size_t k = 0; k < x.zones.size(); ++k) {
             if (x.zones[k].kind != y.zones[k].kind ||
+                x.zones[k].material != y.zones[k].material ||
                 !SameFloat(x.zones[k].startFrac, y.zones[k].startFrac) ||
                 !SameFloat(x.zones[k].endFrac, y.zones[k].endFrac)) {
                 why = "corridor '" + x.name + "' zone " + std::to_string(k);
@@ -174,7 +175,8 @@ bool Equivalent(const apex::MapData& a, const apex::MapData& b, std::string& why
         if (x.name != y.name || x.builtin != y.builtin ||
             !CompareFloats(x.positions, y.positions) || !CompareFloats(x.normals, y.normals) ||
             !CompareFloats(x.uvs, y.uvs) || x.colors != y.colors || x.indices != y.indices ||
-            x.textureBytes != y.textureBytes || x.colliders.size() != y.colliders.size()) {
+            x.textureBytes != y.textureBytes || x.normalBytes != y.normalBytes ||
+            x.armBytes != y.armBytes || x.colliders.size() != y.colliders.size()) {
             why = "propProto '" + x.name + "'";
             return false;
         }
@@ -375,19 +377,19 @@ int Verify(const apex::MapData& map) {
                              c.name.c_str(), u);
                 return 1;
             }
-            const float edge = w.side == apex::WallSide::Left
-                                   ? cp.lateral[0]
-                                   : cp.lateral[apex::kBandBoundaryCount - 1];
-            // 墙内壁不能压在可驶表面上。offset 可以为负、也可以沿 u 渐变（真实
-            // 赛道的护栏经常立在缓冲带**内部**：主直道的墙贴着赛道边、缓冲带在
-            // 墙外），所以这里按插值后的偏移核对 |外沿| + offset ≥ 沥青+边线。
-            const float inner = std::fabs(edge) + apex::Lerp(w.offset, w.offsetEnd, t);
-            const float road = std::max(cp.lateral[4] * -1.f, cp.lateral[6]);
-            if (inner + 1e-3f < road) {
-                std::fprintf(stderr,
-                             "mapconv: walls[%zu]: u=%.4f 处墙内壁 %.1f m 落在路面 %.1f m 之内\n",
-                             wi, u, inner, road);
-                return 1;
+            // Asymmetric hairpins have different left and right half-widths.
+            // Test each wall against its own asphalt edge, including both sides
+            // of a paired wall. Use the same offset curve as WallStrip::OffsetAt.
+            const float offset = apex::Lerp(w.offset, w.offsetEnd, t * t * (3.f - 2.f * t));
+            for (const bool left : {true, false}) {
+                if (w.side == (left ? apex::WallSide::Right : apex::WallSide::Left)) continue;
+                const float inner = (left ? -cp.lateral[0] : cp.lateral[apex::kBandBoundaryCount - 1]) + offset;
+                const float road = left ? -cp.lateral[4] : cp.lateral[6];
+                if (inner + 1e-3f < road) {
+                    std::fprintf(stderr, "mapconv: walls[%zu] %s u=%.4f: wall %.2f m inside road %.2f m\n",
+                                 wi, left ? "left" : "right", u, inner, road);
+                    return 1;
+                }
             }
         }
     }

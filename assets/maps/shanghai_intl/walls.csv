@@ -1,5 +1,17 @@
 # corridor, u0, u1, side, offset, height, thickness, material
-main,0,1,left,0,1.2,0.4,wall
-main,0.0284853716,0.8999247,right,0,1.2,0.4,wall
+main,0,0.307627321,left,0,1.2,0.4,catch_fence
+main,0.307627321,0.321401679,left,0,1.2,0.4,tyre_fence
+main,0.321401679,0.516079267,left,0,1.2,0.4,catch_fence
+main,0.516079267,0.525262172,left,0,1.2,0.4,tyre_fence
+main,0.525262172,0.890741795,left,0,1.2,0.4,catch_fence
+main,0.890741795,0.896251538,left,0,1.2,0.4,tyre_fence
+main,0.896251538,1,left,0,1.2,0.4,catch_fence
+main,0.0284853716,0.0506896362,right,0,1.2,0.4,catch_fence
+main,0.0506896362,0.0716266598,right,0,1.2,0.4,tyre_fence
+main,0.0716266598,0.229572628,right,0,1.2,0.4,catch_fence
+main,0.229572628,0.240592114,right,0,1.2,0.4,tyre_fence
+main,0.240592114,0.819115135,right,0,1.2,0.4,catch_fence
+main,0.819115135,0.829767305,right,0,1.2,0.4,tyre_fence
+main,0.829767305,0.8999247,right,0,1.2,0.4,catch_fence
 main,0.945839226,0.982570846,right,0,1.2,0.45,wall
 pit,0,1,right,0,1.2,0.45,wall

@@ -1,5 +1,10 @@
 # 音频子系统（v3.0.1）
 
+本次更新采用四冲程 4π 曲轴相位、逐块转速过渡、点火压力变化、换挡断火与排气反馈。
+邻车与本车各自使用单生产者单消费者三缓冲邮箱，音频回调持有读槽直到下次交换。
+看台距离由游戏侧缓存的场景位置计算，引擎只接收归一化强度，在限幅前混入
+71/103 ms 早期反射与滤波人群声。参数见 tuning.csv 的 trackside 项。以下旧版测量供历史对照。
+
 状态：**现行真源**。声源清单来自 [feel-metrics.md](feel-metrics.md) §4，本文是它的实现文档：
 分层、数据字段、指标判据、实测值，以及**明确不做的东西和理由**（§7）。
 
@@ -67,7 +72,7 @@ cmake --build build-audio --target apex-tests -j 10
 | `src/audio/neighbor_voice.cpp` | 邻车：真延迟线多普勒 + 距离衰减 + 空气吸收 |
 | `src/audio/limiter.cpp` | 真峰值限幅器 / 直通（可替换部件 #3） |
 | `src/audio/reverb.cpp` | Schroeder 轻混响 / 无混响（可替换部件 #4） |
-| `src/audio/audio_engine.cpp` | 混音核心：总线、事件队列、双缓冲控制量、表计 |
+| `src/audio/audio_engine.cpp` | 混音核心：总线、事件队列、三缓冲控制量、表计 |
 | `src/audio/IAudio.h` | 设备接口（游戏层） |
 | `src/audio/MiniaudioAudio.cpp` | 真设备实现 |
 | `src/audio/CaptureAudio.{h,cpp}` | 离线抓取实现（**只进 apex-tests**，不进游戏二进制） |

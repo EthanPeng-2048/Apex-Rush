@@ -7,12 +7,12 @@ Car models (both CC BY 4.0)
 "2022-2025 Formula 1 car" by Granty231
   https://sketchfab.com/3d-models/2022-2025-formula-1-car-3c052943c5744675bee3a2950a728b17
   Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
-  Modified: re-exported via glTF, rescaled and re-oriented for in-game use. Rebuilt normals and material layout. Added procedural paint and tyre graphics.
+  Modified: re-exported via glTF, rescaled and re-oriented for in-game use. Rebuilt normals and material layout. Added procedural paint and tyre graphics. Added team materials, normal maps, baked occlusion, driver and cockpit geometry, wheel and aero articulation.
 
 "F1 2026 Release Car (outdated/inaccurate)" by Nimaxo
   https://sketchfab.com/3d-models/f1-2026-release-car-outdatedinaccurate-b5c4f3ef041345c68b8e918190d32a9c
   Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
-  Modified: re-exported via glTF, rescaled and re-oriented for in-game use. Rebuilt normals and material layout.
+  Modified: re-exported via glTF, rescaled and re-oriented for in-game use. Rebuilt normals and material layout. Added team materials, normal maps, baked occlusion, driver and cockpit geometry, wheel and aero articulation.
 
 Both notices are reproduced verbatim from the author/licence records in
 assets/import/LICENSES.md, which stays the single source of truth for source

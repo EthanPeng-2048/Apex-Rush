@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Bake the two imported F1 GLBs into the engine's car-visual asset (.cvb).
 
-CVB family version 2 keeps source UV seams and per-material images. The
-material table follows wheel records. Each entry contains two length-prefixed
-images (sRGB colour, linear ARM). Each part adds a material index to its header
+CVB family version 3 keeps source UV seams and per-material images. The
+material table follows wheel records. Each entry contains three length-prefixed
+images (sRGB colour, linear ARM, tangent normal). Each part adds a material index to its header
 and float2 UVs between normals and vertex colours. Wheels store positions
 relative to that wheel's hub so the engine can spin them about their own axle;
 the body keeps the car's ground plane at y = 0, the origin at the wheelbase
@@ -28,9 +28,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "assets" / "models" / "cars"
 
-# Real 2025/2026 F1 car length. Both source models are off-scale and are
-# normalised to this; width then lands at ~1.91 m for both, inside the FIA 2025
-# (2.00 m) / 2026 (1.90 m) envelope.
+# Common presentation length in metres. Wheel centres follow the stock chassis.
 TARGET_LENGTH = 5.30
 # Hard ceiling: the raylib backend uploads indices as `unsigned short`.
 MAX_PART_VERTICES = 60000
@@ -141,29 +139,8 @@ def material_images(gltf, binary):
         image.save(stream, "PNG")
         return stream.getvalue()
 
-    if not gltf.get("textures"):
-        return [(encoded(base), encoded(arm)) for base, arm in formula_finish()]
-    result = []
-    for material in gltf["materials"]:
-        pbr = material["pbrMetallicRoughness"]
-        white = Image.new("RGB", (1, 1), "white")
-        base = source_image(gltf, binary, pbr["baseColorTexture"]["index"]) if (
-            "baseColorTexture" in pbr) else encoded(white)
-        size = Image.open(io.BytesIO(base)).size
-        rough = pbr.get("roughnessFactor", 1.)
-        metal = pbr.get("metallicFactor", 1.)
-        if "metallicRoughnessTexture" in pbr:
-            raw = source_image(gltf, binary, pbr["metallicRoughnessTexture"]["index"])
-            arm = Image.open(io.BytesIO(raw)).convert("RGB").resize(size, Image.Resampling.BILINEAR)
-            arm = arm.point([255]*256 + [round(i*rough) for i in range(256)] +
-                            [round(i*metal) for i in range(256)])
-        else:
-            arm = Image.new("RGB", size, (255, round(255*rough), round(255*metal)))
-        result.append((base, encoded(arm)))
-    return result
+    return [(encoded(base), encoded(arm)) for base, arm in formula_finish()]
 
-
-# ------------------------------------------------------------------ primitives
 
 def collect_prims(gltf, binary):
     """Every triangle primitive in world space, with its baked display colour."""
@@ -443,22 +420,69 @@ def bake(car):
     def place(points):
         return orient(points) + offset
 
+    concept = car["label"] == "F1 2026"
+    if concept:
+        from PIL import Image
+        tex = gltf["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]
+        source = np.asarray(Image.open(io.BytesIO(source_image(gltf,binary,tex["index"]))).convert("RGB"))
+
     def slabs(primitives, centre=None, radius=None):
         for mat in sorted({p["material"] for p in primitives}):
             pos, nrm, attrs, tri = weld([p for p in primitives if p["material"] == mat])
             pos = place(pos)
             if centre is not None:
                 pos -= centre
-            if not gltf.get("textures"):
-                if radius and mat in (TYRE_MATERIAL_2025, 1, 7):
-                    mat = TYRE_MATERIAL_2025
-                    attrs[:, 3:] = .5 + pos[:, 1:3] / (2.08 * radius)
-                elif mat in (1, 7):
-                    # Top projection keeps the spine continuous across the
-                    # nose and engine cover, including mirrored parts.
-                    attrs[:, 3:] = .5 + pos[:, [0, 2]] / [2.15, 6.5]
-            for slab in chunk((pos, nrm @ rot.T, attrs, tri)):
-                yield (*slab, mat)
+            if concept and centre is None and mat == 0:
+                # Keep the original distinction between painted and bare
+                # surfaces, replacing both finishes with our team materials.
+                uv = attrs[tri,3:].mean(axis=1) % 1.
+                h,w = source.shape[:2]
+                paint = source[(uv[:,1]*h).astype(int),(uv[:,0]*w).astype(int)].max(axis=1)>44
+                face_centre = pos[tri].mean(axis=1)
+                # Exposed carbon on the halo above the cockpit rim.
+                paint &= ~((face_centre[:,1]>.79)&(face_centre[:,2]>.02)&(face_centre[:,2]<.76)&(abs(face_centre[:,0])<.26))
+                groups = [(1,tri[paint]),(4,tri[~paint])]
+            else:
+                if radius and (concept or mat in (2,1,5,6,7)): mat = 2
+                elif centre is None and mat==2: mat = 4
+                if radius and mat == 2:
+                    centres = pos[tri].mean(axis=1)
+                    rolling = np.linalg.norm(centres[:,1:3],axis=1) > .943*radius
+                    groups = [(2,tri[~rolling]),(10,tri[rolling])]
+                else:
+                    groups = [(mat,tri)]
+            for key,faces in groups:
+                if not len(faces): continue
+                ids, t = np.unique(faces,return_inverse=True)
+                p, a = pos[ids], attrs[ids]
+                a[:,:3] = 1
+                if key == 10:
+                    # Cylindrical tread UV, splitting only triangles at the seam.
+                    f = t.reshape(-1,3)
+                    a[:,3] = .5+p[:,0]/.5
+                    a[:,4] = .5+np.arctan2(p[:,1],p[:,2])/(2*np.pi)
+                    wrap = (np.ptp(a[f,4],axis=1)[:,None]>.5)&(a[f,4]<.5)
+                    dup, mapping = np.unique(f[wrap],return_inverse=True)
+                    f[wrap] = len(p)+mapping.ravel()
+                    ids = np.r_[ids,ids[dup]]
+                    p = pos[ids]
+                    extra = a[dup].copy()
+                    extra[:,4] += 1.
+                    a = np.vstack((a,extra))
+                elif radius and key == 2:
+                    a[:,3:] = .5 + p[:,1:3]/(2.08*radius)
+                elif key == 4:
+                    a[:,3:] = (p[:,[0,2]]+p[:,1:2]*[.47,.73])/.16
+                elif key in (1,7):
+                    a[:,3:] = .5+p[:,[0,2]]/[2.15,6.5]
+                normals = nrm[ids]@rot.T
+                if key == 10:
+                    # Smooth circumferential facets without rounding off the
+                    # shoulders. Preserve the original axial normal component.
+                    radial = p[:,1:3]/np.maximum(np.linalg.norm(p[:,1:3],axis=1,keepdims=True),1e-9)
+                    normals[:,1:3] = radial*np.linalg.norm(normals[:,1:3],axis=1,keepdims=True)
+                for slab in chunk((p,normals,a,t.reshape(-1,3))):
+                    yield (*slab,key)
 
     wheel_meshes = []
     order = [("front", "left"), ("front", "right"), ("rear", "left"), ("rear", "right")]
@@ -473,6 +497,44 @@ def bake(car):
     if sum(len(p[3]) for p in body_parts) + sum(w["tris"] for w in wheel_meshes) != triangles:
         raise ValueError("triangle count changed during material split")
 
+    from car_finish import helmet, shade_body
+    images = material_images(gltf, binary)
+    shell, finish = helmet(len(images), car["label"] == "F1 2026")
+    body_parts.append(shell)
+    pngs = []
+    for image in finish:
+        stream = io.BytesIO()
+        image.save(stream, "PNG")
+        pngs.append(stream.getvalue())
+    images.append(pngs)
+    triangles += len(shell[3])
+    print(f"    helmet={len(shell[3])} tris, total={triangles}")
+    shade_body(body_parts)
+
+    from car_rig import bind, cockpit
+    from PIL import Image
+    parts = bind(body_parts[:-1],wheel_meshes,concept)
+    parts.append((16,*shell))
+    details = list(cockpit(len(images),concept))
+    parts.extend(details)
+    pair = []
+    for color in ((255,255,255),(255,128,12)):
+        stream = io.BytesIO()
+        Image.new("RGB",(1,1),color).save(stream,"PNG")
+        pair.append(stream.getvalue())
+    images.append(pair)
+    from car_finish import micro_normal, slick
+    def png(image):
+        stream = io.BytesIO()
+        image.save(stream,"PNG")
+        return stream.getvalue()
+    images.append([png(im) for im in slick()])
+    images = [(*entry,png(micro_normal(i,Image.open(io.BytesIO(entry[0])).size)))
+              for i,entry in enumerate(images)]
+    triangles += sum(len(p[4]) for p in details)
+    if sum(len(p[4]) for p in parts)!=triangles:
+        raise ValueError("lost triangles during binding")
+    print("    rig",triangles,"tris",sorted(set(int(p[0]) for p in parts)))
     # --- self-check ---------------------------------------------------------
     mins, maxs = [], []
     for pos, _n, _c, _t, _m in body_parts:
@@ -510,18 +572,15 @@ def bake(car):
         if abs(bottom) > 0.012:
             raise SystemExit(f"{car['label']} {key}: tyre bottom at {bottom:+.4f}, want 0")
 
-    return dict(images=material_images(gltf, binary), body=body_parts, wheels=wheel_meshes, body_radius=body_radius,
+    return dict(images=images, parts=parts, body=body_parts, wheels=wheel_meshes, body_radius=body_radius,
                 extent=extent, out=car["out"], triangles=triangles)
 
 
 def write_cvb(result, path):
-    parts = [(0, *slab) for slab in result["body"]]
-    for wheel_index, wheel in enumerate(result["wheels"], start=1):
-        for slab in wheel["parts"]:
-            parts.append((wheel_index, *slab))
+    parts = result["parts"]
     extent = result["extent"]
     blob = bytearray(b"CVB1")
-    blob += struct.pack("<III", 2, len(parts), len(result["wheels"]))
+    blob += struct.pack("<III", 3, len(parts), len(result["wheels"]))
     blob += struct.pack("<ffff", result["body_radius"], float(extent[2]),
                         float(extent[0]), float(extent[1]))
     for wheel in result["wheels"]:

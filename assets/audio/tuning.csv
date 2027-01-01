@@ -16,10 +16,11 @@ engine.strokes,4,-,四冲程
 engine.gain,0.45,-,合成标定：让 12000 rpm 满油门时发动机总线 ~-12 dBFS RMS
 engine.level_gain,1.0,-,转速-响度曲线的整体倍数（A/B 用，默认 1）
 engine.rpm_lag_s,0.02,s,转速跟随的平滑时间常数（去拉链，不是物理迟滞）
-engine.rough_gain,0.22,-,燃烧噪声总量
+engine.pipe_roundtrip_ms,3.2,ms,排气反射往返时间（合成近似）
+engine.rough_gain,0.33,-,燃烧噪声总量
 engine.rough_order,3.0,-,燃烧噪声带中心 = 该数 × 点火频率
 engine.rough_q,1.1,-,燃烧噪声带 Q
-engine.jitter,0.004,-,逐点火循环频率微扰（±0.4%），听感上的"喘"
+engine.jitter,0.008,-,逐点火循环频率微扰（±0.8%），听感上的"喘"
 engine.harmonics_max_hz_frac,0.45,-,高于该数 × 采样率的谐波直接不生成（抗混叠）
 # ---- 涡轮 -------------------------------------------------------------------
 turbo.spool_tau_up_s,0.40,s,起压迟滞（物理：涡轮惯量 + 排气能量建立）
@@ -29,9 +30,9 @@ turbo.rpm_gain,0.65,-,转速对涡轮转速的贡献（排气流量 ≈ 转速 �
 turbo.whistle_hz_min,1500,Hz,听感下限
 turbo.whistle_hz_max,8000,Hz,听感上限
 turbo.whistle_curve,0.8,-,转速 -> 频率的幂次（亚线性）
-turbo.whistle_gain,0.09,-,啸叫幅度（再乘 转速²）
+turbo.whistle_gain,0.065,-,啸叫幅度（再乘 转速²）
 turbo.whistle_q,8.0,-,啸叫窄带 Q
-turbo.whistle_tone,0.5,-,正弦/带噪混合比例
+turbo.whistle_tone,0.30,-,正弦/带噪混合比例
 turbo.surge_gain,0.16,-,喘振（压气机失速）总量
 turbo.surge_hz,2600,Hz,喘振噪声中心
 turbo.surge_q,1.6,-,喘振噪声带 Q
@@ -72,7 +73,9 @@ tyre.lock_wobble_hz,5.5,Hz,锁死尖叫的颤音率
 tyre.lock_wobble_depth,0.06,-,颤音深度（频率调制）
 tyre.lock_attack_s,0.03,s,锁死起振（去咔嗒）
 # ---- 风噪 -------------------------------------------------------------------
-wind.gain,0.12,-,参考车速下的幅度
+trackside.crowd,0.055,-,近看台人群声
+trackside.reflection,0.14,-,看台早期反射
+wind.gain,0.17,-,参考车速下的幅度
 wind.speed_ref_ms,90,m/s,参考车速（≈324 km/h）
 wind.power_law,2.0,-,幅度 ∝ 车速^2（动压）
 wind.cut_hz_min,180,Hz,低速截止
