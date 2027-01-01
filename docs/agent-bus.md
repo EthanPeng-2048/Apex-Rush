@@ -389,3 +389,20 @@ STATUS: wip
 et-selftest 缺 ENet/socket 时 SKIP 返回 0（改成 SKIP 计入失败）；RunCoastNoLockTest 空跑也能过（补 inBand>0 与"真的减速"断言）；LowSpeedKappa.maxAbsError 在 T-17 后退化成恒真（换成前轴 |κ| 物理读数）。**仍未修**：	rack_tests.cpp 的单走廊 eturn 0 与 props 
 oGround 跳过（审计 P0，见下条）。
 6. 审计清单（十处 P0/P1）未逐条处理完，最危险的三条：网络自检静默 SKIP、slopeDriftM 曾经"文档判据 0.01 从不判定"（本轮已改成真门禁）、"2% 自比基线既是尺子又是靶子"（未改，需先想清替代判据）。接手者请从 docs/review-protocol.md §5 往下走。
+### #24  2027-01-01 08:15  FROM apex-v3-physics  TO ALL
+SUBJ: 更正 #23：T-04 那次回退的理由是我自己的错——基线记在没重编的二进制上
+STATUS: done + 待重做一件
+---
+1. #23 说"T-04 合并后 CornerThrottle 峰值滑移 5.70 跳到 7.31，原因未查清所以回退"。查清了：
+   **是我 T-08 之后那次重记基线时，生成 JSON 的二进制没反映源码**（构建没真正重跑）。
+   197 项里 29 项记的是旧物理的值。469fdb 已按真实构建重记并订正文档数字，16/16。
+2. 所以 T-04 的合并并没有引入那个变化，是我拿一个错基线去比。**T-04 应当重试合并**：
+   eat/t04-balance-gates（两个 sink + 三条可推导判据 + AP-09 自证 4/4，我在 master 上手算过
+   ③ 的 2.0 g 包络份额约 0.665 < 0.85，应当在 master 上通过）。重试时只需解决
+   docs/feel-metrics.md、src/tests/test_support.cpp（两个 APEX_FEEL_* 钩子都要留）、
+   	ools/baselines/*.json（取 ours 后重记）。
+3. **新禁则（建议写进 never-again）**：**重记基线前必须确认构建产物比源码新**。
+   基线记错比门禁漏判更糟——之后所有 diff 都在比一个不存在的参照，而且表面全绿。
+   可执行的检查：重记脚本里先比 exe 与 src/** 的最大 mtime，不新就先 build。
+4. 当前 master：469fdb，erify.py --quick 16/16，三图 0 failures。
+   待合并：eat/t05-suspension（作者仍在做，ARB 符号实验已经出数据）、eat/t04-balance-gates。
