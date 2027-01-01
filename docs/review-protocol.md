@@ -64,6 +64,23 @@
   `每样品转角 ≤ 该处解析转角 + 2°`，而不是把全局常数从 4° 拧到 2°。
 - 不许删门禁；不许把断言改成打印。
 
+### 5.1 门禁清单（`python tools/verify.py --quick` 逐条对应）
+
+| 门（`verify.py` 里的名字） | 判据 | 判别力自证 |
+|---|---|---|
+| `drive-test <map>` ×3 | 三张图 0 failures | 门禁本身是断言集合 |
+| `lap-sim shanghai_intl` | 圈速落在 `lap_reference.csv` 的窗口里（退出码 + 无 `[FAIL]`） | 窗口是数据，不是容差 |
+| `lap-sim script` | `tools/lap_sim.py` 的车参数与引擎**逐字相同**，圈速在窗口内（零容差） | 两套错法曾凑出同一个圈速（AP-12） |
+| `feel vs baseline (2025)` | `--feel` 205 项逐项对齐基线，超差线 2% | 七组确定性激励两次运行逐字节相同 |
+| **`balance (T-04 三判据)`** | `tools/check_balance.py`：① `betaDeg` 随 ay 严格递增且 1.5 g ≥0.1° ② `dSlipDeg` 严格递增且 1.5 g >0 ③ `envelopeFrac` ≤0.85（包络余量 ≥15%）@1.0/1.5/2.0 g | **`balance self-test`**：后防倾杆 ×20（真实过度转向）必须让①②红、手写合法读数必须全绿 |
+| `doc numbers vs baseline` | 文档引用的手感数字逐字等于基线 JSON | `--self-test`：每条声明改 1% 全部报警 |
+| `net/ui/audio-selftest` | 退出码 | 各套自带自证 |
+
+`balance` 的阈值来源写在 `tools/check_balance.py` 的文件头：包络 `1.2·L·aMax/v²` 里的
+1.2 就是 0.833 的来源（中性车在抓地极限处正好用满 1/1.2 的包络），0.85 = 0.833×1.02。
+**0.85 不是实测值**，也不许为了让哪台车变绿去动它（AP-11）；`K`（`Circle.understeerGradientDegPerG`）
+只记录、只打印，不再当判据 —— 那条 "F1 ≈ 0.5–2" 在本仓没有出处。
+
 ---
 
 ## 6. Definition of Done（每个交付）

@@ -92,6 +92,19 @@ VehicleParams SeasonCarParams(const Config& config) {
         std::printf("[car-data] feel: APEX_FEEL_STEER=%s overrides the steer assist\n",
                     overrideSteer);
     }
+    // APEX_FEEL_ARB_R=<乘数>：只缩放后防倾杆刚度，别的都不动。存在的理由是
+    // docs/never-again.md AP-09：一条"平衡"门禁必须能证明自己会报警，而最容易
+    // 讲清楚的已知缺陷就是"后防倾杆过硬 → 后轴外侧轮载荷转移过多 → 转向过度"。
+    // 它只给自证用（tools/check_balance.py --self-test 会带着它跑一遍），默认 1.0，
+    // 不在任何正式门禁的路径上。
+    if (const char* overrideArb = std::getenv("APEX_FEEL_ARB_R")) {
+        const float k = std::strtof(overrideArb, nullptr);
+        if (k > 0.f) {
+            params.suspension.kArbR *= k;
+            std::printf("[car-data] feel: APEX_FEEL_ARB_R=%g -> kArbR %.0f N/m\n",
+                        static_cast<double>(k), static_cast<double>(params.suspension.kArbR));
+        }
+    }
     params.assists.absLevel = ParseAssistLevel(cfg, "abs", DefaultAssistLevel("abs"));
     params.assists.tcLevel = ParseAssistLevel(cfg, "tc", DefaultAssistLevel("tc"));
     params.assists.escLevel = ParseAssistLevel(cfg, "esc", DefaultAssistLevel("esc"));

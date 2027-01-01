@@ -51,6 +51,14 @@ CLAIMS = [
      r"[\d.]+\(0\.1 Hz\) → \*\*([\d.]+)\(3 Hz\)\*\*", "SweepSteer.gain3Hz", 3),
     ("docs/feel-metrics.md", "### 5.5 现行基线", "## 6. 观察清单",
      r"相位 \*\*([\d.]+)° @1 Hz\*\*", "SweepSteer.phaseLag1HzDeg", 3),
+    # §5.8 的平衡三判据表（T-04）。这三条是"平衡好不好"的现行判据，比 K 更需要
+    # 防手抄漂移：门禁比的就是这三个数，文档一漂就会有人照着改阈值。
+    ("docs/feel-metrics.md", "### 5.8 平衡三判据", "## 6. 观察清单",
+     r"\| 1\.5 g \| \+([\d.]+) \|", "Circle.a1p5g.betaDeg", 4),
+    ("docs/feel-metrics.md", "### 5.8 平衡三判据", "## 6. 观察清单",
+     r"\| 1\.5 g \| \+[\d.]+ \| \+([\d.]+) \|", "Circle.a1p5g.dSlipDeg", 4),
+    ("docs/feel-metrics.md", "### 5.8 平衡三判据", "## 6. 观察清单",
+     r"\| 2\.0 g \| \+[\d.]+ \| \+[\d.]+ \| ([\d.]+) \|", "Circle.a2p0g.envelopeFrac", 4),
     ("docs/tyre-model-v2.md", "### 6.3 ", "## 7. 明确不做",
      r"Braking\.stopDistanceM \| ([\d.]+) \|", "Braking.stopDistanceM", 3),
     ("docs/tyre-model-v2.md", "### 6.3 ", "## 7. 明确不做",

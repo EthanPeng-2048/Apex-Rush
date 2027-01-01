@@ -173,6 +173,36 @@ def check_feel():
          f"{over} 项超差 / {miss} 项只在一侧（超差线 2%）")
 
 
+def check_balance():
+    """平衡三判据（`docs/feel-metrics.md` §7 T-04）—— 替掉"K 落在 0.5–2"。
+
+    以前"平衡好不好"只靠 `Circle.understeerGradientDegPerG` 去比一个 F1 区间，
+    而那条区间在本仓 `docs/physics-v3.md` 里搜不到（只有 §2 的一句"F1 ≈ 0.5–2"），
+    按 review-protocol 维度 B 与 AP-11 不能当靶。现在换成三条能从几何与物理推出来的
+    判据（① 侧偏角随 ay 严格递增且 1.5 g 不退化 ② 前后轴侧偏角差随 ay 严格递增且
+    1.5 g 为正 ③ 转向包络余量 ≥15%），阈值推导写在新工具的模块 docstring 里。
+
+    判据只读 `--feel` 的 JSON，不碰物理；`--self-test` 是同一条 AP-09 自证：
+    后防倾杆放大 20 倍（真实过度转向）必须让 ① ② 变红，合成合法读数必须全绿。
+    """
+    script = os.path.join(REPO, "tools", "check_balance.py")
+    rc, out = run([sys.executable, script])
+    fails = re.findall(r"^\[FAIL\].*$", out, re.M)
+    passed = re.findall(r"^\[PASS\] (?:①|②|③)", out, re.M)
+    note("balance (T-04 三判据)", rc == 0 and not fails and len(passed) == 3,
+         f"{len(passed)}/3 判据成立" if not fails else f"{len(fails)} 条判据不成立")
+    if fails:
+        for line in out.splitlines():
+            if line.strip() and not line.startswith("[PASS]"):
+                print("      " + line.strip()[:200])
+    rc, out = run([sys.executable, script, "--self-test"])
+    last = [l for l in out.strip().splitlines() if l.strip()]
+    note("balance self-test", rc == 0, (last[-1][:110] if last else ""))
+    for line in out.splitlines():
+        if line.startswith("[FAIL]"):
+            print("      " + line.strip()[:200])
+
+
 def check_selftests():
     for flag, name in (("--net-selftest", "net-selftest"), ("--ui-selftest", "ui-selftest"),
                        # 音频 DSP 的无头判据（docs/audio.md §5）：退出码即判据结果，
@@ -282,6 +312,7 @@ def main():
     check_lapsim()
     check_lapsim_script()
     check_feel()
+    check_balance()
     check_doc_numbers()
     check_selftests()
     check_visuals(quick)
