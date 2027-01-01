@@ -48,11 +48,10 @@ K 仍然打印（`Circle.understeerGradientDegPerG`），但它只是**参考方
   1. `synthetic-legal`：手写的合法读数 → 三条必须全绿（**不误报**那一半）；
   2. `synthetic-stuck-beta`：把 betaDeg 四档都改成常数（传感器卡死/常偏置）→ ① 必须红；
   3. `synthetic-envelope`：把 envelopeFrac 乘 1.25（包络吃掉）→ ③ 必须红；
-  4. `physics-rear-arb-20x`：**真物理**，`APEX_FEEL_ARB_R=20` 把后防倾杆放大 20 倍
-     （后轴外侧轮载荷转移过大 → 转向过度）→ ① 与 ② 必须同时红。这一条同时先
-     验证"不加缺陷时 ① 与 ② 是绿的"，否则它没有判别力可言。
-第 2、3 条是合成输入（改 JSON，不改物理），第 4 条是真实的已知缺陷 —— AP-09 要的
-正是"把已知缺陷喂进去必须报警"。
+  4. 后防倾杆 ×20，后轴轮荷差必须增大、前轴轮荷差缩小。防倾杆抑制侧倾，
+     在这个工况下仅靠刚度不能保证失稳。
+  5. 后轴抓地下降 15%，在四档真实加速度递增时必须检出后轴先滑。
+  6. 后轴抓地减半，稳态圆不再可跟踪，必须拒收这组测量。
 """
 import argparse
 import json
@@ -236,20 +235,21 @@ def self_test(exe):
     cases.append(("synthetic-envelope（envelopeFrac ×1.25，包络吃满）",
                   mutate(legal, envelope), {"③"}))
 
-    # 真物理：后防倾杆 ×20 = 后轴外侧轮载荷转移过大 = 转向过度（已知缺陷）。
-    physics = None
-    if os.path.exists(exe):
-        try:
-            physics = run_feel(exe, os.path.join(REPO, ".verify", "balance_arb.json"),
-                              env={"APEX_FEEL_ARB_R": "20"})
-        except MissingSink as exc:
-            print(f"[FAIL] self-test: {exc}")
-    baseline = None
-    if os.path.exists(exe):
-        try:
-            baseline = run_feel(exe, os.path.join(REPO, ".verify", "balance_base.json"))
-        except MissingSink as exc:
-            print(f"[FAIL] self-test: {exc}")
+    try:
+        def measure(name, **env):
+            return run_feel(exe, os.path.join(REPO, ".verify", "balance_" + name + ".json"), env)
+        baseline = measure("base")
+        stiff = measure("arb", APEX_FEEL_ARB_R="20")
+        loose = measure("loose", APEX_FEEL_REAR_GRIP="0.85")
+        lost = measure("lost", APEX_FEEL_REAR_GRIP="0.5")
+        if red_set(baseline):
+            print("[FAIL] self-test: 基线未通过三条判据")
+            return False
+        series(stiff)
+        red_set(loose)
+    except (MissingSink, OSError) as exc:
+        print(f"[FAIL] self-test: {exc}")
+        return False
 
     failures = 0
     for name, data, want in cases:
@@ -259,28 +259,32 @@ def self_test(exe):
         print(f"[{'PASS' if ok else 'FAIL'}] self-test {name}: 报红 {sorted(got) or '无'}"
               + ("" if ok else f"（应为 {sorted(want) or '无'}）"))
 
-    if physics is None or baseline is None:
-        print("[FAIL] self-test physics-rear-arb-20x: 没有 apex-tests.exe，真物理用例没跑"
-              "（判不了就是判不了，不算通过）")
-        failures += 1
-    else:
-        base_red = red_set(baseline)
-        got = red_set(physics)
-        # 判据 ① ② 必须在"无缺陷"那次是绿的，否则这条自证没有判别力可言。
-        armed = {"①", "②"} - base_red
-        ok = {"①", "②"} <= got
-        if not {"①", "②"} <= armed:
-            print(f"[FAIL] self-test physics-rear-arb-20x: 基线上 ① ② 本来就不绿"
-                  f"（{sorted(base_red) or '无'}），这条自证无判别力")
-            failures += 1
-        else:
-            print(f"[{'PASS' if ok else 'FAIL'}] self-test physics-rear-arb-20x"
-                  f"（APEX_FEEL_ARB_R=20，后防倾杆放大 20 倍 → 转向过度）:"
-                  f" 基线报红 {sorted(base_red) or '无'} → 缺陷报红 {sorted(got)}"
-                  + ("" if ok else "（① ② 应同时红）"))
-            failures += 0 if ok else 1
-    print(f"[{'PASS' if failures == 0 else 'FAIL'}] self-test: "
-          f"{len(cases) + 1 - failures}/{len(cases) + 1} 个用例按声明报红/报绿")
+    def transfer(data, label, axle):
+        key = "Circle." + label + ".loadFrac"
+        return abs(data[key + str(axle)] - data[key + str(axle + 1)])
+
+    arb_ok = all(transfer(stiff, label, 2) > transfer(baseline, label, 2)
+                 and transfer(stiff, label, 0) < transfer(baseline, label, 0)
+                 for label in ENVELOPE_LEVELS)
+    loose_ok = "②" in red_set(loose) and loose["Circle.a1p5g.dSlipDeg"] < 0
+    # A loss of the acceleration staircase is a failed measurement, never
+    # evidence of good balance. Verify the actual loss of control as well.
+    lost_ok = False
+    try:
+        series(lost)
+    except MissingSink:
+        ay = [lost[f"Circle.{label}.ayG"] for label, _ in LEVELS]
+        beta = [lost[f"Circle.{label}.betaDeg"] for label, _ in LEVELS]
+        lost_ok = (all(v > 0 for v in ay) and not strictly_increasing(ay)
+                   and all(abs(v) < 180 for v in beta) and not strictly_increasing(beta)
+                   and -180 < lost["Circle.a1p5g.dSlipDeg"] < 0)
+    physical = [("rear-arb-load-transfer", arb_ok), ("rear-grip-oversteer", loose_ok),
+                ("lost-circle", lost_ok)]
+    for name, ok in physical:
+        failures += int(not ok)
+        print(f"[{'PASS' if ok else 'FAIL'}] self-test {name}")
+    total = len(cases) + len(physical)
+    print(f"[{'PASS' if not failures else 'FAIL'}] self-test: {total-failures}/{total}")
     return failures == 0
 
 

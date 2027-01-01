@@ -33,6 +33,7 @@ import rush.engine.track;
 import rush.engine.lapsim;
 
 #include "tests/tests.h"
+#include "game/PlayerControls.h"
 
 namespace apex::tests {
 // High-speed steering stability on a bare ground plane. The circuit is a
@@ -64,6 +65,98 @@ int RunFlatStabilityTest(IPhysicsWorld& world) {
     };
 
     const float dt = 1.f / 240.f;  // matches Game::kFixedDt
+    for (auto p : {params.frontTire, params.rearTire}) {
+        float best = 0.f, at = 0.f;
+        auto shape = [&](float k) { return TireShape(p.By, p.C, p.E, k); };
+        for (int i = 0; i <= 6000; ++i) {
+            const float k = i / 2000.f;
+            if (shape(k) > best) { best = shape(k); at = k; }
+        }
+        check(at >= 0.12f && at <= 0.15f && std::fabs(at - p.PeakSlipRatio()) < 0.001f &&
+                  shape(1.f) < 0.85f, "tyre: peak and lock loss", at, p.PeakSlipRatio());
+        TireModel wheel(p);
+        const float v = 340.f / 3.6f;
+        wheel.SetIntegrator(v / p.wheelRadius, 0.f);
+        TireModel::Output readout;
+        for (int i = 0; i < 480; ++i)
+            readout = wheel.Compute(2000.f, {0,0,v}, {0,0,1}, {1,0,0}, 0.f, 0.f, dt);
+        check(std::fabs(readout.slipRatio) < 0.001f, "tyre: free roll at 340 km/h",
+              readout.slipRatio, 0.f);
+        for (int i = 0; i < 240; ++i)
+            readout = wheel.Compute(2000.f, {0.5f,0,1}, {0,0,1}, {1,0,0}, 0.f, 0.f, dt);
+        check(std::fabs(readout.slipAngleDeg - 26.565f) < 0.01f, "tyre: low speed slip angle",
+              readout.slipAngleDeg, 26.565f);
+    }
+    {
+        ErsUnit unit;
+        unit.Init(params.ers, static_cast<std::uint8_t>(VehicleCapability::Ers));
+        ErsUnit::StepInput request{};
+        request.dt = dt;
+        request.speed = 30.f;
+        request.brake = 1.f;
+        unit.Step(request);
+        check(unit.StateRef().charge == params.ers.baseCharge, "ers: no free recovery",
+              unit.StateRef().charge, params.ers.baseCharge);
+        request.regenLimitW = 60000.f;
+        unit.Step(request);
+        const float stored = (unit.StateRef().charge - params.ers.baseCharge) * params.ers.capacity;
+        check(unit.StateRef().power == -60000.f && std::fabs(stored + unit.StateRef().power*dt) < 0.5f,
+              "ers: generator work matches stored energy", stored, 60000.f * dt);
+    }
+
+    // Mirrored suspension and equal wheel torque must preserve the centre
+    // plane. Allow at most one tyre width over a full straight, with no
+    // steering assist to hide a persistent pull.
+    for (const char* season : {"2025", "2026"}) {
+        for (bool open : {false, true}) {
+            auto plane = MakeTestWorld(dt);
+            plane->SetGravity({0.f, -9.81f, 0.f});
+            (void)plane->CreateBody(ground);
+            auto spec = VehicleParamsForSeason(season, VehicleParams{});
+            TunePlayerControls(spec.controls, dt);
+            spec.controls.steerLevel = AssistLevel::Off;
+            spec.assists.escLevel = AssistLevel::Off;
+            if (open) {
+                spec.differential.lockFactorAccel = 0.f;
+                spec.differential.lockFactorDecel = 0.f;
+            }
+            Vehicle straight;
+            straight.Spawn(*plane, pose, spec);
+            CarInput hand{};
+            hand.handbrake = true;
+            for (int i = 0; i < 240; ++i) {
+                straight.Update({}, dt);
+                plane->Step(dt);
+            }
+            straight.Update(hand, dt);
+            const auto handState = straight.SaveState();
+            check(handState.brakePerWheel[0] == 0.f && handState.brakePerWheel[1] == 0.f &&
+                      handState.brakePerWheel[2] > 0.f && handState.brakePerWheel[3] > 0.f,
+                  "brakes: handbrake is rear only", handState.brakePerWheel[0], 0.f);
+            plane->Step(dt);
+            straight.Reset(pose);
+            float peak = 0.f;
+            for (int tick = -240; tick < 2400; ++tick) {
+                CarInput input{};
+                if (tick >= 0 && tick < 1920) input.throttle = 1.f;
+                straight.Update(input, dt);
+                plane->Step(dt);
+                const auto& state = straight.State();
+                peak = std::max(peak, std::fabs(state.transform.position.x));
+                if (tick == 1919 || tick == 2399) {
+                    const auto snap = straight.SaveState();
+                    std::printf("straight %s %s %s: x=%.6f z=%.2f dLoad=%.3f dOmega=%.5f\n",
+                                season, open ? "open" : "LSD", tick == 1919 ? "power" : "coast",
+                                state.transform.position.x, state.transform.position.z,
+                                state.wheels[2].load - state.wheels[3].load,
+                                snap.wheelOmega[2] - snap.wheelOmega[3]);
+                }
+            }
+            check(straight.State().transform.position.z > 200.f && peak < 0.30f,
+                  "flat: zero-steer power and coast stay straight", peak, 0.30f);
+        }
+    }
+
     auto step = [&](const CarInput& in, float seconds) {
         const int n = static_cast<int>(seconds / dt + 0.5f);
         for (int i = 0; i < n; ++i) {
@@ -151,19 +244,7 @@ int RunFlatStabilityTest(IPhysicsWorld& world) {
     return failures;
 }
 
-// Component-level differential regression (backend-agnostic — the Differential
-// never touches IPhysicsWorld, so it runs once per drive-test, not per engine):
-//  1. spool-equivalence baseline: preload=ramp=0 with lockFactor=1 splits
-//     exactly 50:50 (bias = 0) for any split state — the old rigid-driveline
-//     behaviour, used as the difference reference;
-//  2. cornering: a growing split (outer wheel faster, delta>0) pushes bias
-//     toward the faster wheel — driveL > driveR;
-//  3. open differential: lockFactor=0 caps the bias at 0 → 50:50 even under a
-//     growing split;
-//  4. decel parameter set: engine braking (negative axle drive) uses the decel
-//     lockFactor, capping the bias far below the accel cap;
-//  5. slew limit: the bias torque cannot step more than biasRateLimit*dt per
-//     substep, and converges to the preload over subsequent substeps.
+// The clutch may resist relative motion but must never pick a side.
 int RunDifferentialTest() {
     int failures = 0;
     auto check = [&failures](bool ok, const char* what, float got, float want) {
@@ -178,73 +259,49 @@ int RunDifferentialTest() {
     in.wheelInertia = 1.5f;  // rear tire inertia, as the orchestrator passes it
     in.fxTorqueDiff = 0.f;   // no tire reaction in the component harness
 
-    {
-        DifferentialParams p;
-        p.preloadAccel = 0.f;
-        p.rampAccel = 0.f;
-        p.lockFactorAccel = 1.f;
+    in.dt = 1.f / 240.f;
+    for (float drive : {9000.f, -9000.f}) {
+        in.axleDrive = drive;
+        Differential left, right, open;
+        left.Init({});
+        right.Init({});
+        DifferentialParams unlocked;
+        unlocked.lockFactorAccel = unlocked.lockFactorDecel = 0.f;
+        open.Init(unlocked);
+        left.Step(in);
+        check(left.StateRef().bias == 0.f && left.StateRef().delta == 0.f,
+              "no split from preload", left.StateRef().bias, 0.f);
+
+        // Unequal ground reactions, then their mirror. The wheel with
+        // less resistance spins faster and must receive LESS torque.
+        in.fxTorqueDiff = -300.f;
+        left.Step(in);
+        open.Step(in);
+        in.fxTorqueDiff = 300.f;
+        right.Step(in);
+        check(left.StateRef().bias == -right.StateRef().bias &&
+                  left.StateRef().delta == -right.StateRef().delta,
+              "mirrored loads swap outputs", left.StateRef().bias, -right.StateRef().bias);
+        check(left.StateRef().bias < 0.f && left.StateRef().delta > 0.f &&
+                  left.StateRef().delta < open.StateRef().delta,
+              "clutch opposes slip", left.StateRef().bias, 0.f);
+        check(open.StateRef().bias == 0.f, "open diff has no bias", open.StateRef().bias, 0.f);
+        in.fxTorqueDiff = 0.f;
+        for (int i = 0; i < 240; ++i) left.Step(in);
+        check(left.StateRef().delta == 0.f && left.StateRef().bias == 0.f,
+              "split settles without chatter", left.StateRef().delta, 0.f);
+    }
+
+    for (float drive : {9000.f, -9000.f, 10.f}) {
         Differential d;
-        d.Init(p);
-        in.dt = 1.f;
-        in.axleDrive = 9000.f;
-        for (int i = 0; i < 4; ++i) {
-            const Differential::Output out = d.Step(in);
-            check(out.driveL == 4500.f, "spool baseline: exact 50:50 split",
-                  out.driveL, 4500.f);
-            check(out.driveR == 4500.f, "spool baseline: exact 50:50 split",
-                  out.driveR, 4500.f);
-        }
-    }
-
-    {
-        Differential d;  // defaults: preloadAccel 40, rampAccel 120, lock 0.65
-        d.Init(DifferentialParams{});
-        in.dt = 1.f;  // one-shot steps: slew (4000 Nm/s) is never binding
-        in.axleDrive = 9000.f;
-        // Preload spins the split up (no tire reaction here), then the ramp
-        // term takes over: the fast (left) wheel must get more drive.
-        Differential::Output out;
-        for (int i = 0; i < 2; ++i) out = d.Step(in);
-        check(out.driveL > out.driveR, "corner: bias toward the faster wheel",
-              out.driveL - out.driveR, 1.f);
-    }
-
-    {
-        DifferentialParams p;
-        p.lockFactorAccel = 0.f;  // open diff
-        Differential d;
-        d.Init(p);
-        in.dt = 1.f;
-        in.axleDrive = 9000.f;
-        Differential::Output out;
-        for (int i = 0; i < 4; ++i) out = d.Step(in);
-        check(std::fabs(out.driveL - out.driveR) < 1e-3f,
-              "open diff: bias capped at zero -> 50:50", out.driveL - out.driveR, 0.f);
-    }
-
-    {
-        // Decel vs accel parameter sets at the same split: engine braking
-        // must bias far below power (decel lockFactor/ramp). Steady state
-        // with no tire reaction: the split grows to the clutch slip limit,
-        // so bias = preload + ramp * 2*deltaMax per set.
-        const float dm = DifferentialParams{}.deltaMax;
-        Differential d;  // defaults
-        d.Init(DifferentialParams{});
-        in.dt = 0.1f;
-        in.axleDrive = -9000.f;  // engine braking
-        Differential::Output out;
-        for (int i = 0; i < 60; ++i) out = d.Step(in);
-        const float biasDecel = (out.driveL - out.driveR) * r;
-        const float wantDecel = 8.f + 30.f * 2.f * dm;
-        check(std::fabs(biasDecel - wantDecel) < 1e-1f, "decel: bias uses the decel ramp",
-              biasDecel, wantDecel);
-        Differential da;
-        da.Init(DifferentialParams{});
-        in.axleDrive = 9000.f;  // power
-        for (int i = 0; i < 60; ++i) out = da.Step(in);
-        const float biasAccel = (out.driveL - out.driveR) * r;
-        check(biasAccel > 2.f * biasDecel, "decel: bias far below power bias", biasAccel,
-              2.f * biasDecel);
+        d.Init({});
+        in.axleDrive = drive;
+        in.fxTorqueDiff = 2000.f;
+        for (int i = 0; i < 24; ++i) d.Step(in);
+        // At the 1 rad/s split stop: capacity = preload + ramp * 2.
+        const float expected = drive < 0.f ? 68.f : (drive == 10.f ? 0.65f * drive * r : 280.f);
+        check(std::fabs(d.StateRef().bias - expected) < 0.01f,
+              "power/coast ramp and torque cap", d.StateRef().bias, expected);
     }
 
     {
@@ -256,16 +313,16 @@ int RunDifferentialTest() {
         in.axleDrive = 9000.f;
         const float slewPerStep = 4000.f / 240.f;  // 16.667 Nm
         // driveL - driveR = bias / r, so bias = (driveL - driveR) * r.
-        const auto o1 = d.Step(in);
-        const float b1 = (o1.driveL - o1.driveR) * r;
+        d.Step(in);
+        const float b1 = d.StateRef().bias;
         check(std::fabs(b1 - slewPerStep) < 1e-2f, "slew: bias rate limited per substep", b1,
               slewPerStep);
-        const auto o2 = d.Step(in);
-        const float b2 = (o2.driveL - o2.driveR) * r;
+        d.Step(in);
+        const float b2 = d.StateRef().bias;
         check(std::fabs(b2 - 2.f * slewPerStep) < 1e-2f, "slew: bias slews toward preload", b2,
               2.f * slewPerStep);
-        const auto o3 = d.Step(in);
-        const float b3 = (o3.driveL - o3.driveR) * r;
+        d.Step(in);
+        const float b3 = d.StateRef().bias;
         check(std::fabs(b3 - 40.f) < 1e-2f, "slew: bias converges to preload", b3, 40.f);
     }
 
@@ -429,7 +486,7 @@ int RunAeroTest() {
     frame.chassis.position = {0.f, 0.5f, 0.f};
     frame.chassis.rotation = Quat{0.f, 0.f, 0.f, 1.f};
     frame.forward = {0.f, 0.f, 1.f};
-    frame.right = {1.f, 0.f, 0.f};
+    frame.left = {1.f, 0.f, 0.f};
     frame.up = {0.f, 1.f, 0.f};
 
     AeroKit aero;
@@ -442,7 +499,7 @@ int RunAeroTest() {
     frame.angularVelocity = {};
     const AeroKit::Output out = aero.Compute(frame, WingMode::ZMode, false);
     check(out.sideForce.x < 0.f, "left slip -> restoring rightward force", out.sideForce.x, 0.f);
-    check(out.yawMoment.y < 0.f, "left slip -> restoring (negative) yaw moment",
+    check(out.yawMoment.y > 0.f, "left slip -> restoring (positive) yaw moment",
           out.yawMoment.y, 0.f);
     // COP raised by copHeight above the chassis origin.
     const float copHeight = AeroKitParams{}.copHeight;
@@ -454,7 +511,7 @@ int RunAeroTest() {
     const AeroKit::Output out2 = aero.Compute(frame, WingMode::ZMode, false);
     check(out2.sideForce.x > 0.f, "right slip -> restoring leftward force", out2.sideForce.x,
           0.f);
-    check(out2.yawMoment.y > 0.f, "right slip -> restoring (positive) yaw moment",
+    check(out2.yawMoment.y < 0.f, "right slip -> restoring (negative) yaw moment",
           out2.yawMoment.y, 0.f);
 
     // Standstill: q = 0, the stability terms vanish exactly.

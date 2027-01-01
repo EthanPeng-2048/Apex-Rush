@@ -71,13 +71,11 @@ float LateralAt(const Track& track, int corridorId, float distance, const Vec3& 
 std::array<Vec3, 4> WheelHubs(const Transform& chassis, float wheelbase, float trackWidth) {
     const float halfWb = wheelbase * 0.5f;
     const float halfTrack = trackWidth * 0.5f;
-    // 局部 +X = 几何左（physics.cppm 的 CarFrame 注释：+Z fwd / +X geom-left），
-    // 所以硬点的 x 符号决定 FL 与 FR 的对应，与 vehicle_impl.cpp:928-932 一致。
     std::array<Vec3, 4> hubs{};
-    hubs[kFl] = chassis.position + TransformDirection(chassis, Vec3{-halfTrack, 0.f, halfWb});
-    hubs[kFr] = chassis.position + TransformDirection(chassis, Vec3{halfTrack, 0.f, halfWb});
-    hubs[kRl] = chassis.position + TransformDirection(chassis, Vec3{-halfTrack, 0.f, -halfWb});
-    hubs[kRr] = chassis.position + TransformDirection(chassis, Vec3{halfTrack, 0.f, -halfWb});
+    for (int i = 0; i < 4; ++i) {
+        const Vec3 local{wheel::kSideSign[i] * halfTrack, 0.f, i < 2 ? halfWb : -halfWb};
+        hubs[i] = chassis.position + TransformDirection(chassis, local);
+    }
     return hubs;
 }
 
@@ -93,8 +91,8 @@ WheelOutside WheelsOutside(const Track& track, int corridorId, const std::array<
         if (!cp.valid) continue;
         const float lat = LateralAt(track, corridorId, dWheel, hubs[i]);
         out.lateral[i] = lat;
-        out.outLeft[i] = lat < cp.lateral[3];
-        out.outRight[i] = lat > cp.lateral[7];
+        out.outLeft[i] = lat > cp.lateral[7];
+        out.outRight[i] = lat < cp.lateral[3];
         if (out.outLeft[i] || out.outRight[i]) out.any = true;
     }
     out.allLeft = out.outLeft[kFl] && out.outLeft[kFr] && out.outLeft[kRl] && out.outLeft[kRr];
@@ -103,23 +101,7 @@ WheelOutside WheelsOutside(const Track& track, int corridorId, const std::array<
 }
 
 float SignedCurvatureAt(const Track& track, int corridorId, float distance) {
-    const float magnitude = track.CurvatureAt(corridorId, distance);
-    if (corridorId < 0 || corridorId >= track.CorridorCount()) return magnitude;
-    const TrackCorridor& c = track.CorridorAt(corridorId);
-    const size_t n = c.samples.size();
-    if (n < 3) return magnitude;
-    float t = 0.f;
-    const size_t i = FindSampleIndex(c, distance, &t);
-    const size_t prev = c.closed ? (i + n - 1) % n : (i > 0 ? i - 1 : 0);
-    const size_t next = c.closed ? (i + 1) % n : std::min(i + 1, n - 1);
-    Vec3 f0 = c.samples[prev].forward;
-    Vec3 f1 = c.samples[next].forward;
-    f0.y = 0.f;
-    f1.y = 0.f;
-    if (LengthSq(f0) < 1e-8f || LengthSq(f1) < 1e-8f) return magnitude;
-    // Cross(f0, f1).y > 0 ⇒ 转向 +X ⇒ 转向 right 一侧（right = Cross(up, forward)）。
-    const float turn = Cross(Normalize(f0), Normalize(f1)).y;
-    return turn >= 0.f ? magnitude : -magnitude;
+    return track.CurvatureSignedAt(corridorId, distance);
 }
 
 int InsideSide(float signedCurvature) { return signedCurvature > 0.f ? 1 : -1; }
