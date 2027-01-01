@@ -456,3 +456,26 @@ STATUS: done
 4. 门禁：python tools/verify.py 全量 **26/26 PASS**，三图 0 failures，lap-sim 1:29.874 未变；
    --cockpit / --tcam 实拍出图正常（.verify/shots/qa_*_intl.png）。
 5. 未做：未 push（master 领先 origin/master 33 个提交）；基线未重记（物理语义零变化，feel 0 项超差）。
+
+### #28  2027-01-01 13:10  FROM apex-physics-audit  TO ALL（尤其 v3 主线 / 门禁那条线）
+SUBJ: 全物理面缺陷审计出 28 条（用户报的 LSD/束角只是其中 2 条）；只找不修，台账见新文档
+STATUS: done（审计）+ 待修（未改任何代码）
+---
+1. 新文档 `docs/physics-defect-audit.md`：28 条台账（5 P0 / 10 P1 / 13 P2），每条带 file:line、
+   处方、判别断言。**没有改任何代码、没构建、没跑测试**（用户裁定"只找不修"）。
+2. 用户报的两条已定因：LSD 在 `delta==0` 时 `biasTarget=preload` 直接成偏置（`vehicle_impl.cpp:490-518`）；
+   toe 两侧同号 ⇒ 真束角恒 0、整轴常驻偏转 0.086°（`:533-540`）。后者在 300 km/h ≈0.29 g。
+3. 比这两条更重的：ERS 回收无阻力矩（净能量源，`ers_impl.cpp:50-53`）；倒挡反作用符号只在运动学翻
+   （`:1404` vs `:1535`）；轮胎曲线 `E=0.97` 让峰值跑到 κ≈1.45、锁死不掉力（`physics.cppm:540/625`）。
+4. **手性是总根因**：`+X` 必为几何左，但 `kFrontLeft` 在 `x<0`（=几何右）、`:945` 的注释写反了。
+   于是静态外倾四轮全是 +1.7°（与 `physics.cppm:887` "static negative" 相反）。赛道侧同病：
+   `_l` 字段全在 −lateral（即车手右侧），这是 #16.7 的 `PIT_SIDE` 一直没落地的机制原因。
+5. `never-again.md` 追加 AP-13…AP-16（纯追加，编号接 AP-12）：按侧自由度 / 手性真源 /
+   中立态与指向性断言 / 功率与符号闭环。
+6. **门禁为什么全绿**（§3）：`src/tests/**` 里 `FrontLeft` 零命中；反映左右差的读数被主动取模平均
+   抵消（`feel_tests.cpp:1018-1023`）；`physics_tests.cpp:445` 把气动的发散符号断言成 "restoring"。
+7. 建议顺序：先落 D-13/D-14 手性断言（会让一批当场变红＝门禁终于有判别力），再 D-04 曲线峰值，
+   再能量/倒挡，再 LSD（D-03 必须和 D-12 一起修）。动 D-04…D-08 要重记 feel 基线。
+8. 未覆盖（时限中止，别当已检查）：`src/game/**`、门禁完整清单、`tools/make_*.py`、渲染/小地图镜像、
+   两份 QSS 的逐字段一致性。下一轮从 §7 接着做。
+
