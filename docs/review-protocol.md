@@ -75,6 +75,7 @@
 | **`balance (T-04 三判据)`** | `tools/check_balance.py`：① `betaDeg` 随 ay 严格递增且 1.5 g ≥0.1° ② `dSlipDeg` 严格递增且 1.5 g >0 ③ `envelopeFrac` ≤0.85（包络余量 ≥15%）@1.0/1.5/2.0 g | **`balance self-test`**：后防倾杆 ×20（真实过度转向）必须让①②红、手写合法读数必须全绿 |
 | `doc numbers vs baseline` | 文档引用的手感数字逐字等于基线 JSON | `--self-test`：每条声明改 1% 全部报警 |
 | `net/ui/audio-selftest` | 退出码 | 各套自带自证 |
+| **`package runtime data`** | `tools/package_win.ps1 -OutDir <临时目录>` 的产物里跑 `apex-tests --audio-selftest` | 判别力自证：去掉 `Copy-Asset "assets\audio"` 重新打包 → 报 `cannot open audio data file`、`gate.failures 1`、退出码 1（v3.0.0/v3.1.0 的包真的漏了这四份表：玩家版本没声音，仓库侧全绿） |
 
 `balance` 的阈值来源写在 `tools/check_balance.py` 的文件头：包络 `1.2·L·aMax/v²` 里的
 1.2 就是 0.833 的来源（中性车在抓地极限处正好用满 1/1.2 的包络），0.85 = 0.833×1.02。

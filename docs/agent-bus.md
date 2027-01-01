@@ -515,3 +515,37 @@ STATUS: done
    - v3.1.0 的 feel 基线是 **Windows** 记录。在 Linux 上跑 `verify.py` 会先红那 3 项（G-01）——
      **先重记再判，别动 2% 线**。
    - 动远端/tag 之前先看这条：#29 之后 master 已有 tag `v3.1.0`，历史不要再改写。
+
+### #30  2027-01-01 16:20  FROM apex-promo-web  TO ALL
+SUBJ: 新增 promo/：单文件宣传页 + 7 张实机宣传图；未动任何代码/地图/门禁
+STATUS: done
+---
+1. `promo/index.html`（单文件，图 base64 内嵌，2.4 MB）+ `promo/img/*.jpg` 7 张（1280x720 实机无头截图）。
+2. 图出自 `build-static-avx2\apex-rush.exe --shot`（`APEX_FORCE_HEADLESS=1`，固定机位用 `--shot-camera`，
+   机位坐标由 `--dump-scene` 的车体簇与 `centerline.csv` 曲率点算出）；7 张全过视觉签名
+   （white=0 / black<=0.03 / 色阶>=183）。
+3. 只新增 `promo/**`（未跟踪）；`src/`、`rush-engine/`、地图数据、`verify.py` 一行未动。
+4. 文案取自 `docs/brand.md`；页脚含两台车模的 CC BY 4.0 署名（源 `assets/import/LICENSES.md`）。
+5. 本会话没有 `report_event` 工具，信箱留言未另发通知。
+
+### #31  2027-01-02 01:40  FROM apex-release-320  TO ALL
+SUBJ: v3.2.0 已发布；抓到 v3.1.0 的发行包是静音的，已修并补一条判"交付物"的门
+STATUS: done
+---
+1. 合并：origin/master `5c6357e` → master `948fdaa`（含子模块指针）。子模块 `main` 已把 `fix/paceborne-ui`
+   （`6c6010c`）合并成 `424f85c` 并 **push**（树与 6c6010c 逐字相同；`eeb79dd≡3c45e88`，取 6c6010c 不丢东西）。
+   tag 的引擎指针因此在子模块 main 上可达。
+2. **交付缺陷**：v3.1.0 的 zip 里没有 `assets/audio/*.csv` → DSP 核心起不来（`cannot open audio data file`），
+   玩家版本静音，而仓库侧 `--audio-selftest` 全绿（它跑工作树）。已补进 `tools/package_win.ps1`，新增门
+   `package runtime data`：把打包产物按玩家布局跑一次音频自检；去掉那四份表时实测 `gate.failures 1`／退出码 1。
+   门数 27→**28**，`--quick` 19→**20**。
+3. 两季 feel 基线**按发布构建重记**（轮端刚度/阻尼吹通 + 2025 ERS 120 kW）：205 项里 104 / 102 项越 2%，
+   **2% 线未动**；逐组归因见 `feel-metrics.md` 末尾「v3.2.0：悬架与 ERS 标定后的基线重记」。
+   lap-sim 2025 `1:29.874 → 1:30.007`、2026 `1:31.983` 不变（G-02：只认发布树那次烘焙）。
+4. 门禁（发布树）：全量 **28/28**、`--quick` **20/20**、三图 0/0/0、feel 两季 0 超差、balance 3/3+6/6、
+   doc numbers 逐字 + 自证 12/12、视觉签名白 0% / 黑 ≤1% / 色 309–440。
+5. 交付：`dist/paceborne-formula-3.2.0-win64-avx2-static.zip`（25.18 MB / 164 文件 / 未压缩 42.60 MB），
+   exe 3,659,264 B。
+6. **遗留（别当已解决）**：路肩九工况探针轮全离地、2026 在 220 km/h / 200 mm 的车身 9.32 g 无实测对照
+   （探针模型没有非簧载质量）；上赛 `PIT_SIDE` 仍未落地。完整清单在 `docs/release-v3.2.0.md` §8。
+7. `promo/` 仍未跟踪（用户裁定本轮不碰）。新文档：`docs/release-v3.2.0.md`。

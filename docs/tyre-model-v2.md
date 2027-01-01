@@ -219,15 +219,15 @@ F = (1−w)·F_bristle + w·F_curve,  w = smoothstep(1.0, 3.0, |v|)
    又一次印证 §6.1 末尾那条：圈速这个标量对"哪一层改了"没有分辨力。
 
 现行读数（`tools/baselines/feel-baseline-2025.json`，`verify.py` 一比一对齐它；
-逐项表见 `feel-metrics.md` §5.5，并由 `tools/check_doc_numbers.py` 机器校验）：
+逐项表见 `feel-metrics.md` §5.5，并由 `tools/check_doc_numbers.py` 机器校验）。"现行"这一列在 **v3.2.0 收版时按悬架/ERS 标定后的构建重记**，口径见 `feel-metrics.md` 末尾的「v3.2.0：悬架与 ERS 标定后的基线重记」：
 
 | 指标 | 现行 | §6.2 表 |
 |---|---|---|
-| Braking.stopDistanceM | 26.657 | 23.40 |
-| Braking.peakDecelG | 1.7434 | 1.850 |
-| Circle.understeerGradientDegPerG | 0.1243 | 0.367 |
-| CornerThrottle.peakRearSlipDeg | **5.31** | 5.763 |
-| CornerThrottle.peakBetaDeg | **3.70** | 3.896 |
+| Braking.stopDistanceM | 26.348 | 23.40 |
+| Braking.peakDecelG | 1.7692 | 1.850 |
+| Circle.understeerGradientDegPerG | 0.1351 | 0.367 |
+| CornerThrottle.peakRearSlipDeg | **5.23** | 5.763 |
+| CornerThrottle.peakBetaDeg | **3.62** | 3.896 |
 
 本次采用 E=0、C=1.45、前后 By=14/15，峰值滑移率由同一曲线反解。
 低速纵向和侧向滑移分母都使用 0.5 m/s，松弛长度换算用独立的最低传播速度 10 m/s。

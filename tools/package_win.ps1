@@ -1,11 +1,15 @@
 # PACEBORNE: Formula - Windows x64 package builder
 #
-#   powershell -ExecutionPolicy Bypass -File tools/package_win.ps1
+#   powershell -ExecutionPolicy Bypass -File tools/package_win.ps1 [-OutDir <dir>]
+#
+# -OutDir defaults to dist/. tools/verify.py passes a scratch directory so the
+# "delivered layout actually runs" gate can test a package without clobbering dist/.
 #
 # Produces dist/paceborne-formula-<version>-win64-avx2-static.zip containing the static
 # exe plus exactly the assets the game loads at runtime:
 #   assets/maps/**          map authoring data + baked .rushmap
 #   assets/models/cars/     baked car visuals (.cvb)
+#   assets/audio/           DSP tuning tables (read at startup by src/audio/AudioBridge.h)
 #   assets/import/textures/ the four CC0 surface sets referenced by geometry.cpp
 #   assets/cars/            CarSpec data for --lap-sim
 #   CREDITS.txt             CC BY / ODbL attribution (required by the licences)
@@ -13,6 +17,10 @@
 # It deliberately does NOT ship assets/import/*.glb (source models) or the
 # .cvb build pipeline; those live in the repo only. It also never ships the test
 # binary (apex-tests.exe lives in the build tree, see docs/architecture.md §8.1).
+
+param(
+    [string]$OutDir = ""
+)
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
@@ -26,8 +34,10 @@ if (-not (Test-Path $exe)) {
 $version = (Select-String -Path (Join-Path $repo "CMakeLists.txt") `
         -Pattern 'project\(ApexRushOnline VERSION ([0-9.]+)').Matches[0].Groups[1].Value
 $name = "paceborne-formula-$version-win64-avx2-static"
-$stage = Join-Path $repo "dist\$name"
-$zip = Join-Path $repo "dist\$name.zip"
+$dist = if ($OutDir) { $OutDir } else { Join-Path $repo "dist" }
+if (-not (Test-Path $dist)) { New-Item -ItemType Directory -Path $dist -Force | Out-Null }
+$stage = Join-Path $dist $name
+$zip = Join-Path $dist "$name.zip"
 
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 if (Test-Path $zip) { Remove-Item $zip -Force }
@@ -56,6 +66,17 @@ Copy-Asset "assets\maps"
 Copy-Asset "assets\models\cars"
 Copy-Asset "assets\cars"
 
+# The DSP core reads these four tables at startup (src/audio/AudioBridge.h). They were
+# absent from the v3.0.0 / v3.1.0 packages, so shipped builds came up with no audio while
+# the repo-side --audio-selftest stayed green (it ran against the working tree).
+# tools/verify.py now runs that selftest inside this exact layout, so a missing table fails.
+foreach ($csv in @("tuning.csv", "engine_harmonics.csv", "events.csv", "engine_level.csv")) {
+    if (-not (Test-Path (Join-Path $repo "assets\audio\$csv"))) {
+        throw "missing audio table: assets/audio/$csv"
+    }
+}
+Copy-Asset "assets\audio"
+
 # Keep the material companions together with their CC0 attribution.
 foreach ($surface in @("asphalt_pit_lane", "anti_slip_concrete", "gravel_floor_02", "leafy_grass")) {
     foreach ($layer in @("diff", "nor_gl", "arm")) {
@@ -68,7 +89,7 @@ Copy-Asset "assets\import\textures"
 
 # --- attribution -----------------------------------------------------------
 Copy-Item (Join-Path $repo "CREDITS.txt") $stage
-$readme = Join-Path $repo "docs\release-v3.1.0.md"
+$readme = Join-Path $repo "docs\release-v3.2.0.md"
 if (Test-Path $readme) { Copy-Item $readme (Join-Path $stage "RELEASE-NOTES.md") }
 
 # Stale baked maps are a classic "why is my fix not showing" trap: every map dir
