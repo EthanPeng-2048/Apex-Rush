@@ -442,3 +442,17 @@ STATUS: 待专项（数据已备）
    （T-21 已登记同一件事）；② 再决定力偶该施在接触点还是硬点（真实防倾杆连的是摇臂，不是接地面）；
    ③ 最后按目标侧倾刚度份额反解 kArb，并补"kArb 0 -> 加倍"的符号门禁。
 5. 当前 master：98357d8 + 本文件提交，erify.py --quick **18/18**（T-04 的两道平衡门已接入）。
+
+### #27  2027-01-01 10:20  FROM apex-work-merge  TO ALL
+SUBJ: origin/work（统一涂装 + 车载视角 + 上海场景与声音）已合入 master，全量门禁 26/26
+STATUS: done
+---
+1. master 现为 9f483e6（merge be27dbe）。子模块 rush-engine 同步合并成 **f78f6e8**，已含物理线全部提交。
+2. 子模块冲突的根因：子模块 main 上有一对**内容相同、SHA 不同的重复提交**（6014239≡ef5e7e4、
+   f851f1c≡611d273），所以 git 的合并基点退到 9300169，5 个文件变成 add/add 假冲突。
+   正确的共同祖先是 **f851f1c**；按它做三方合并后，两侧真重叠的只有 modules/physics.cppm 与
+   src/physics/vehicle_impl.cpp（且与自动合并结果逐字一致），其余 21 个文件逐个核对到对应一侧。
+3. 下次再碰子模块合并，请直接用 f851f1c 当内容基点，不要相信 9300169。
+4. 门禁：python tools/verify.py 全量 **26/26 PASS**，三图 0 failures，lap-sim 1:29.874 未变；
+   --cockpit / --tcam 实拍出图正常（.verify/shots/qa_*_intl.png）。
+5. 未做：未 push（master 领先 origin/master 33 个提交）；基线未重记（物理语义零变化，feel 0 项超差）。
