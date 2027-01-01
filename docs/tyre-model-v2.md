@@ -225,9 +225,9 @@ F = (1−w)·F_bristle + w·F_curve,  w = smoothstep(1.0, 3.0, |v|)
 |---|---|---|
 | Braking.stopDistanceM | 23.277 | 23.40 |
 | Braking.peakDecelG | 1.8728 | 1.850 |
-| Circle.understeerGradientDegPerG | 0.0668 | 0.367 |
-| CornerThrottle.peakRearSlipDeg | **5.70** | 5.763 |
-| CornerThrottle.peakBetaDeg | **4.00** | 3.896 |
+| Circle.understeerGradientDegPerG | 0.0669 | 0.367 |
+| CornerThrottle.peakRearSlipDeg | **7.31** | 5.763 |
+| CornerThrottle.peakBetaDeg | **5.72** | 3.896 |
 
 > 上表第三到五行在 T-07（静态配重 + 滚阻接线，`feel-metrics.md` §5.8）之后重记：
 > 前轴静态份额 50.75% → 45.5%，K 因此从 0.368 掉到 0.067（这不是轮胎曲线变了，

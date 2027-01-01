@@ -84,7 +84,7 @@
   "Braking.headingChangeDeg": 0.336953,
   "Braking.pathLengthM": 23.3259,
   "CornerThrottle.speed0Kmh": 79.9104,
-  "CornerThrottle.speedEndKmh": 137.32,
+  "CornerThrottle.speedEndKmh": 137.083,
   "CornerThrottle.beta0Deg": -0.30071,
   "CornerThrottle.rearSlip0Deg": 1.16232,
   "CornerThrottle.peakBetaDeg": 3.48208,
