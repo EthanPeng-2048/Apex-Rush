@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "audio/IAudio.h"
+#include "game/LoadResources.h"
 import rush.engine.core;
 import rush.engine.track;
 #include "game/net/NetCars.h"
@@ -57,6 +58,11 @@ struct Racer {
     bool isPlayer = false;
     int lap = 0;
     float lapDistance = 0.f;
+    // Signed timing-line crossings relative to the start. Independent of
+    // completed laps: reversing across the line pays back a crossing.
+    int winding = -1;
+    void ResetTiming(const Track& track);
+    bool AdvanceTiming(const Track& track, float distance);
     float lastLapTime = 0.f;
     float bestLapTime = 0.f;
     float currentLapStart = 0.f;
@@ -107,6 +113,10 @@ public:
     void Update();
     void Render3D();
     void RenderHUD();
+    bool HasScene() const {
+        const auto ph = phase_.load();
+        return ph == RacePhase::Countdown || ph == RacePhase::Racing || ph == RacePhase::Finished;
+    }
     bool WantsQuit() const { return wantsQuit_; }
 
     NetRole Role() const { return netRole_; }
@@ -290,11 +300,12 @@ private:
         bool seasonErs = false;
     };
     // Staging result: built off-thread, applied on the main thread in one
-    // swap (meshes are the only half that needs the renderer).
+    // swap after the graphics thread has drained resource requests.
     struct RaceBuildResult {
         std::unique_ptr<IPhysicsWorld> world;
-        Track track;  // offline half only; BuildMeshes runs on main
-        MapData map;
+        Track track;
+        rules::LimitsLoad limits;
+        std::vector<Vec3> stands;
         std::vector<Racer> racers;
     };
 
@@ -368,6 +379,8 @@ private:
     void LanTick();                       // discovery + session pump + events
     void LanHandleEvents();
     void LanRequestRaceLoad();            // host: freeze the roster + build the race
+    void LanStartHostGrid();
+    void LanStartClientGrid();
     void LanBeginClientRace();            // client: enter the race on RaceStart
     void LanApplyRemoteInputs();          // legacy v4 (unused on RC1 path)
     void LanClientSimTick(float frameDt); // client sim thread (own car + RC1 fleet)
@@ -490,7 +503,7 @@ private:
     std::unique_ptr<IPhysicsWorld> world_;
     Track track_;
     std::vector<Vec3> standCentres_;
-    void CacheStandCentres(const MapData& map);
+    static std::vector<Vec3> StandCentres(const MapData& map);
     std::vector<Racer> racers_;
 
     // --- 判罚（docs/rules-v3.md）------------------------------------------------
@@ -588,6 +601,12 @@ private:
     // Async race build handoff (RaceSetup → Countdown). The worker fills
     // pending_ then raises loadDone_; the main thread joins before reading
     // pending_ (join synchronizes the handoff — no payload lock needed).
+    enum class LoadStage { Track, Physics, Grid, Geometry, Car };
+    std::atomic<LoadStage> loadStage_{LoadStage::Track};
+    bool loadingLan_ = false;
+    bool loadFailed_ = false;
+    int loadingCars_ = 0;
+    LoadResources uploads_;
     std::thread loadThread_;
     std::unique_ptr<RaceBuildResult> pending_;
     std::atomic<bool> loadDone_{false};

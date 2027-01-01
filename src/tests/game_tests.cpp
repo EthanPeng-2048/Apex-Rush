@@ -240,6 +240,7 @@ int RunAIDifficultyIsolationTest() {
 int RunGridResetTest(Config& base) {
     Config config = base;
     config.SetString("race", "cars", "6");
+    config.SetString("race", "laps", "1");
     config.SetString("race", "autopilot", "false");
     // Fitted-feature plumbing: the HUD gates its ERS / DRS / aero readouts on
     // the local car's capability bits, so those bits must actually reach the
@@ -276,6 +277,28 @@ int RunGridResetTest(Config& base) {
     };
 
     run(4.0f, InputState{});   // countdown -> racing
+    auto pedal = [&](bool left, bool right, float x) {
+        auto& pointer = testInput.source.scripted;
+        pointer.mouseX = x;
+        pointer.mouseButtons[0] = left;
+        pointer.mouseButtons[1] = right;
+        backend.BeginFrame();
+        game.Update();
+        backend.EndFrame();
+        return game.LocalRacer().input;
+    };
+    const auto gas = pedal(true, false, 960.f);
+    const auto brake = pedal(false, true, 320.f);
+    const auto coast = pedal(false, false, 320.f);
+    check(gas.throttle == 1 && gas.steer == .5f && brake.brake == 1 && brake.steer == -.5f
+          && coast.steer == 0 && coast.brake == 0, "mouse pedals, steering and release", gas.steer, .5f);
+    InputState throttle;
+    throttle.throttle = 1.f;
+    run(2.f, throttle);
+    const auto& launched = game.LocalRacer();
+    check(launched.winding == 0 && !launched.lap && !launched.finished &&
+          launched.bestLapTime == 0 && launched.lastLapTime == 0,
+          "launch crosses line without setting a lap time", launched.bestLapTime, 0.f);
     InputState restart;
     restart.restart = true;
     run(0.05f, restart);       // ENTER: back to the grid
@@ -654,6 +677,27 @@ int RunDriveTestBody(Config& config) {
               "laps: the checker band is painted on the lap line", checkerErr, 0.f);
         const float pole = total - track.LapDistance(track.ProjectDistance(track.StartPosition(0)));
         check(pole > 3.f && pole < 20.f, "laps: pole slot is just behind the lap line", pole, 8.f);
+        Racer probe;
+        probe.ResetTiming(track);
+        auto at = [&](float offset) {
+            return probe.AdvanceTiming(track, std::fmod(track.LapLine() + total + offset, total));
+        };
+        check(probe.progress < 0 && !at(1) && probe.lap == 0 && probe.progress >= 0,
+              "laps: launch crossing emits no lap or record", probe.lap, 0);
+        check(!at(-1) && !at(1) && probe.lap == 0,
+              "laps: reverse and re-cross cannot score", probe.lap, 0);
+        for (int lap = 1; lap <= 3; ++lap) {
+            bool early = false;
+            for (int i = 1; i <= 8; ++i) early |= at(total * i / 8.f - 1.f);
+            const bool scored = at(1);
+            check(!early && scored && probe.lap == lap,
+                  "laps: exactly one result per full circuit", probe.lap, lap);
+        }
+        probe.bestLapTime = 1;
+        probe.lapInvalid = true;
+        probe.ResetTiming(track);
+        check(!at(1) && !probe.lap && !probe.bestLapTime && !probe.lapInvalid,
+              "laps: restart clears timing and re-arms start", probe.lap, 0);
     }
 
     // 5g2) 判罚规则（docs/rules-v3.md §2/§6）：14 条规则 + limits.csv 数据门禁。
@@ -893,8 +937,23 @@ int RunThreadedSmokeTest(Config& config) {
         tap(select);                            // BeginRaceLoad
         check(game.Phase() == RacePhase::RaceSetup, "threaded: build starts async",
               game.Phase() == RacePhase::RaceSetup ? 1.f : 0.f, 1.f);
+        InputState cancel;
+        cancel.menuBack = true;
+        tap(cancel);
+        const bool cancelled = waitWall(15.0, InputState{}, [&] {
+            return game.Phase() == RacePhase::Menu;
+        });
+        check(cancelled && !game.HasScene(), "threaded: cancel drains resources", cancelled, 1);
+        tap(select);
+        for (int i = 0; i < 4; ++i) tap(down);
+        tap(select);
+        int loadFrames = 0;
         const bool loadedToCountdown =
-            waitWall(15.0, InputState{}, [&] { return game.Phase() == RacePhase::Countdown; });
+            waitWall(15.0, InputState{}, [&] {
+                ++loadFrames;
+                return game.Phase() == RacePhase::Countdown;
+            });
+        check(loadFrames > 1, "threaded: UI pumps while building", loadFrames, 2);
         check(loadedToCountdown, "threaded: async load arms countdown",
               loadedToCountdown ? 1.f : 0.f, 1.f);
         const bool rereachedRacing =

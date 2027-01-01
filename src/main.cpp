@@ -427,10 +427,8 @@ int main(int argc, char** argv) {
     std::printf("apex-rush %s\n", APEX_VERSION_STRING);
     // Prove the rush-engine link is live (static libs drop unreferenced TUs).
     std::printf("rush-engine %s\n", rush::VersionString());
-    // All CLI automation paths (screenshots, scene dumps, LAN autostart) skip
-    // the menu.
-    if ((dumpPath || shotPath || netHostCode >= 0 || netJoinCode >= 0) && !menuShot &&
-        !settingsShot) {
+    // LAN enters the lobby first. Only direct scene captures need a grid.
+    if ((dumpPath || shotPath) && !menuShot && !settingsShot) {
         config.SetString("race", "autostart", "true");
     }
     if (mountedView) config.SetString("video","camera",std::to_string(mountedView));
@@ -574,13 +572,6 @@ int main(int argc, char** argv) {
     // drains on the main thread. Tests/WASM keep PumpOnce inline instead.
     RaylibInputSource inputSource;
     InputSystem inputSystem(inputSource);
-#if !defined(__EMSCRIPTEN__)
-    // The web build has no pthreads (no COOP/COEP headers), and std::thread
-    // construction throws in -fno-exceptions mode, which aborts the page before
-    // the first frame. Game::UpdatePlayerInput pumps inline when not running.
-    inputSystem.Start();
-#endif
-
     // Interactive runs get sound (miniaudio: WASAPI/DirectSound on Windows).
     // Tests and CLI capture paths stay silent and headless.
     MiniaudioAudio audio;
@@ -588,54 +579,62 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "audio: device init failed, running silent\n");
     }
 
-    Game game(backend, inputSystem, config, &audio);
-    if (playerName) game.SetPlayerName(playerName);
-    // Native play: race stages run on the sim worker; menus stay on main.
-    // Headless tests / --bench keep inline (deterministic pump).
-    #if !defined(__EMSCRIPTEN__)
-    game.SetThreadedSim(true);
+    {
+        Game game(backend, inputSystem, config, &audio);
+        if (playerName) game.SetPlayerName(playerName);
+        // Native play: race stages run on the sim worker; menus stay on main.
+        // Headless tests / --bench keep inline (deterministic pump).
+#if !defined(__EMSCRIPTEN__)
+        game.SetThreadedSim(true);
 #endif
-    if (!game.Init()) {
-        backend.Shutdown();
-        return 1;
-    }
-    // Headless LAN automation: --net-host <code> / --net-join <code> [ip].
-    if (netHostCode >= 0) {
-        if (!game.AutoHost(static_cast<std::uint16_t>(netHostCode))) {
-            std::fprintf(stderr, "net-host: failed to open room %d\n", netHostCode);
+        if (!game.Init()) {
             backend.Shutdown();
             return 1;
         }
-    } else if (netJoinCode >= 0) {
-        if (!game.AutoJoin(static_cast<std::uint16_t>(netJoinCode),
-                           netJoinIp ? netJoinIp : "",
-                           static_cast<std::uint16_t>(netJoinPort))) {
-            std::fprintf(stderr, "net-join: failed to connect to room %d\n", netJoinCode);
-            backend.Shutdown();
-            return 1;
+        // Headless LAN automation: --net-host <code> / --net-join <code> [ip].
+        if (netHostCode >= 0) {
+            if (!game.AutoHost(static_cast<std::uint16_t>(netHostCode))) {
+                std::fprintf(stderr, "net-host: failed to open room %d\n", netHostCode);
+                backend.Shutdown();
+                return 1;
+            }
+        } else if (netJoinCode >= 0) {
+            if (!game.AutoJoin(static_cast<std::uint16_t>(netJoinCode),
+                               netJoinIp ? netJoinIp : "",
+                               static_cast<std::uint16_t>(netJoinPort))) {
+                std::fprintf(stderr, "net-join: failed to connect to room %d\n", netJoinCode);
+                backend.Shutdown();
+                return 1;
+            }
         }
-    }
-
-    int frame = 0;
-    while (!backend.ShouldClose() && !game.WantsQuit()) {
-        backend.BeginFrame();
-        game.Update();
-        if (shotPath && fixedShot) backend.SetCamera(shotCamera);
-        backend.BeginScene();
-        game.Render3D();
-        backend.EndScene();
-        if (!shotPath || !fixedShot) game.RenderHUD();
-        backend.EndFrame();
-        if (shotPath && ++frame >= shotFrames) {
-            backend.CaptureScreenshot(shotPath);
-            break;
+#if !defined(__EMSCRIPTEN__)
+        // Recognition may only read the registry after Init installs bindings.
+        inputSystem.Start();
+#endif
+        int frame = 0;
+        while (!backend.ShouldClose() && !game.WantsQuit()) {
+            game.Update();
+            if (game.HasScene()) {
+                backend.BeginFrame();
+                if (shotPath && fixedShot) backend.SetCamera(shotCamera);
+                backend.BeginScene();
+                game.Render3D();
+                backend.EndScene();
+            } else {
+                backend.BeginUiFrame();
+            }
+            if (!shotPath || !fixedShot) game.RenderHUD();
+            backend.EndFrame();
+            if (shotPath && ++frame >= shotFrames) {
+                backend.CaptureScreenshot(shotPath);
+                break;
+            }
         }
-    }
-
-    // A --shot/--settings run injects automation overrides; saving the config
-    // then would leak autostart=true / settings_qa into the user's config.rushconf
-    // and the main menu would silently disappear on the next launch.
-    if (!shotPath && !settingsShot) config.Save(DataPath("config.rushconf"));
+        // A --shot/--settings run injects automation overrides; saving the config
+        // then would leak autostart=true / settings_qa into the user's config.rushconf
+        // and the main menu would silently disappear on the next launch.
+        if (!shotPath && !settingsShot) config.Save(DataPath("config.rushconf"));
+    }  // stop game workers before the graphics context is destroyed
     inputSystem.Stop();
     backend.Shutdown();
     return 0;

@@ -148,7 +148,7 @@ void Game::UpdateLanNameEntry() {
     // Called from UpdateLan after the engine resolved the text field: the buffer
     // is already edited, this only decides what the action means.
     UiScreen& screen = screens_.lanName;
-    const UiAction action = ui_.Update(screen, rawInput_);
+    const UiAction action = ui_.Update(screen, rawInput_, &renderer_);
     if (action.kind == UiActionKind::Back) {
         phase_ = RacePhase::Menu;
         return;
@@ -321,6 +321,8 @@ void Game::LanStartClient(std::uint16_t roomCode, const net::Endpoint& host) {
 }
 
 void Game::LanStop(const std::string& message) {
+    StopSimWorker();
+    CancelRaceLoad();
     if (rc1Fleet_ && world_) rc1Fleet_->Dispose(*world_);
     rc1Fleet_.reset();
     if (netProxies_ && world_) netProxies_->Dispose(*world_);
@@ -350,9 +352,8 @@ void Game::LanStop(const std::string& message) {
     lanMessageTimer_ = 3.f;
     lanUi_ = message.empty() ? LanUi::Root : LanUi::Message;
     phase_ = RacePhase::Lan;
-    // Back to the parked offline scene so the 3D view is not a dead race.
-    StartRace();
-    phase_ = RacePhase::Lan;
+    LoadSettings();
+    if (loadThread_.joinable()) phase_ = RacePhase::RaceSetup;
 }
 
 // ------------------------------------------------------------------- tick ---
@@ -483,12 +484,19 @@ void Game::LanHandleEvents() {
                 break;
             }
             case Ev::LapComplete: {
+                if (ev.seat != LocalSeat()) break;
                 netReadout_.valid = true;
                 netReadout_.lap = ev.value;
                 break;
             }
             case Ev::PlayerFinished:
+                if (ev.seat != LocalSeat()) break;
+                [[fallthrough]];
             case Ev::RaceEnded: {
+                if (loadThread_.joinable()) {
+                    LanStop("RACE ENDED");
+                    return;
+                }
                 if (netRole_ == NetRole::Client) {
                     netReadout_.valid = true;
                     if (ev.value > 0) netReadout_.position = ev.value;
@@ -759,7 +767,7 @@ void Game::UpdateLan() {
         return;
     }
     UiScreen& screen = ActiveLanScreen();
-    const UiAction action = ui_.Update(screen, rawInput_);
+    const UiAction action = ui_.Update(screen, rawInput_, &renderer_);
 
     switch (lanUi_) {
         case LanUi::NameEntry:
@@ -872,7 +880,15 @@ void Game::LanRequestRaceLoad() {
         std::lock_guard lock(hostWorldMutex_);
         hostWorldFresh_ = false;
     }
+    if (threadedSim_) {
+        BeginRaceLoad();
+        return;
+    }
     StartRace();
+    LanStartHostGrid();
+}
+
+void Game::LanStartHostGrid() {
     if (netRole_ == NetRole::Host) {
         // 3.5 s countdown in physics steps (hz default 240 → 840 steps).
         const std::uint32_t hz = rc1Config_.hz ? rc1Config_.hz : 240;
@@ -909,6 +925,7 @@ void Game::ApplyHostRules(const net::RulesPacket& rules) {
 }
 
 void Game::LanBeginClientRace() {
+    if (loadThread_.joinable()) return;
     // RC1: client spawns the FULL roster as isomorphic dynamics (§6.1).
     // Local seat is isPlayer; every other seat is driven by Rc1RemoteFleet.
     const std::string mapName = netConfig_.mapName.empty() ? mapName_ : netConfig_.mapName;
@@ -917,20 +934,38 @@ void Game::LanBeginClientRace() {
     netCarCount_ = std::max<std::uint8_t>(1, netConfig_.rules.roster.count);
     netRulesLocked_ = true;
     netRemoteFresh_.fill(false);
+    if (threadedSim_) {
+        BeginRaceLoad();
+        return;
+    }
     StartRace();
+    LanStartClientGrid();
+}
+
+void Game::LanStartClientGrid() {
     // Legacy predictor/proxies unused on the RC1 path; keep null.
     netInterp_.reset();
     netPredict_.reset();
     netProxies_.reset();
     localTick_ = 0;
     localInputSeq_ = 0;
-    rc1LocalStep_ = 0;
+    rc1LocalStep_ = netSession_->HostStep();  // reports use the host epoch after loading
     rc1InputSeq_ = 0;
     rc1LastReportStep_ = 0;
     clientCorrection_.SetTauMs(
         static_cast<float>(config_.GetInt("net", "corr_tau_ms", 120)));
     clientCorrection_.Reset();
     LanBuildRc1Fleet();
+    // Lobby packets continue to arrive during the local build. Resume at
+    // the host's remaining countdown and seed the fleet from the latest full.
+    const auto remaining = net::rc1::StepDelta(netSession_->StartStep(), rc1LocalStep_);
+    phaseTimer_ = std::max(0.f, static_cast<float>(remaining) * fixedDt_);
+    if (const auto* full = netSession_->ClientWorld()) {
+        for (std::uint8_t i = 0; i < full->count; ++i) {
+            const auto& car = full->cars[i];
+            if (car.seat != LocalSeat()) ApplyRc1WorldCar(car, rc1LocalStep_, fixedDt_);
+        }
+    }
 }
 
 void Game::LanBuildRc1Fleet() {
@@ -1172,13 +1207,7 @@ void Game::LanClientSimTick(float frameDt) {
         if (racing) {
             const float d = track_.ProjectDistance(player.vehicle.State().transform.position,
                                                    player.lapDistance);
-            const float prev = player.lapDistance;
-            player.lapDistance = d;
-            // 越线判据只有一处真源（Track::CrossedLapLine），这里也一样：计时线
-            // 不等于走廊原点（上赛差 312 m），不能再拿 0.75L/0.25L 顶替。
-            if (track_.CrossedLapLine(prev, d)) {
-                ++player.lap;
-            }
+            if (player.AdvanceTiming(track_, d)) player.currentLapStart = raceClock_;
         }
     }
     clientCorrection_.Decay(frameDt);

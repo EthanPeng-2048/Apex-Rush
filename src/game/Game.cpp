@@ -165,7 +165,6 @@ Game::Game(IRenderer& renderer, InputSystem& input, Config& config, IAudio* audi
     : renderer_(renderer), input_(input), config_(config), audio_(audio) {}
 
 bool Game::Init() {
-    StartRace();
     // Register the game's input events: modules that need input declare
     // their (event name, gesture, keys) here — the input thread recognizes
     // them and publishes to InputBus; the game only Drain()s.
@@ -175,14 +174,12 @@ bool Game::Init() {
     if (auto r = input_.Registry().ApplyOverrides(config_, "input"); !r) {
         std::fprintf(stderr, "[input] rebind skipped: %s\n", r.error().message.c_str());
     }
-    // Tests and automation skip straight to the grid; normal launches open
-    // the main menu over the parked scene. `race.settings_qa` opens the
-    // settings screen directly for --shot QA captures (never saved).
-    if (config_.GetBool("race", "settings_qa", false)) {
-        phase_ = RacePhase::Settings;
+    const bool settings = config_.GetBool("race", "settings_qa", false);
+    if (!settings && config_.GetBool("race", "autostart", false)) {
+        StartRace();
     } else {
-        phase_ = config_.GetBool("race", "autostart", false) ? RacePhase::Countdown
-                                                             : RacePhase::Menu;
+        LoadSettings();
+        phase_ = settings ? RacePhase::Settings : RacePhase::Menu;
     }
     return true;
 }
@@ -298,6 +295,7 @@ void Game::SpawnRacersInto(std::vector<Racer>& out, const Track& track, IPhysics
         if (cfg.seasonErs) params.capabilities |= VehicleCapability::Ers;
 
         racer.vehicle.Spawn(world, apex::GridPose(track, racer), params, &racer);
+        racer.ResetTiming(track);
     }
 }
 
@@ -331,17 +329,34 @@ Racer* Game::RacerBySlot(std::uint8_t seat) {
     return nullptr;
 }
 
+void Racer::ResetTiming(const Track& track) {
+    lap = 0;
+    winding = -1;
+    lapDistance = track.ProjectDistance(track.StartPosition(seat));
+    progress = track.LapDistance(lapDistance) / std::max(1.f, track.TotalLength()) - 1.f;
+    lastLapTime = bestLapTime = currentLapStart = raceTime = 0.f;
+    lapInvalid = false;
+    position = 1;
+}
+
+bool Racer::AdvanceTiming(const Track& track, float distance) {
+    if (finished) return false;
+    if (track.CrossedLapLine(lapDistance, distance)) ++winding;
+    else if (track.CrossedLapLine(distance, lapDistance)) --winding;
+    lapDistance = distance;
+    progress = static_cast<float>(winding) +
+               track.LapDistance(distance) / std::max(1.f, track.TotalLength());
+    // Grid -> line only starts the first circuit. Only a new full winding
+    // may reach rules, records, finish logic or LAN lap events.
+    if (winding <= lap) return false;
+    ++lap;
+    return true;
+}
+
 void Game::ResetRacerForStart(Racer& racer) {
     racer.input = CarInput{};
     racer.vehicle.Reset(GridPose(racer));
-    racer.lap = 0;
-    racer.lapDistance = 0.f;
-    racer.lastLapTime = 0.f;
-    racer.bestLapTime = 0.f;
-    racer.currentLapStart = 0.f;
-    racer.raceTime = 0.f;
-    racer.position = 1;
-    racer.progress = 0.f;
+    racer.ResetTiming(track_);
     racer.stuckTimer = 0.f;
     racer.finished = false;
 }
@@ -558,61 +573,98 @@ void Game::StartRace() {
     accumulator_ = 0.f;
 }
 
-// Interactive race start: LoadSettings runs here (renderer/audio are main-
-// thread only), then the heavy build — map IO, collision, grid spawn — runs
-// on a background thread. The menu keeps rendering; PollRaceLoad() swaps the
-// result in when it's ready. Inline modes call StartRace() directly.
+// The previous scene is parked. Retire it on the worker too, including
+// large physics allocations. Only graphics API calls cross back to main.
 void Game::BeginRaceLoad() {
-    LoadSettings();
+    StopSimWorker();
+    phase_ = RacePhase::RaceSetup;
+    loadingLan_ = netRole_ != NetRole::Offline;
+    loadFailed_ = false;
+    if (rc1Fleet_ && world_) rc1Fleet_->Dispose(*world_);
+    rc1Fleet_.reset();
+    if (!netRulesLocked_) seasonErs_ = config_.GetBool("season", "ers", seasonOverride_);
+    if (audio_) audio_->SetSeason(seasonAero_ ? "2026" : "2025");
     const RaceBuildConfig cfg = MakeRaceBuildConfig();
-
-    loadCancelled_.store(false, std::memory_order_release);
-    loadDone_.store(false, std::memory_order_release);
-    loadThread_ = std::thread([this, cfg] {
+    loadingCars_ = cfg.carCount;
+    loadCancelled_ = false;
+    loadDone_ = false;
+    loadStage_ = LoadStage::Track;
+    loadThread_ = std::thread([this, cfg, oldWorld = std::move(world_),
+                               oldTrack = std::move(track_), oldGrid = std::move(racers_)]() mutable {
+        oldGrid.clear();
+        oldTrack.Dispose(uploads_);
+        oldWorld.reset();
+        oldTrack = Track{};
         auto built = std::make_unique<RaceBuildResult>();
-        built->world = MakePhysicsWorld(cfg.fixedDt);
-        built->world->SetGravity({0.f, -9.81f, 0.f});
-        if (loadCancelled_.load(std::memory_order_acquire)) {
-            loadDone_.store(true, std::memory_order_release);
-            return;
+        if (!loadCancelled_) {
+            const auto root = DataPath("assets/maps");
+            const auto map = LoadMapData(root, cfg.mapName);
+            if (!map.ok || map.corridors.empty()) {
+                pending_.reset();
+                loadDone_.store(true, std::memory_order_release);
+                return;
+            }
+            built->limits = rules::LoadLimitsForMap(root, cfg.mapName);
+            built->stands = StandCentres(map);
+            if (!loadCancelled_) {
+                loadStage_ = LoadStage::Physics;
+                built->world = MakePhysicsWorld(cfg.fixedDt);
+                built->world->SetGravity({0.f, -9.81f, 0.f});
+                built->track.BuildOffline(map, *built->world);
+            }
+            if (!loadCancelled_) {
+                loadStage_ = LoadStage::Grid;
+                SpawnRacersInto(built->racers, built->track, *built->world, cfg);
+            }
+            if (!loadCancelled_) {
+                loadStage_ = LoadStage::Geometry;
+                uploads_.BeginTextures();
+                built->track.BuildMeshes(map, uploads_);
+            }
+            if (!loadCancelled_) {
+                loadStage_ = LoadStage::Car;
+                PrepareCarVisual(uploads_, cfg.seasonAero ? CarAppearance::F1_2026
+                                                         : CarAppearance::F1_2025);
+            }
         }
-        built->map = LoadMapData(DataPath("assets/maps"), cfg.mapName);
-        built->track.BuildOffline(built->map, *built->world);
-        if (loadCancelled_.load(std::memory_order_acquire)) {
-            loadDone_.store(true, std::memory_order_release);
-            return;
+        uploads_.EndTextures();
+        if (loadCancelled_) {
+            built->track.Dispose(uploads_);
+            built.reset();
         }
-        SpawnRacersInto(built->racers, built->track, *built->world, cfg);
         pending_ = std::move(built);
         loadDone_.store(true, std::memory_order_release);
     });
 }
 
 void Game::PollRaceLoad() {
-    if (!loadThread_.joinable() || !loadDone_.load(std::memory_order_acquire)) return;
+    if (!loadThread_.joinable()) return;
+    if (rawInput_.menuBack || rawInput_.pointer.back) CancelRaceLoad();
+    uploads_.Pump(renderer_);
+    if (!loadDone_.load(std::memory_order_acquire)) return;
     loadThread_.join();
-    if (loadCancelled_.load(std::memory_order_acquire)) {
-        pending_.reset();
-        return;
-    }
-    if (pending_) {
-        FinishRaceLoad();
+    if (loadCancelled_) {
+        // Cancellation can arrive after the worker handed off its result.
+        if (pending_) pending_->track.Dispose(renderer_);
+        if (netRole_ != NetRole::Offline) LanStop("LEFT ROOM");
+        phase_ = loadingLan_ ? RacePhase::Lan : RacePhase::Menu;
+        rawInput_ = {};
+    } else if (!pending_) {
+        loadFailed_ = true;
+        if (loadingLan_) LanStop("CIRCUIT LOAD FAILED");
     } else {
-        // Build bailed without a result (defensive): fall back to the
-        // synchronous path so START never deadlocks in RaceSetup.
-        StartRace();
+        FinishRaceLoad();
+        if (netRole_ == NetRole::Host) LanStartHostGrid();
+        if (netRole_ == NetRole::Client) LanStartClientGrid();
     }
     pending_.reset();
 }
 
 void Game::FinishRaceLoad() {
-    // Main thread, sim worker parked (phase is still RaceSetup).
-    racers_.clear();  // vehicles drop their world refs before the world dies
-    track_.Dispose(renderer_);
+    hostTick_ = localTick_ = 0;
     world_ = std::move(pending_->world);
     track_ = std::move(pending_->track);
-    track_.BuildMeshes(pending_->map, renderer_);
-    CacheStandCentres(pending_->map);
+    standCentres_ = std::move(pending_->stands);
     racers_ = std::move(pending_->racers);
     drsWanted_ = false;
     phase_ = RacePhase::Countdown;
@@ -621,8 +673,7 @@ void Game::FinishRaceLoad() {
     accumulator_ = 0.f;
 
     // ---- 判罚层：阈值来自地图（limits.csv v6 作者源，缺失则 v5 默认值）----
-    const rules::LimitsLoad limitsLoad =
-        rules::LoadLimitsForMap(DataPath("assets/maps"), mapName_);
+    const auto& limitsLoad = pending_->limits;
     ruleLimits_ = limitsLoad.limits;
     ruleLimitsOrigin_ = limitsLoad.origin;
     if (!limitsLoad.error.empty()) {
@@ -649,19 +700,22 @@ void Game::FinishRaceLoad() {
 void Game::CancelRaceLoad() {
     if (!loadThread_.joinable()) return;
     loadCancelled_.store(true, std::memory_order_release);
-    loadThread_.join();
-    pending_.reset();
 }
 
 Game::~Game() {
     StopSimWorker();
     CancelRaceLoad();
+    // The context must outlive any in-flight resource requests.
+    while (loadThread_.joinable()) {
+        PollRaceLoad();
+        std::this_thread::yield();
+    }
 }
 
 void Game::BuildWorld() {
     const MapData map = LoadMapData(DataPath("assets/maps"), mapName_);
     track_.Build(map, *world_, renderer_);
-    CacheStandCentres(map);
+    standCentres_ = StandCentres(map);
 }
 
 void Game::Update() {
@@ -739,7 +793,7 @@ void Game::Update() {
             }
             PushNeighborAudio(own.state, others, count);
         }
-    } else {
+    } else if (!menuPhase) {
         UpdateCamera(frameDt);
 
         if (audio_ && !racers_.empty()) {
@@ -942,6 +996,7 @@ void Game::StopSimWorker() {
 }
 
 void Game::Render3D() {
+    if (!HasScene()) return;
     track_.Render(renderer_);
     auto presentation = [&](std::size_t i, const VehicleState& state, bool local) {
         if (presentations_.size() <= i) presentations_.resize(i+1);
@@ -1034,6 +1089,14 @@ void Game::UpdatePlayerInput() {
         return;
     }
 
+    // Hold a pedal to engage mouse steering. A parked pointer never
+    // overrides keyboard input.
+    if (raw.pointer.left || raw.pointer.right) {
+        const float half = std::max(1.f, renderer_.ScreenWidth() * .5f);
+        rawInput_.steer = Clampf((raw.pointer.x - half) / half, -1.f, 1.f);
+        rawInput_.throttle = raw.pointer.left && !raw.pointer.right ? 1.f : 0.f;
+        rawInput_.brake = raw.pointer.right ? 1.f : 0.f;
+    }
     if (raw.cameraCycle) {
         cameraMode_ = (cameraMode_ + 1) % 6;
         cameraSmooth_ = 0.f;
@@ -1226,10 +1289,14 @@ void Game::UpdateAI(Racer& racer, float dt) {
         if (gap < -total * 0.5f) gap += total;
         else if (gap > total * 0.5f) gap -= total;
         if (gap > 0.f && gap < 18.f) {
-            // Floor at 8 m/s so close following never freezes into an
-            // accordion; light contact is harmless in no-damage mode.
-            vTarget = std::max(8.f, std::min(vTarget, other.vehicle.State().speed + 2.5f +
-                                                          gap * 0.5f));
+            // Follow using bumper clearance and a reaction interval. A
+            // positive closing speed at zero clearance rear-ends slow
+            // starters before they can accelerate away from the grid.
+            const float clearance = gap - p.chassisHalfZ - other.vehicle.Params().chassisHalfZ;
+            const float leadSpeed = std::max(0.f, Dot(other.vehicle.State().velocity,
+                                                       track_.ForwardAt(od)));
+            const float follow = leadSpeed + (clearance - .25f * state.speed) * .5f;
+            vTarget = std::min(vTarget, std::max(8.f, follow));
         }
     }
 
@@ -1309,13 +1376,14 @@ void Game::StepPhysics(float dt) {
 // 车辆状态 -> 音频控制量（docs/audio.md §3）。两条 Update 路径共用这一份映射：
 // 线程化路径读快照里的 CarPose，内联路径读 LocalRacer()，所以两边听到的是同一套
 // 声音（"同一状态两种声音"是这一层唯一要防的事）。
-void Game::CacheStandCentres(const MapData& map) {
-    standCentres_.clear();
+std::vector<Vec3> Game::StandCentres(const MapData& map) {
+    std::vector<Vec3> result;
     for (const auto& prop : map.props) {
         if (prop.proto < 0 || static_cast<size_t>(prop.proto) >= map.propProtos.size()) continue;
         const auto& name = map.propProtos[prop.proto].name;
-        if (name.find("stand") != std::string::npos) standCentres_.push_back(prop.position);
+        if (name.find("stand") != std::string::npos) result.push_back(prop.position);
     }
+    return result;
 }
 
 AudioState Game::MakeAudioState(const VehicleState& state) const {
@@ -1515,12 +1583,8 @@ void Game::UpdateRace(float dt) {
         const VehicleState& state = racer.vehicle.State();
         const float d = track_.ProjectDistance(state.transform.position, racer.lapDistance);
 
-        // Lap crossing: distance wrapped past the line. 计时线由地图声明
-        // （`lap_line`），不等于走廊原点 —— 判据只走 Track::CrossedLapLine。
-        const float prev = racer.lapDistance;
-        if (track_.CrossedLapLine(prev, d)) {
-            ++racer.lap;
-            if (racer.lap > 0) {
+        if (racer.AdvanceTiming(track_, d)) {
+            {
                 const float lapTime = raceClock_ - racer.currentLapStart;
                 // R-10/R-11：有效位来自本圈是否被标脏（cut / 黄旗超速 / 黄旗下开 DRS）；
                 // bestLapTime 由 ring 里的有效圈给出（删除最佳圈后能回落到下一圈）。
@@ -1556,12 +1620,6 @@ void Game::UpdateRace(float dt) {
                 }
             }
         }
-        racer.lapDistance = d;
-        // 进度以计时线为原点：progress - lap 就是"本圈已跑的比例"（HUD 小地图的
-        // arcFrac 与名次排序都直接读它，所以它必须与越线判据同一个零点）。
-        racer.progress = static_cast<float>(racer.lap) +
-                         track_.LapDistance(d) / std::max(1.f, track_.TotalLength());
-
         // Off-track / flipped safety reset (simcade recovery). A car lying on
         // its roof or side has no wheel contact and would otherwise be stuck;
         // a car pinned against a wall with wheels spinning gets the same
@@ -1593,7 +1651,11 @@ void Game::UpdateRace(float dt) {
     std::vector<size_t> order(racers_.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-        return racers_[a].progress > racers_[b].progress;
+        const Racer& left = racers_[a];
+        const Racer& right = racers_[b];
+        if (left.finished != right.finished) return left.finished;
+        if (left.finished) return left.raceTime < right.raceTime;
+        return left.progress > right.progress;
     });
     for (size_t rank = 0; rank < order.size(); ++rank) {
         racers_[order[rank]].position = static_cast<int>(rank) + 1;
@@ -1631,25 +1693,6 @@ void Game::UpdateCamera(float dt) {
 void Game::UpdateCameraFrom(const VehicleState& state, float dt) {
     const Vec3 forward = TransformDirection(state.transform, Vec3{0.f, 0.f, 1.f});
     const Vec3 up{0.f, 1.f, 0.f};
-
-    // Menus get a slow orbit around the parked car.
-    if (phase_ == RacePhase::Menu || phase_ == RacePhase::Settings ||
-        phase_ == RacePhase::RaceSetup) {
-        const float angle = static_cast<float>(renderer_.TimeSeconds()) * 0.18f;
-        const Vec3 desiredPos = state.transform.position +
-                                Vec3{std::cos(angle) * 13.f, 5.f, std::sin(angle) * 13.f};
-        const Vec3 desiredTarget = state.transform.position + Vec3{0.f, 0.8f, 0.f};
-        const float blend = Clampf(dt * 3.f, 0.f, 1.f);
-        cameraPos_ += (desiredPos - cameraPos_) * blend;
-        cameraTarget_ += (desiredTarget - cameraTarget_) * blend;
-        CameraDesc cam;
-        cam.position = cameraPos_;
-        cam.target = cameraTarget_;
-        cam.up = up;
-        cam.fovYDeg = 50.f;
-        renderer_.SetCamera(cam);
-        return;
-    }
 
     Vec3 desiredPos;
     Vec3 desiredTarget;
@@ -1721,6 +1764,21 @@ hud::Phase ToHudPhase(RacePhase phase) {
 }  // namespace
 
 void Game::RenderHUD() {
+    if (!HasScene()) {
+        const float w = static_cast<float>(renderer_.ScreenWidth());
+        const float h = static_cast<float>(renderer_.ScreenHeight());
+        // Fully opaque. No race render target, sky or simulation dependency.
+        renderer_.DrawRect2D(0, 0, w, h, {0.025f, .052f, .093f, 1.f});
+        for (int i = 0; i < 128; ++i) {
+            const float t = static_cast<float>(i) / 128.f;
+            renderer_.DrawRect2D(0, h * t, w, h / 128.f + 1.f,
+                                 {.032f, .083f + t * .046f, .15f + t * .066f, 1.f});
+        }
+        for (int i = 0; i < 5; ++i) {
+            renderer_.DrawRect2D(0, h * .09f + i * 7, w * (.18f - i * .018f), 3,
+                                 {.15f, .69f, .93f, 1.f});
+        }
+    }
     if (phase_ == RacePhase::Menu) {
         RenderMenu();
         return;
@@ -1892,6 +1950,7 @@ void Game::RenderHUD() {
         if (snapHud) {
             const CarPose& car = frameSnap_->cars[static_cast<std::size_t>(i)];
             rival.name = car.name;
+            rival.worldPosition = car.state.transform.position;
             rival.lap = car.lap;
             rival.position = car.position;
             rival.progress = car.progress;
@@ -1901,6 +1960,7 @@ void Game::RenderHUD() {
         } else {
             const Racer& racer = racers_[static_cast<std::size_t>(i)];
             rival.name = racer.name;
+            rival.worldPosition = racer.vehicle.State().transform.position;
             rival.lap = racer.lap;
             rival.position = racer.position;
             rival.progress = racer.progress;
@@ -1930,7 +1990,7 @@ void Game::RenderHUD() {
         model.outline.resize(static_cast<std::size_t>(kMapSamples));
         for (int i = 0; i < kMapSamples; ++i) {
             model.outline[static_cast<std::size_t>(i)] = track_.PositionAt(
-                trackLength * static_cast<float>(i) / static_cast<float>(kMapSamples));
+                track_.LapLine() + trackLength * static_cast<float>(i) / static_cast<float>(kMapSamples));
         }
     }
 
@@ -2021,7 +2081,7 @@ void Game::BuildMenuScreen() {
     s.y = h * 0.24f;
     s.rowStartY = h * 0.40f;
     s.rowHeight = 54.f;
-    s.hint = "W/S SELECT    ENTER CONFIRM";
+    s.hint = "W/S SELECT    ENTER CONFIRM    CLICK SELECT";
     // Row order is asserted by --drive-test: 0 race, 1 settings, quit last.
     s.widgets = {
         {.kind = UiKind::Label, .label = "OPEN F1 SIM", .size = 20},
@@ -2037,7 +2097,7 @@ void Game::UpdateMenu() {
         audio_->PlayUIClick();
     }
     BuildMenuScreen();
-    const UiAction action = ui_.Update(screens_.menu, rawInput_);
+    const UiAction action = ui_.Update(screens_.menu, rawInput_, &renderer_);
     if (action.kind != UiActionKind::Activate) return;
     if (action.id == "start") {
         // START RACE opens the pre-race setup, not the race itself.
@@ -2083,7 +2143,7 @@ void Game::BuildSettingsScreen() {
     s.rowStartY = top;
     s.rowHeight = rowH;
     s.valueColumnX = 560.f;
-    s.hint = "A/D CHANGE    W/S SELECT    ENTER/ESC BACK";
+    s.hint = "A/D OR WHEEL CHANGE    RIGHT CLICK / ESC BACK";
 
     struct RowDef {
         const char* id;
@@ -2157,7 +2217,7 @@ void Game::UpdateSettings() {
         audio_->PlayUIClick();
     }
     BuildSettingsScreen();
-    const UiAction action = ui_.Update(screens_.settings, rawInput_);
+    const UiAction action = ui_.Update(screens_.settings, rawInput_, &renderer_);
 
     const auto backToMenu = [this]() {
         config_.Save(DataPath("config.rushconf"));
@@ -2326,7 +2386,7 @@ void Game::BuildRaceSetupScreen() {
     s.rowStartY = top;
     s.rowHeight = rowH;
     s.valueColumnX = 560.f;
-    s.hint = "A/D CHANGE    W/S SELECT    ENTER CONFIRM    ESC BACK";
+    s.hint = "A/D OR WHEEL CHANGE    CLICK SELECT    ESC BACK";
 
     struct RowDef {
         const char* id;
@@ -2361,23 +2421,14 @@ void Game::RefreshRaceSetupValues() {
 }
 
 void Game::UpdateRaceSetup() {
-    // Async build in flight: freeze the screen (RenderRaceSetup shows LOADING);
-    // only BACK cancels — the join waits out the build stages.
-    if (loadThread_.joinable()) {
-        if (rawInput_.menuBack) {
-            CancelRaceLoad();
-            config_.Save(DataPath("config.rushconf"));
-            phase_ = RacePhase::Menu;
-        }
-        return;
-    }
+    if (loadThread_.joinable()) return;
 
     if (audio_ && (rawInput_.menuUp || rawInput_.menuDown || rawInput_.menuLeft ||
                    rawInput_.menuRight || rawInput_.menuSelect)) {
         audio_->PlayUIClick();
     }
     BuildRaceSetupScreen();
-    const UiAction action = ui_.Update(screens_.raceSetup, rawInput_);
+    const UiAction action = ui_.Update(screens_.raceSetup, rawInput_, &renderer_);
 
     const auto backToMenu = [this]() {
         config_.Save(DataPath("config.rushconf"));
@@ -2452,25 +2503,44 @@ void Game::ApplyRaceSetupStep(const std::string& id, int step) {
 void Game::RenderRaceSetup() {
     const float w = static_cast<float>(renderer_.ScreenWidth());
     const float h = static_cast<float>(renderer_.ScreenHeight());
-    renderer_.DrawRect2D(0.f, 0.f, w, h, Color{0.f, 0.f, 0.f, 0.45f});
-
-    // Async build in flight: the rows are gated in UpdateRaceSetup, so show
-    // progress instead of a dead-looking menu.
     if (loadThread_.joinable()) {
-        renderer_.DrawText2D("RACE SETUP", w * 0.5f - 120.f, h * 0.18f, 42, Color::White());
-        const std::string loading = "LOADING...";
-        const Vec2f loadSize = renderer_.MeasureText2D(loading, 36);
-        renderer_.DrawText2D(loading, w * 0.5f - loadSize.x * 0.5f, h * 0.48f, 36,
-                             Color::Orange());
-        const std::string cancelHint = "ESC TO CANCEL";
-        const Vec2f cancelSize = renderer_.MeasureText2D(cancelHint, 18);
-        renderer_.DrawText2D(cancelHint, w * 0.5f - cancelSize.x * 0.5f, h - 52.f, 18,
-                             Color::Gray());
+        const auto center = [&](const std::string& text, float y, int size, Color color) {
+            const float width = renderer_.MeasureText2D(text, size).x;
+            renderer_.DrawText2D(text, (w - width) * .5f, y, size, color);
+        };
+        const Color cyan{.26f, .83f, 1.f, 1.f};
+        const float width = std::min(560.f, w * .78f);
+        const float x = (w - width) * .5f;
+        const float y = h * .56f;
+        center("PACEBORNE    /    FORMULA", h * .23f, 19, cyan);
+        center(MapDisplayName(mapName_), h * .35f, w < 900 ? 30 : 44, Color::White());
+        const char* stage = "";
+        switch (loadStage_.load()) {
+            case LoadStage::Track: stage = "READING CIRCUIT"; break;
+            case LoadStage::Physics: stage = "BUILDING TRACK SURFACE"; break;
+            case LoadStage::Grid: stage = "PREPARING GRID"; break;
+            case LoadStage::Geometry: stage = "LOADING SCENERY"; break;
+            case LoadStage::Car: stage = "LOADING CAR"; break;
+        }
+        center(loadCancelled_ ? "CANCELLING" : stage, y - 34.f, 18, hud::kDim);
+        renderer_.DrawRect2D(x, y, width, 5.f, {.12f, .22f, .32f, 1.f});
+        // Indeterminate sweep tracks wall time, never an invented percentage.
+        const float pulse = .5f - .5f * std::cos(5.0 * renderer_.TimeSeconds());
+        renderer_.DrawRect2D(x + pulse * width * .82f, y, width * .18f, 5.f, cyan);
+        center(std::to_string(totalLaps_) + (totalLaps_ == 1 ? " LAP" : " LAPS") +
+               "    /    " + std::to_string(loadingCars_) + " CARS",
+               y + 24.f, 18, Color::White());
+        if (!loadCancelled_) center("ESC / RIGHT CLICK TO CANCEL", h * .87f, 16, hud::kDim);
         return;
     }
 
     BuildRaceSetupScreen();
     RefreshRaceSetupValues();
     ui_.Draw(screens_.raceSetup, renderer_);
+    if (loadFailed_) {
+        const std::string error = "CIRCUIT LOAD FAILED  /  SELECT ANOTHER CIRCUIT OR RETRY";
+        renderer_.DrawText2D(error, (w - renderer_.MeasureText2D(error, 16).x) * .5f,
+                             h * .075f, 16, Color::Orange());
+    }
 }
 }  // namespace apex
