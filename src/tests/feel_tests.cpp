@@ -835,7 +835,19 @@ DecayFit FitFreeDecay(const std::vector<Frame>& f, size_t i0, size_t i1, Get get
     }
 
     // 周期：k 与 k+2 同号 => 相隔一个整周期。
-    if (clean.size() < 3) return out;   // 少于 1.5 个周期，回归没有意义
+    // At zeta=.52 one full cycle leaves only 2.2% of the first peak,
+    // below the noise cutoff. Two opposite extrema still give a half
+    // period and a logarithmic decrement. Report the shorter fit explicitly.
+    if (clean.size() < 2) return out;
+    if (clean.size() == 2) {
+        const double halfPeriod = clean[1].t - clean[0].t;
+        if (halfPeriod <= 0.) return out;
+        const double delta = std::log(std::fabs(double(clean[0].v) / clean[1].v));
+        out.freqHz = static_cast<float>(.5 / halfPeriod);
+        out.zeta = static_cast<float>(delta / std::sqrt(kPi*kPi + delta*delta));
+        std::printf("[feel]   half-period estimate from two opposite extrema\n");
+        return out;
+    }
     double sumT = 0.0;
     int periods = 0;
     for (size_t k = 0; k + 2 < clean.size(); k += 2) {
@@ -895,7 +907,7 @@ void RunRideDecay(Rig& rig, MetricSink& sink) {
         const float m = d.params().mass;
         const Transform pose = d.car().State().transform;
         const Vec3 right = TransformDirection(pose, Vec3{1.f, 0.f, 0.f});
-        // heave：0.35 m/s 的垂直起跳 ≈ 静态压缩（48 mm）的 52%，不会离地。
+        // heave：0.35 m/s 冲量，峰值与当前赛季静压缩量对照。
         // roll：一对反向冲量（纯力偶），所以不夹带垂向平移。
         const float jHeave = 0.35f * m;
         const float jRoll = 0.15f * m;
