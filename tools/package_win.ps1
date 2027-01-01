@@ -68,7 +68,7 @@ Copy-Asset "assets\import\textures"
 
 # --- attribution -----------------------------------------------------------
 Copy-Item (Join-Path $repo "CREDITS.txt") $stage
-$readme = Join-Path $repo "docs\release-v3.0.0.md"
+$readme = Join-Path $repo "docs\release-v3.1.0.md"
 if (Test-Path $readme) { Copy-Item $readme (Join-Path $stage "RELEASE-NOTES.md") }
 
 # Stale baked maps are a classic "why is my fix not showing" trap: every map dir

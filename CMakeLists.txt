@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(ApexRushOnline VERSION 3.0.0 LANGUAGES CXX C)
+project(ApexRushOnline VERSION 3.1.0 LANGUAGES CXX C)
 
 # C++23: rush-engine / exstl need std::expected (and named modules).
 set(CMAKE_CXX_STANDARD 23)
