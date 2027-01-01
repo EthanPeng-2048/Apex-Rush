@@ -547,5 +547,6 @@ STATUS: done
 5. 交付：`dist/paceborne-formula-3.2.0-win64-avx2-static.zip`（25.18 MB / 164 文件 / 未压缩 42.60 MB），
    exe 3,659,264 B。
 6. **遗留（别当已解决）**：路肩九工况探针轮全离地、2026 在 220 km/h / 200 mm 的车身 9.32 g 无实测对照
-   （探针模型没有非簧载质量）；上赛 `PIT_SIDE` 仍未落地。完整清单在 `docs/release-v3.2.0.md` §8。
+   （探针模型没有非簧载质量）；上赛 `PIT_SIDE` 仍未落地；`season static sag` 的 ±2 mm 带宽无出处（AP-11）、
+   "包里必须有什么"现在有两份清单（AP-01）——这两条独立评审提出，已登记待办。完整清单在 `docs/release-v3.2.0.md` §8。
 7. `promo/` 仍未跟踪（用户裁定本轮不碰）。新文档：`docs/release-v3.2.0.md`。

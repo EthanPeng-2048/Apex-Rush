@@ -46,13 +46,6 @@ New-Item -ItemType Directory -Path $stage -Force | Out-Null
 # --- exe -------------------------------------------------------------------
 Copy-Item $exe $stage
 
-# The package ships the game only. Test entry points live in apex-tests.exe in
-# the build tree (docs/architecture.md §8.1) and must never reach a player.
-$leaked = Get-ChildItem $stage -Recurse -Filter "apex-tests*" -ErrorAction SilentlyContinue
-if ($leaked) {
-    throw "test binary must not be packaged: $($leaked[0].Name)"
-}
-
 # --- assets ----------------------------------------------------------------
 function Copy-Asset([string]$relative) {
     $src = Join-Path $repo $relative
@@ -67,7 +60,7 @@ Copy-Asset "assets\models\cars"
 Copy-Asset "assets\cars"
 
 # The DSP core reads these four tables at startup (src/audio/AudioBridge.h). They were
-# absent from the v3.0.0 / v3.1.0 packages, so shipped builds came up with no audio while
+# absent from the v3.1.0 package, so shipped builds came up with no audio while
 # the repo-side --audio-selftest stayed green (it ran against the working tree).
 # tools/verify.py now runs that selftest inside this exact layout, so a missing table fails.
 foreach ($csv in @("tuning.csv", "engine_harmonics.csv", "events.csv", "engine_level.csv")) {
@@ -108,6 +101,13 @@ foreach ($map in Get-ChildItem (Join-Path $repo "assets\maps") -Directory) {
         throw "$($map.Name).rushmap is older than $($newestCsv.Name) - reburn with mapconv"
     }
     Copy-Item $rush (Join-Path $stage ("assets\maps\" + $map.Name + ".rushmap"))
+}
+
+# The package ships the game only. Test entry points live in apex-tests.exe in
+# the build tree (docs/architecture.md §8.1) and must never reach a player.
+$leaked = Get-ChildItem $stage -Recurse -Filter "apex-tests*" -ErrorAction SilentlyContinue
+if ($leaked) {
+    throw "test binary must not be packaged: $($leaked[0].Name)"
 }
 
 # --- zip -------------------------------------------------------------------

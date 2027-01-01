@@ -10,7 +10,7 @@
   3. 引擎自检：apex-tests --net-selftest / --ui-selftest / ctest
   4. **视觉签名**：每张图出一张实机截图，检查 全白/全黑/颜色过少 —— 这条专抓
      "材质颜色量纲写错导致整条赛道纯白"那类事故（真实发生过一次）
-  5. 仓库卫生：工作树干净、没有把 .rushmap/截图提交进来
+  5. 仓库卫生：没有把 .rushmap 提交进来（工作树是否干净只打印，不判定）
 所有维度汇总成一张表，任一 FAIL 退出码非 0。
 """
 import os
@@ -214,49 +214,57 @@ def check_balance():
             print("      " + line.strip()[:200])
 
 
-def check_package(quick):
+def check_package():
     """交付布局必须自带运行时数据：把打包脚本的产物按玩家看到的样子跑一次自检。
 
-    为什么要有这条：`assets/audio/*.csv` 在 v3.0.0 / v3.1.0 的包里根本没有，而 DSP 核心
+    为什么要有这条：`assets/audio/*.csv` 在 v3.1.0 的包里根本没有，而 DSP 核心
     启动时就要读它 —— 玩家拿到的是**没有声音**的包，仓库里的 `--audio-selftest` 却全绿，
     因为它跑的是工作树。这条门判的是**交付物**，不是工作树（AP-09 的同一个毛病：
     门禁量的对象和用户实际拿到的东西不是一回事）。
 
-    判别力自证（修之前实测）：把打包脚本里的 `Copy-Asset "assets\\audio"` 去掉重新打包，
-    同一条命令在这里报 `cannot open audio data file 'assets/audio/tuning.csv'`、
-    `AUDIO gate.failures 1`、退出码 1 —— 门会红。
+    判别力自证（v3.2.0 收版时实测两条路径都红）：去掉打包脚本里的
+    `Copy-Asset "assets\\audio"` 重新打包后，本函数先由下面的 `required` 清单报
+    「包内缺 4 个运行时文件」；把清单也放宽、直接在产物目录里跑 exe 时，报
+    `cannot open audio data file 'assets/audio/tuning.csv'` + `AUDIO gate.failures 1`
+    + 退出码 1。两条都记在 `docs/release-v3.2.0.md` §6。
     """
     scratch = os.path.join(REPO, ".verify", "package")
     if os.path.isdir(scratch):
         shutil.rmtree(scratch)
     os.makedirs(scratch, exist_ok=True)
-    rc, out = run(["powershell", "-ExecutionPolicy", "Bypass", "-File",
-                   os.path.join(REPO, "tools", "package_win.ps1"), "-OutDir", scratch])
-    if rc != 0:
-        note("package runtime data", False, "打包脚本失败")
-        print("      " + ((out.strip().splitlines() or [""])[-1])[:150])
-        return
-    staged = [d for d in os.listdir(scratch) if os.path.isdir(os.path.join(scratch, d))]
-    if len(staged) != 1:
-        note("package runtime data", False, f"产物目录数 {len(staged)}（要求 1）")
-        return
-    stage = os.path.join(scratch, staged[0])
-    required = ["assets/audio/tuning.csv", "assets/audio/engine_harmonics.csv",
-                "assets/audio/events.csv", "assets/audio/engine_level.csv",
-                "assets/maps/shanghai_intl.rushmap", "assets/cars/2025.csv",
-                "assets/models/cars/f1_2025.cvb"]
-    missing = [p for p in required if not os.path.exists(os.path.join(stage, p.replace("/", os.sep)))]
-    if missing:
-        note("package runtime data", False, f"包内缺 {len(missing)} 个运行时文件")
-        for p in missing:
-            print("      missing: " + p)
-        return
-    # 只在这个临时布局里放测试二进制：真正的包里绝不带它（package_win.ps1 有断言）。
-    shutil.copy2(TESTS, os.path.join(stage, os.path.basename(TESTS)))
-    rc, out = run([os.path.join(stage, os.path.basename(TESTS)), "--audio-selftest"], cwd=stage)
-    cannot = [l.strip() for l in out.splitlines() if "cannot open" in l]
-    note("package runtime data", rc == 0 and not cannot,
-         cannot[0][:110] if cannot else ("包内布局跑通音频自检" if rc == 0 else "包内音频自检失败"))
+    try:
+        package = os.path.join(scratch, "out")
+        rc, out = run(["powershell", "-ExecutionPolicy", "Bypass", "-File",
+                       os.path.join(REPO, "tools", "package_win.ps1"), "-OutDir", package])
+        if rc != 0:
+            note("package runtime data", False, "打包脚本失败")
+            print("      " + ((out.strip().splitlines() or [""])[-1])[:150])
+            return
+        staged = [d for d in os.listdir(package) if os.path.isdir(os.path.join(package, d))]
+        if len(staged) != 1:
+            note("package runtime data", False, f"产物目录数 {len(staged)}（要求 1）")
+            return
+        stage = os.path.join(package, staged[0])
+        required = ["assets/audio/tuning.csv", "assets/audio/engine_harmonics.csv",
+                    "assets/audio/events.csv", "assets/audio/engine_level.csv",
+                    "assets/maps/shanghai_intl.rushmap", "assets/cars/2025.csv",
+                    "assets/models/cars/f1_2025.cvb"]
+        missing = [p for p in required
+                   if not os.path.exists(os.path.join(stage, p.replace("/", os.sep)))]
+        if missing:
+            note("package runtime data", False, f"包内缺 {len(missing)} 个运行时文件")
+            for p in missing:
+                print("      missing: " + p)
+            return
+        # 只在这个临时布局里放测试二进制：真正的包里绝不带它（package_win.ps1 有断言）。
+        shutil.copy2(TESTS, os.path.join(stage, os.path.basename(TESTS)))
+        rc, out = run([os.path.join(stage, os.path.basename(TESTS)), "--audio-selftest"], cwd=stage)
+        cannot = [l.strip() for l in out.splitlines() if "cannot open" in l]
+        note("package runtime data", rc == 0 and not cannot,
+             cannot[0][:110] if cannot else ("包内布局跑通音频自检" if rc == 0 else "包内音频自检失败"))
+    finally:
+        # 一次打包是 ~70 MB；不清理会让日常门的开销堆在工作树里（.verify/ 被 gitignore，卫生门看不见）。
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def check_selftests():
@@ -365,7 +373,7 @@ def main():
         note("build tools", run(["cmake", "--build", "--preset", "debug-tools"])[0] == 0)
     check_maps()
     check_gates()
-    check_package(quick)
+    check_package()
     check_lapsim()
     check_lapsim_script()
     check_feel()

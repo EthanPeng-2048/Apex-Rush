@@ -117,7 +117,7 @@ cmake --build build-audio --target apex-tests -j 10
 `sources.csv` 之外的三个文件由 `AudioTables::Load` 一次读入，DSP 里没有任何音色数字。
 
 **交付限制（v3.2.0 补记）**：这四份表是**运行时**数据，`tools/package_win.ps1` 必须把它们
-拷进发行包。v3.0.0 / v3.1.0 的包里没有 `assets/audio/`，DSP 核心在玩家机器上起不来
+拷进发行包。v3.1.0 的包里没有 `assets/audio/`，DSP 核心在玩家机器上起不来
 （`cannot open audio data file 'assets/audio/tuning.csv'`），而仓库侧的 `--audio-selftest`
 一直全绿——它跑的是工作树。`tools/verify.py` 现在有一条 `package runtime data` 门：
 把打包脚本的产物按玩家看到的样子跑一次音频自检，缺表即红。
