@@ -1381,6 +1381,9 @@ int RunStaticLoadShareTest(IPhysicsWorld& world) {
     };
     for (const Season& s : seasons) {
         const VehicleParams p = VehicleParamsForSeason(s.label, VehicleParams{});
+        const float peakKw = p.ers.deployPower * p.ers.overtakeMultiplier * .001f;
+        const float limitKw = std::string(s.label) == "2025" ? 120.f : 350.f;
+        check(std::fabs(peakKw-limitKw) < .01f, "season MGU-K peak (kW)", peakKw, limitKw);
         const LoadShare m = MeasureLoadShare(world, p, {s.carX, 0.55f, 0.f});
         std::printf("       %s loads FL %.1f FR %.1f RL %.1f RR %.1f N | compression "
                     "FL %.4f FR %.4f RL %.4f RR %.4f m | comTargetZ %+.4f m\n",
@@ -1389,6 +1392,16 @@ int RunStaticLoadShareTest(IPhysicsWorld& world) {
                     static_cast<double>(m.compression[0]), static_cast<double>(m.compression[1]),
                     static_cast<double>(m.compression[2]), static_cast<double>(m.compression[3]),
                     static_cast<double>(p.comTargetZ));
+        for (int wheel = 0; wheel < 4; ++wheel) {
+            const bool front = wheel < 2;
+            const float mass = p.mass * .5f * (front ? s.frontShare : 1.f-s.frontShare);
+            const float k = front ? p.suspension.springKf : p.suspension.springKr;
+            const float c = front ? p.suspension.damperCf : p.suspension.damperCr;
+            const float zeta = c / (2.f * std::sqrt(k*mass));
+            check(zeta > .45f && zeta < .60f, "season suspension damping ratio", zeta, .52f);
+            check(std::fabs(m.compression[wheel] - .010f) < .002f,
+                  "season static sag (m)", m.compression[wheel], .010f);
+        }
         std::string what = std::string("static load share ") + s.label +
                            ": front/(front+rear) = 1 - drive_share";
         check(std::fabs(m.frontShare - s.frontShare) <= kTol, what, m.frontShare, s.frontShare);

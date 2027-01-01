@@ -730,7 +730,7 @@ void Game::Update() {
         }
         if (audio_ && frameSnap_ && frameSnap_->valid && !frameSnap_->cars.empty()) {
             const CarPose& own = SnapshotLocalCar(*frameSnap_);
-            audio_->Update(MakeAudioState(own.state, own.params.ers));
+            audio_->Update(MakeAudioState(own.state));
             const VehicleState* others[32];
             int count = 0;
             for (const CarPose& car : frameSnap_->cars) {
@@ -744,7 +744,7 @@ void Game::Update() {
 
         if (audio_ && !racers_.empty()) {
             const VehicleState& s = LocalRacer().vehicle.State();
-            audio_->Update(MakeAudioState(s, LocalRacer().vehicle.Params().ers));
+            audio_->Update(MakeAudioState(s));
             const VehicleState* others[32];
             int count = 0;
             for (const Racer& racer : racers_) {
@@ -1318,7 +1318,7 @@ void Game::CacheStandCentres(const MapData& map) {
     }
 }
 
-AudioState Game::MakeAudioState(const VehicleState& state, const ErsParams& ers) const {
+AudioState Game::MakeAudioState(const VehicleState& state) const {
     AudioState audio;
     audio.engineRpm = state.rpm;
     for (const auto& centre : standCentres_) {
@@ -1347,11 +1347,7 @@ AudioState Game::MakeAudioState(const VehicleState& state, const ErsParams& ers)
     // 锁死判据：刹车足够深 + 滑移率到满滑移量级（-0.35 与引擎侧的
     // tyre.slip_ratio_ref 同量级，见 docs/audio.md §3），并且车还在动。
     audio.lockup = state.brake > 0.5f && lockRatio < -0.35f && state.speed > 8.f;
-    // ERS 功率来自车辆自己的 ErsParams：2025/2026 的差别在数据里，不在这里。
-    audio.ersKw = state.ersDeploying
-                      ? ers.deployPower * 0.001f
-                      : (state.brake > 0.05f && state.ersCharge < 0.999f ? -ers.regenPower * 0.001f
-                                                                        : 0.f);
+    audio.ersKw = state.ersPowerW * .001f;
     return audio;
 }
 
@@ -1363,6 +1359,7 @@ void Game::PushNeighborAudio(const VehicleState& local, const VehicleState* cons
 
     struct Near {
         float dist = 0.f;
+        int id = 0;
         const VehicleState* state = nullptr;
     };
     Near near[kMaxNeighbors];
@@ -1386,16 +1383,37 @@ void Game::PushNeighborAudio(const VehicleState& local, const VehicleState* cons
             slot = worst;
         }
         near[slot].dist = dist;
+        near[slot].id = i+1;
         near[slot].state = other;
+    }
+
+    // Preserve delay lines when a different car enters the nearest six.
+    Near slots[kMaxNeighbors]{};
+    for (int i = 0; i < nearCount; ++i) {
+        for (int j = 0; j < kMaxNeighbors; ++j) {
+            if (neighborSlots_[j] != near[i].id) continue;
+            slots[j] = near[i];
+            near[i].state = nullptr;
+            break;
+        }
+    }
+    for (int i = 0; i < nearCount; ++i) {
+        if (!near[i].state) continue;
+        for (Near& slot : slots) {
+            if (slot.state) continue;
+            slot = near[i];
+            break;
+        }
     }
 
     const Vec3 forward = Rotate(local.transform.rotation, Vec3{0.f, 0.f, 1.f});
     const Vec3 left = Rotate(local.transform.rotation, Vec3{1.f, 0.f, 0.f});
     for (int i = 0; i < kMaxNeighbors; ++i) {
         AudioNeighborInput input;
-        if (i < nearCount && near[i].state != nullptr) {
-            const VehicleState& other = *near[i].state;
-            const float dist = near[i].dist > 0.01f ? near[i].dist : 0.01f;
+        neighborSlots_[i] = input.sourceId = slots[i].id;
+        if (slots[i].state != nullptr) {
+            const VehicleState& other = *slots[i].state;
+            const float dist = slots[i].dist > 0.01f ? slots[i].dist : 0.01f;
             const Vec3 delta = other.transform.position - localPos;
             const Vec3 dir = delta * (1.f / dist);
             // 径向相对速度：正 = 在接近（多普勒升调）。
@@ -1407,6 +1425,7 @@ void Game::PushNeighborAudio(const VehicleState& local, const VehicleState* cons
             input.throttle = other.throttle;
             // 方位：+X 是车辆几何左侧，所以 atan2(左, 前) 的正方向是"左"。
             input.azimuthDeg = std::atan2(Dot(dir, left), Dot(dir, forward)) * 57.29578f;
+            input.elevationDeg = std::asin(Clampf(Dot(dir, Rotate(local.transform.rotation, Vec3{0,1,0})), -1.f, 1.f)) * 57.29578f;
         }
         audio_->SetNeighbor(i, input);
     }

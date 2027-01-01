@@ -102,7 +102,7 @@ cmake --build build-audio --target apex-tests -j 10
 | `brake` | `VehicleState::brake` | 锁死判据、ERS 回收 |
 | `slipRatio`（最负值）/ `slipAngleDeg`（最大绝对值） | 四轮极值 | 轮胎滑移噪声 |
 | `lockup` | `brake > 0.5 && slipRatio < -0.35 && speed > 8 m/s` | 锁死尖叫（-0.35 与 `tyre.slip_ratio_ref` 同量级） |
-| `ersKw` | `ErsParams::deployPower` / `regenPower`（车辆自己的参数） | MGU-K 啸叫频率与幅度 |
+| `ersKw` | `VehicleState::ersPowerW`（实时有符号功率） | MGU-K 啸叫频率与幅度 |
 | 邻车（`SetNeighbor`） | `Game::PushNeighborAudio`：最近的 6 辆、120 m 内，给距离/径向速度/方位 | 多普勒 + 距离衰减 + 声像 |
 
 事件（`AudioEventKind`）目前只接了**碰撞**：`Game::ProcessCollisionEvents` 里
@@ -360,14 +360,25 @@ cmake --build build-audio --target apex-tests -j 10
 **没核过的就不要写成核过**：上表里只有"ERS 功率""声速""点火公式""挡位比"是从规则/数据来的，
 其余是听感标定值，改它们只影响音色，不影响任何判据（除了 §5 里写明的量级判据）。
 
-## 7. 明确不做的东西 + 理由
+## 7. 空间化与限制
 
-### 7.1 不做 3D/HRTF 空间化、不做遮挡（occlusion）
+### 7.1 邻车双耳定位
 
-现在只有**总线的等功率声像**（邻车按方位）。理由：真 HRTF 需要每条声源一整套
-头相关脉冲响应（要采样库或大量计算），而本作是座舱视角、声源几乎都在车外固定方向；
-遮挡需要"每个声源到听者的射线 + 材质吸声"，等于再引一份赛道的表面查询（AP-01 的风险）。
-本条的替代判据：方位声像已经由 `PushNeighborAudio` + 总线声像实现，听感上"车在哪边"成立。
+监听坐标系跟随车身。每辆邻车独立写入传播延迟线，静止时延迟为 d/343 秒。
+10 m 参考距离只限制振幅。以声源做匀速径向运动、听者静止为近似，
+延迟取 d/(343−v)，读速取 343/(343−v)，v 为接近速度。缓慢校正
+位置更新的抖动。最大延迟受 450 ms 缓冲限制。未模拟墙体遮挡。
+
+48 kHz 下使用 MIT KEMAR normal pinna 双耳响应。方位每 15° 采样，
+仰角 −40° 至 +40° 每 20° 采样，方向间双线性插值，块内交叉淡化。
+每个方向保留 96 点左耳，右耳镜像。引擎目录下执行
+`python3 src/audio/generate_hrtf.py > src/audio/kemar.inc` 可用 Debian
+libmysofa 数据重建。运行时无需该库。作者 Bill Gardner、Keith Martin，
+Copyright 1994 MIT Media Laboratory。
+
+换挡由音频线程检测相邻正向挡位变化。高负载升挡触发断火，热机高转速
+急收油或升挡触发排气脉冲。涡轮泄压与喘振分别衰减，电机声读取实际
+部署与回收功率。未启用 ERS 的预设没有电功率声。
 
 ### 7.2 路肩 / 触底的游戏内接线没做（DSP 与判据已就绪）
 
@@ -377,7 +388,7 @@ cmake --build build-audio --target apex-tests -j 10
 - 在物理层的 `ContactEvent` 上加 `SurfaceClass` 字段才是正路，但那是物理模块的改动，
   超出"音频接线"的最小范围，且会动到别人正在改的文件。
 
-换挡事件同理（需要 `Transmission` 的换挡时刻，现在没有对外事件）。
+
 **入口写在这里**：物理层把 `SurfaceClass` 带进 `ContactEvent`（或复用规则层的
 `wheelOut`/路肩带判定）之后，`ProcessCollisionEvents` 里加两个 `PlayEvent` 即可，DSP 不用改。
 

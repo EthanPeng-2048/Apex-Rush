@@ -12,7 +12,7 @@ apex-rush --lap-sim --map shanghai_intl --car 2026
 
 | 文件 | 车 |
 |---|---|
-| `2025.csv` | FIA 2025 技术规则（800 kg / 3600 mm / MGU-K 129 kW / DRS） |
+| `2025.csv` | FIA 2025 技术规则（800 kg / 3600 mm / MGU-K 120 kW / DRS） |
 | `2026.csv` | FIA 2026 技术规则（768 kg / 3400 mm / MGU-K 350 kW / 主动空力） |
 
 格式：`key,value,unit,source`。`#` 开头是注释，第四列写单位与真实依据。
@@ -54,16 +54,16 @@ apex-rush --lap-sim --map shanghai_intl --car 2026
 `--lap-sim` 会打印并门禁：
 
 ```
-[lap-sim] ers car=2025 deploy 11.67 MJ/lap, via ES 4.00 MJ (budget 4.00, recovered 2.00)
+[lap-sim] ers car=2025 deploy 10.80 MJ/lap, via ES 4.00 MJ (budget 4.00, recovered 2.00)
 [PASS] ers: 2025 ES deploy stays within the per-lap budget (4.00 <= 4.00 MJ)
-[lap-sim] ers car=2026 deploy 6.55 MJ/lap, via ES 6.55 MJ (budget 6.55, recovered 6.55)
-[PASS] ers: 2026 ES deploy stays within the per-lap budget (6.55 <= 6.55 MJ)
+[lap-sim] ers car=2026 deploy 6.41 MJ/lap, via ES 6.41 MJ (budget 6.42, recovered 6.42)
+[PASS] ers: 2026 ES deploy stays within the per-lap budget (6.41 <= 6.42 MJ)
 ```
 
-- **2025**（`ers_continuous=1`）：MGU-K 129 kW 由 MGU-H 直供，所以整圈部署 11.67 MJ，
+- **2025**（`ers_continuous=1`）：MGU-K 120 kW 由 MGU-H 直供，所以整圈部署 10.80 MJ，
   其中只有 **4.00 MJ 过电池**（= 规则），其余走 MGU-H。门禁判的是"过电池"那部分。
 - **2026**（`ers_continuous=0`，无 MGU-H）：电全部来自 ES，**能部署的 = 回收到的**，
-  上限 8.5 MJ。制动回收 6.55 MJ → 部署 6.55 MJ。
+  上限 8.5 MJ。制动回收 6.42 MJ → 部署 6.41 MJ。
 - 部署点位按"低速端优先"分配（同样一焦耳在低速端换来的 Δv 更大），这也复现了
   真车"直道末端没电"的 deployment cliff。
 
