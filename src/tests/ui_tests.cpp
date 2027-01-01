@@ -73,6 +73,54 @@ int RunMenuTest() {
     checkPhase(game.Phase() == RacePhase::Menu, "menu: boots into menu", game.Phase(),
                RacePhase::Menu);
 
+    if (game.HasScene() || !game.Racers().empty() || game.GetTrack().TotalLength() != 0.f) {
+        std::printf("[FAIL] menu: loaded a world before START\n");
+        ++failures;
+    }
+    {
+        TexturePyramid scratch;
+        const std::uint8_t pixels[4 * 2 * 4] = {64, 128, 192, 240};
+        const auto t = scratch.Prepare({4, 2, pixels, nullptr, pixels});
+        if (t.mipLevels != 3 || t.normalGL || t.pixels[32] != 16 || t.arm[40] != 8 ||
+            t.arm[43] != 30) {
+            std::printf("[FAIL] texture: invalid 4x2 -> 2x1 -> 1x1 pyramid\n");
+            ++failures;
+        }
+    }
+    auto mouse = [&](float x, float y, bool left, bool right, float wheel = 0.f) {
+        auto& raw = testInput.source.scripted;
+        raw.mouseX = x;
+        raw.mouseY = y;
+        raw.mouseButtons[0] = left;
+        raw.mouseButtons[1] = right;
+        raw.mouseWheel = wheel;
+        backend.BeginFrame();
+        game.Update();
+        game.RenderHUD();
+        backend.EndFrame();
+    };
+    mouse(640, 350, true, false);
+    checkPhase(game.Phase() == RacePhase::RaceSetup, "mouse: click start", game.Phase(),
+               RacePhase::RaceSetup);
+    mouse(780, 290, true, false);
+    if (config.GetInt("race", "laps", 3) != 3) {
+        std::printf("[FAIL] mouse: held click repeated on next screen\n");
+        ++failures;
+    }
+    mouse(780, 290, false, false, 1);
+    if (config.GetInt("race", "laps", 3) != 4) {
+        std::printf("[FAIL] mouse: wheel did not change laps\n");
+        ++failures;
+    }
+    mouse(780, 290, false, true);
+    checkPhase(game.Phase() == RacePhase::Menu, "mouse: right click back", game.Phase(),
+               RacePhase::Menu);
+    mouse(640, 405, true, false);
+    checkPhase(game.Phase() == RacePhase::Settings, "mouse: click settings", game.Phase(),
+               RacePhase::Settings);
+    mouse(640, 405, false, true);
+    mouse(0, 0, false, false);
+
     InputState press;
     press.menuDown = true;  // cursor -> SETTINGS
     frame(press);
