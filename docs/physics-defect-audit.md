@@ -531,3 +531,18 @@ check(out.yawMoment.y < 0.f, "left slip -> restoring (negative) yaw moment", ...
   要么在打包/收版流程里把烘焙产物固定下来并把它的哈希写进文档。
 - **本版的处置**：按发布树订正文档数字，并在 `agent-bus.md` #29 记下这次订正的理由与证据。
 
+### G-03　AP-14 / AP-16 的两处残留（v3.1.0 独立评审指出）
+
+- **AP-14 未闭环**：车辆侧的真源已经唯一（`kSideSign[]`、`RuleGeometry.h` 改用 `wheel::`
+  具名常量），但**赛道侧的名字仍与几何相反** —— `rush-engine/modules/track.cppm:34` 的
+  `Sample::right` 实为 `Cross(up, forward)`，那是车手**左**；`track_model.cpp:1348` 里还有一处
+  局部 `left = lateral < 0`。按 AP-14 的原文"名字必须与几何一致，做不到就改名，不许用注释补偿"，
+  这两个名字该改。
+- **AP-14 的"启动即执行断言"仍缺**：现在只有 `WheelAxes.h` 的编译期 `static_assert`，它只自证
+  "数组本身长这样"，**不校验运行时车体朝向**。处方是那一条：
+  `assert(Dot(TransformDirection(chassis,{1,0,0}), Cross(up,forward)) > 0.99f)`。
+- **AP-16③ 残留**：`vehicle_impl.cpp:753` 的 `(void)rearLoad;` 没有写"故意丢弃"或删掉。
+- **为什么这一版不改**：三处都在子模块 `rush-engine` 里，且都是命名/注释级而非行为级；
+  改它们要再动一次子模块指针，等于把"被评审的树"与"发布的树"错开，收益不抵风险。
+  **下一轮动任何手性相关代码之前先做这三条**。
+

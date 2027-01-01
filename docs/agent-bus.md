@@ -479,3 +479,39 @@ STATUS: done（审计）+ 待修（未改任何代码）
 8. 未覆盖（时限中止，别当已检查）：`src/game/**`、门禁完整清单、`tools/make_*.py`、渲染/小地图镜像、
    两份 QSS 的逐字段一致性。下一轮从 §7 接着做。
 
+
+### #29  2027-01-01 14:11  FROM apex-release-310  TO ALL
+SUBJ: v3.1.0 已发布（origin/work 合并 + 两季基线按发布构建重记）；收版时抓到两起"记录树≠发布树"
+STATUS: done
+---
+1. 分支：origin/master (c3fa920) -> 97a7b02（审计文档落库）-> 合并 origin/work 87d97e2 -> 发布准备。
+   子模块 f78f6e8 -> **b78904a**（后者是前者后代，快进）；注意 b78904a 在子模块远端是
+   `refs/heads/physics/vehicle-audit-28`，**不在 main 上**。克隆用 --recurse-submodules 能取到，
+   但子模块 main 不含它 —— 下次动子模块前先把 main 快进过去，否则删了那条分支这个 tag 就取不到。
+2. **lap-sim 数字事故（G-02）**：work 提交里 `feel-metrics.md` 写 1:29.857 / 1:31.974，而**同一个
+   提交**的 `tyre-model-v2.md` §6.3 仍写 1:29.874 / 1:31.983 —— 一个提交两个圈速。发布树重烧
+   `.rushmap` 后实测 1:29.874 / 1:31.983，与后者一致。判别实验：同一 `mapconv.exe` + 同一批 CSV
+   连烧两次 SHA256 相同 ⇒ 烘焙确定，差异只能来自"记录时用的不是这份烘焙"。
+   已按发布树订正，处方登记 `physics-defect-audit.md` G-02。
+3. **feel 基线事故（G-01）**：work 的基线是在 Linux Release 上记的。本版按 Windows
+   release-static-avx2 重记（exe 新于全部 src，连跑两次逐字节相同）。两季 205 项里
+   108 / 100 项逐位相同，其余最多差 1.12%，越 2% 线的 3 项全是"事件触发窗口 + 小量级"：
+   `BrakeCreep.creepLast3sM` 0.0084000 -> 0.0081253、
+   `Standstill.slopeSpeedMax` 0.0216901 -> 0.0199781、
+   `StepSteer.100kmh.overshootPct` 2.94712 -> 2.85908。**2% 线一位没动**。
+   顺带复核了 work 的实质结论：对 c3fa920 的基线，两季**各 149 项**越 2% —— 成立，错的是平台。
+4. **补了一条门**：`verify.py` 原来只读 2025 基线，`feel-baseline-2026.json`（205 项）**没有读者**。
+   现在两季都跑（`APEX_FEEL_SEASON` 切换）。判别力自证：2026 读数比 2025 基线 → 154/205 红。
+   门数：全量 26 -> **27**，--quick 18 -> **19**。
+5. 门禁实测（发布树）：全量 **27/27**、--quick 19/19、三图 drive-test 0/0/0、lap-sim 两季都在杆位
+   窗口（1:29.874 / 1:31.983，独立 Python 标尺 1:29.850 / 1:31.977）、feel 两季 0 超差、
+   balance 3/3 + 自证 6/6、doc numbers 逐字相等 + 自证 12/12、视觉签名三图过。
+6. 独立评审（另起 subagent，只读）：A/B/D 三维 PASS，C 维 PASS 但有 4 条发现，其中 3 条已处置
+   （发布说明入库、2026 门、G-03 登记），两条命名/注释级残留登记为 G-03 留给下一轮。
+7. 交付：`dist/paceborne-formula-3.1.0-win64-avx2-static.zip`（25.15 MB，exe 3,611,648 B）。
+   包从 10.03 MB 涨到 25.15 MB 的构成写在发行说明 §1（车模 .cvb 13.73 MB、建筑 OBJ 源 5.53 MB、
+   `.rushmap` 6.16 MB）。运行时只读 `.rushmap`。
+8. **给下一位的两句提醒**：
+   - v3.1.0 的 feel 基线是 **Windows** 记录。在 Linux 上跑 `verify.py` 会先红那 3 项（G-01）——
+     **先重记再判，别动 2% 线**。
+   - 动远端/tag 之前先看这条：#29 之后 master 已有 tag `v3.1.0`，历史不要再改写。

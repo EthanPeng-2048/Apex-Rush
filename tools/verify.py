@@ -31,8 +31,12 @@ MAPS = ["", "shanghai_p0", "shanghai_intl"]   # "" = 默认图（test_circuit）
 results = []
 
 
-def run(cmd, cwd=REPO, timeout=1800):
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+def run(cmd, cwd=REPO, timeout=1800, env=None):
+    full = None
+    if env:
+        full = dict(os.environ)
+        full.update(env)
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=full)
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
@@ -143,34 +147,40 @@ def check_lapsim_script():
 
 
 def check_feel():
-    """手感基线回归：`--feel` 的 158 项必须逐项对齐 `tools/baselines/`。
+    """手感基线回归：两季各自的 205 项必须逐项对齐 `tools/baselines/`。
 
     以前**这条完全不在门里**：`RunFeelSuite` 恒 return 0，`verify.py` 也不跑它，
     于是"手感基线"只是两份放在仓库里的 JSON，没有任何执行点 —— 改了物理谁都不会
     发现（until 有人手动 diff）。现在它和 drive-test 同级。
 
+    两季都跑：v3.1.0 收版时发现 `feel-baseline-2026.json`（205 项）**没有任何读者** ——
+    一份谁都不比的基线等于没有基线（AP-09 的反面：不可证伪）。2026 用
+    `APEX_FEEL_SEASON=2026` 切换，同一份 `apex-tests`、同一套激励。
+
     判据为什么可以零容差：七组激励是确定性的（两次运行逐字节相同，
     `docs/feel-metrics.md` §2 的自证项）。任何一项超 2% 就是物理真的变了 ——
     那时**必须**同时提交基线更新与文档里的 before/after 表，而不是让门自己变绿。
+    注意基线是**平台相关**的（见 `docs/physics-defect-audit.md` G-01）：换平台先重记再判。
     """
-    now = os.path.join(SHOTS, "feel_now.json")
     os.makedirs(SHOTS, exist_ok=True)
-    rc, out = run([TESTS, "--feel", now])
-    if rc != 0 or not os.path.exists(now):
-        note("feel suite", False, "apex-tests --feel 没跑起来")
-        return
-    base = os.path.join(REPO, "tools", "baselines", "feel-baseline-2025.json")
-    rc, out = run([sys.executable, os.path.join(REPO, "tools", "feel_diff.py"), base, now,
-                   "--only-changed"])
-    m = re.search(r"共 (\d+) 项，\*\*(\d+) 项超差\*\*", out)
-    missing = re.search(r"(\d+) 项只在一侧", out)
-    if not m:
-        note("feel vs baseline", False, "feat_diff 输出无法解析")
-        return
-    over = int(m.group(2))
-    miss = int(missing.group(1)) if missing else 0
-    note("feel vs baseline (2025)", rc == 0 and over == 0 and miss == 0,
-         f"{over} 项超差 / {miss} 项只在一侧（超差线 2%）")
+    for season in ("2025", "2026"):
+        now = os.path.join(SHOTS, f"feel_now_{season}.json")
+        rc, out = run([TESTS, "--feel", now], env={"APEX_FEEL_SEASON": season})
+        if rc != 0 or not os.path.exists(now):
+            note(f"feel suite ({season})", False, "apex-tests --feel 没跑起来")
+            continue
+        base = os.path.join(REPO, "tools", "baselines", f"feel-baseline-{season}.json")
+        rc, out = run([sys.executable, os.path.join(REPO, "tools", "feel_diff.py"), base, now,
+                       "--only-changed"])
+        m = re.search(r"共 (\d+) 项，\*\*(\d+) 项超差\*\*", out)
+        missing = re.search(r"(\d+) 项只在一侧", out)
+        if not m:
+            note(f"feel vs baseline ({season})", False, "feel_diff 输出无法解析")
+            continue
+        over = int(m.group(2))
+        miss = int(missing.group(1)) if missing else 0
+        note(f"feel vs baseline ({season})", rc == 0 and over == 0 and miss == 0,
+             f"{over} 项超差 / {miss} 项只在一侧（超差线 2%）")
 
 
 def check_balance():
