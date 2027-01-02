@@ -4,7 +4,7 @@
 # Requirements: Python 3, numpy, Pillow.
 import os, sys, math, json, random, shutil, csv
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from math import pi,sin,cos,sqrt
 OUT=os.path.abspath(sys.argv[1] if len(sys.argv)>1 else os.path.dirname(__file__))
 os.makedirs(OUT,exist_ok=True)
@@ -18,6 +18,17 @@ COL={
  'steps':(166,171,170),'paving':(163,165,161),'service':(109,114,116),'bridge_glass':(50,98,117),
  'metal_seam':(170,176,179),'storefront':(99,120,128),'black':(32,41,45),
 }
+TEAM_COLORS = {
+    "red": (191, 48, 44), "blue": (50, 102, 188), "gold": (223, 174, 59),
+    "teal": (45, 153, 146), "white": (219, 225, 228), "lime": (156, 193, 42),
+    "orange": (231, 121, 47), "silver": (151, 163, 176), "violet": (119, 76, 178),
+    "cyan": (85, 164, 202), "navy": (55, 71, 109),
+}
+COL.update(TEAM_COLORS)
+COL.update({key: (24, 31, 40) for key in ("telemetry", "timing", "circuit", "radio")})
+COL["bay_numbers"] = (208, 214, 218)
+COL["worklight"] = (241, 248, 251)
+COL["apron_yellow"] = (232, 180, 38)
 KEYS=list(COL); BS=256; N=8; SZ=BS*N
 atlas=Image.new('RGB',(SZ,SZ),(160,165,166));d=ImageDraw.Draw(atlas)
 def tile(key,func):
@@ -70,7 +81,60 @@ tile('paving',paving)
 def membrane(q,p):
  for i in range(0,256,64):q.line((i,0,i,256),fill=(193,190,178),width=1)
 tile('roof_membrane',membrane)
+def screen_tile(draw, image, mode):
+    colors = [(93, 219, 238), (245, 202, 97), (223, 110, 164), (140, 223, 154)]
+    font = ImageFont.load_default(size=17)
+    labels = {"telemetry": "LIVE TELEMETRY", "timing": "SECTOR TIMING",
+              "circuit": "TRACK MAP", "radio": "TEAM RADIO"}
+    draw.rectangle((4, 4, 251, 251), fill=(16, 24, 33), outline=(105, 126, 135), width=5)
+    draw.text((19, 18), labels[mode], fill=colors[0], font=font)
+    if mode == "telemetry":
+        for row, color in enumerate(colors):
+            base = 76 + row * 46
+            draw.line((18, base + 18, 235, base + 18), fill=(52, 69, 77), width=1)
+            trace = [(18 + i * 12, base + 9 * math.sin(i * 1.5 + row) + ((i + row * 2) % 5) * 5)
+                     for i in range(19)]
+            draw.line(trace, fill=color, width=3)
+    elif mode == "timing":
+        for row in range(7):
+            y = 55 + row * 24
+            draw.text((19, y), f"{row + 1:02d}   {24+row*.37:05.2f}   {26+row*.22:05.2f}",
+                      fill=colors[row % len(colors)], font=font)
+    elif mode == "circuit":
+        circuit = [(68, 194), (110, 184), (124, 150), (109, 128), (84, 134), (71, 152),
+                   (84, 159), (96, 147), (75, 113), (96, 79), (142, 104), (178, 77),
+                   (207, 67), (215, 91), (146, 206), (130, 213), (119, 199), (68, 194)]
+        draw.line(circuit, fill=colors[0], width=6, joint="curve")
+        draw.ellipse((67, 186, 82, 200), fill=colors[1])
+    else:
+        draw.text((24, 74), "CH 01   ENGINEER", fill=colors[3], font=font)
+        draw.text((24, 103), "CH 02   PIT CREW", fill=colors[0], font=font)
+        for i in range(12):
+            draw.rectangle((28 + i * 17, 191 - (i % 4) * 11, 38 + i * 17, 199), fill=colors[3])
+
+
+for screen in ("telemetry", "timing", "circuit", "radio"):
+    tile(screen, lambda draw, img, screen=screen: screen_tile(draw, img, screen))
+def number_plates(draw, image):
+    for number in range(26):
+        row, column = divmod(number, 6)
+        x, y = column * 42, row * 48
+        draw.rectangle((x + 3, y + 4, x + 38, y + 43), outline=(125, 135, 142), width=1)
+        draw.text((x + 21, y + 24), f"{number+1:02d}", anchor="mm",
+                  font=ImageFont.load_default(size=22), fill=(38, 48, 54))
+
+
+tile("bay_numbers", number_plates)
+for index in range(1, 27):
+    COL[f"bay_{index:02d}"] = COL["bay_numbers"]
+
+
 def uv(key,u,v):
+ if key.startswith("bay_") and key != "bay_numbers":
+    row, column = divmod(int(key[4:]) - 1, 6)
+    i = KEYS.index("bay_numbers")
+    return ((i % N * BS + column * 42 + 2 + u * 38) / SZ,
+            1 - (i // N * BS + row * 48 + 2 + (1-v) * 44) / SZ)
  i=KEYS.index(key)
  return ((i%N*BS+4+(BS-8)*u)/SZ,1-(i//N*BS+4+(BS-8)*(1-v))/SZ)
 class Mesh:
@@ -88,7 +152,11 @@ class Mesh:
   x,y,z=center;w,h,l=np.array(size)/2
   p=[(x-w,y-h,z-l),(x+w,y-h,z-l),(x+w,y+h,z-l),(x-w,y+h,z-l),(x-w,y-h,z+l),(x+w,y-h,z+l),(x+w,y+h,z+l),(x-w,y+h,z+l)]
   faces=[(0,3,2,1),(4,5,6,7),(0,4,7,3),(1,2,6,5),(3,7,6,2),(0,1,5,4)]
-  for i,f in enumerate(faces):self.quad([p[j] for j in f],(facekeys or {}).get(i,key))
+  for i,f in enumerate(faces):
+   finish = (facekeys or {}).get(i,key)
+   display = finish in ("telemetry", "timing", "circuit", "radio") or finish.startswith("bay_")
+   texcoords = [(1,0),(1,1),(0,1),(0,0)] if display and i == 0 else None
+   self.quad([p[j] for j in f],finish,texcoords)
  def cylinder(self,x,z,y0,y1,r0,r1,key,n=32,topkey=None,cap=True):
   a=[(x+r0*cos(2*pi*i/n),y0,z+r0*sin(2*pi*i/n)) for i in range(n)]
   b=[(x+r1*cos(2*pi*i/n),y1,z+r1*sin(2*pi*i/n)) for i in range(n)]
@@ -117,22 +185,38 @@ class Mesh:
   self.tris=[((p-origin)*scale,k,u) for p,k,u in self.tris]
  def bounds(self):
   a=np.concatenate([p for p,_,_ in self.tris]);return a.min(0),a.max(0)
- def export(self,folder):
-  d=os.path.join(folder,self.name);os.makedirs(d,exist_ok=True)
-  # one mesh/material/atlas, unique per-face UV to prevent seam bleeding
+ def export(self,folder,flat=False,texture=None):
+  d=folder if flat else os.path.join(folder,self.name);os.makedirs(d,exist_ok=True)
+  texture = texture or self.name + "_diffuse.png"
+  # A corner split by a UV seam or a normal is a separate render vertex.
+  # Share other corners so the largest prop fits a single engine mesh chunk.
+  vertices = {}
+  faces = []
+  for points, key, coords in self.tris:
+   normal = np.cross(points[1] - points[0], points[2] - points[0])
+   normal = normal / np.linalg.norm(normal)
+   indices = []
+   for pos, st in zip(points, coords):
+    tex = uv(key,*st)
+    assert all(0 <= c <= 1 for c in tex), (self.name,key,tex)
+    vertex = tuple(round(float(c), 7) for c in (*pos, *tex, *normal))
+    indices.append(vertices.setdefault(vertex,len(vertices)+1))
+   faces.append(indices)
+  if len(vertices) >= 60000:
+   raise ValueError(f"{self.name} has {len(vertices)} vertices, exceeding the engine chunk size")
   with open(os.path.join(d,self.name+'.obj'),'w',encoding='ascii') as f:
    f.write('# Original hand-authored procedural architecture; meters Y up\nmtllib '+self.name+'.mtl\no '+self.name+'\nusemtl '+self.name+'_albedo\ns off\n')
-   for p,k,u in self.tris:
-    for x,y,z in p:f.write(f'v {x:.6f} {y:.6f} {z:.6f}\n')
-   for p,k,u in self.tris:
-    for a,b in u:
-     s,t=uv(k,a,b);f.write(f'vt {s:.7f} {t:.7f}\n')
-   for p,k,u in self.tris:
-    normal=np.cross(p[1]-p[0],p[2]-p[0]);normal/=np.linalg.norm(normal);f.write('vn %.8f %.8f %.8f\n'%tuple(normal))
-   for j in range(len(self.tris)):
-    i=3*j+1;f.write(f'f {i}/{i}/{j+1} {i+1}/{i+1}/{j+1} {i+2}/{i+2}/{j+1}\n')
-  with open(os.path.join(d,self.name+'.mtl'),'w',encoding='ascii') as f:f.write(f'newmtl {self.name}_albedo\nKa 1 1 1\nKd 1 1 1\nKs 0 0 0\nNs 1\nillum 1\nmap_Kd {self.name}_diffuse.png\n')
-  atlas.save(os.path.join(d,self.name+'_diffuse.png'),optimize=True)
+   for x,y,z,u,v,nx,ny,nz in vertices:
+    f.write(f'v {x:.6f} {y:.6f} {z:.6f}\n')
+    f.write(f'vt {u:.7f} {v:.7f}\n')
+    f.write(f'vn {nx:.7f} {ny:.7f} {nz:.7f}\n')
+   for face in faces:
+    f.write('f ' + ' '.join(f'{i}/{i}/{i}' for i in face) + '\n')
+  with open(os.path.join(d,self.name+'.mtl'),'w',encoding='ascii') as f:f.write(f'newmtl {self.name}_albedo\nKa 1 1 1\nKd 1 1 1\nKs 0 0 0\nNs 1\nillum 1\nmap_Kd {texture}\n')
+  if texture == "pitwall_diffuse.png":
+   atlas.resize((512, 512), Image.Resampling.LANCZOS).save(os.path.join(d, texture), optimize=True)
+  else:
+   atlas.save(os.path.join(d,texture),optimize=True)
 def grandstand_module(name,L,H,D,seat='seat_neutral',foundation=.12,upper=False):
  # Structural frame with visible terraced seating front (-Z) and open service deck underneath.
  m=Mesh(name);y0=H*foundation;top=H*.86;front=-D*.5;back=D*.43
@@ -205,21 +289,108 @@ def main_stand(L,H,D):
   for j in range(8):
    m.quad([roofcross(x,j/8),roofcross(x,(j+1)/8),roofcross(x,(j+1)/8,True),roofcross(x,j/8,True)],'steel')
  return m
+def console(mesh, x, y, z, width, screen):
+    mesh.box((x, y, z), (width, width * .56, .105), "black", {0: screen})
+    mesh.box((x, y - width * .34, z + .045), (width * .19, width * .23, .09), "steel")
+    mesh.box((x, y - width * .46, z - .01), (width * .45, .045, .29), "black")
+
+
+def garage_tools(mesh, x, front, accent):
+    # Floor paint leaves the centre of each bay open for the player's car.
+    for side in (-1, 1):
+        mesh.box((x + side * 1.43, .181, front + 3.65), (.10, .022, 6.90), "charcoal")
+    mesh.box((x, .181, front + 7.0), (2.94, .022, .11), accent)
+    mesh.box((x, 4.07, front + 4.7), (5.5, .08, .22), "worklight")
+
+    # Wall cabinets, work surface, drawer fronts and two actual desktop screens.
+    rear = front + 8.55
+    mesh.box((x, .69, rear), (6.15, 1.02, .73), "white")
+    mesh.box((x, 1.23, rear), (6.23, .10, .88), "black")
+    for drawer in range(4):
+        mesh.box((x - 1.48, .39 + drawer * .20, rear - .373), (2.75, .055, .07), "steel")
+    console(mesh, x - 1.15, 1.83, rear - .22, 1.19, "telemetry")
+    console(mesh, x + .28, 1.78, rear - .22, 1.04, "timing")
+    mesh.box((x + 1.76, 1.46, rear - .22), (.70, .35, .33), "black", {0: "radio"})
+    mesh.rod((x + 1.99, 1.58, rear - .22), (x + 1.99, 1.99, rear - .22), .022, "black", 4)
+    mesh.box((x - .51, 1.305, rear - .56), (.54, .036, .20), "steel")
+    mesh.box((x + 2.44, 1.32, rear - .20), (.36, .17, .19), "black")
+    mesh.box((x + .3, 2.98, front + 8.80), (2.30, 1.03, .091), "black", {0: "circuit"})
+
+    # Low wheeled rack and four tyres in two pairs, with visible axle holes.
+    rack_x, rack_z = x - 3.40, front + 3.0
+    mesh.box((rack_x, .48, rack_z), (1.18, .14, 1.90), "steel")
+    for dx, dz in ((-.45, -.72), (.45, -.72), (-.45, .72), (.45, .72)):
+        mesh.box((rack_x + dx, .28, rack_z + dz), (.15, .21, .15), "black")
+    for dz in (-.43, .43):
+        # Each pair uses a low-sided ring profile in the wheel's Y/Z plane.
+        tyre_ring(mesh, (rack_x, .91, rack_z + dz), .35)
+    mesh.box((x + 3.12, .36, front + 2.72), (.76, .20, .36), accent)
+    mesh.rod((x + 3.12, .38, front + 2.8), (x + 3.12, 1.04, front + 3.25), .045, "steel", 4)
+
+    # Service boom and two hanging wheel-gun hoses over the apron.
+    post = x + 3.03
+    mesh.box((post, 1.54, front - .28), (.38, 2.72, .51), "charcoal")
+    mesh.box((post, 1.95, front - .29), (.44, .32, .55), accent)
+    mesh.box((post, 2.84, front - 2.25), (.26, .30, 4.42), "black")
+    for z in (front - 2.62, front - 4.13):
+        mesh.rod((post, 2.72, z), (post - .17, 1.29, z + .12), .029, "black", 4)
+        mesh.box((post - .17, 1.24, z + .11), (.21, .12, .12), "steel")
+
+
+def tyre_ring(mesh, center, radius):
+    x, y, z = center
+    for outer_x in (x - .24, x + .01):
+        rings = [[(xx, y + r * cos(i * pi / 5), z + r * sin(i * pi / 5)) for i in range(10)]
+                 for xx, r in ((outer_x, radius), (outer_x + .20, radius),
+                               (outer_x, radius * .65), (outer_x + .20, radius * .65))]
+        for i in range(10):
+            j = (i + 1) % 10
+            a, b, c, d = rings
+            for points, finish in (([a[i], a[j], b[j], b[i]], "black"),
+                                   ([a[j], a[i], c[i], c[j]], "charcoal"),
+                                   ([b[i], b[j], d[j], d[i]], "charcoal"),
+                                   ([c[j], c[i], d[i], d[j]], "black")):
+                mesh.quad(points, finish)
+
+
+def pitwall(accent):
+    mesh = Mesh(f"pitwall_{accent}")
+    mesh.box((0, .14, 0), (5.0, .30, 1.45), "concrete")
+    mesh.box((0, .84, .44), (4.82, 1.32, .27), "charcoal")
+    for x in (-2.25, 2.25):
+        for z in (-.60,.62):
+            mesh.box((x, 1.19, z), (.085, 2.02, .095), "steel")
+    mesh.box((0, 2.25, 0), (5.12, .15, 1.52), "black")
+    mesh.box((0, 2.23, -.76), (5.13, .14, .08), accent)
+    mesh.box((0, 2.23, .76), (5.13, .14, .08), accent)
+    mesh.box((0, 1.12, .32), (4.60, .08, .56), "black")
+    for x, screen in ((-1.47, "telemetry"), (0, "timing"), (1.47, "circuit")):
+        console(mesh, x, 1.48, .43, .76, screen)
+        mesh.box((x, .66, -.26), (.48, .085, .43), "black")
+        mesh.box((x, .92, -.48), (.48, .43, .08), accent)
+        mesh.box((x, .45, -.25), (.09, .37, .09), "steel")
+    return mesh
+
+
 def pits(L,H,D):
  m=Mesh('pit_building');front=-D/2;rear=D/2
- m.box((0,.35,0),(L,.7,D),'concrete')
- # 26 open bays: interior floors, side walls, window-spandrel strip and flat upper hospitality gallery.
+ # Deep foundation meets the falling grade, while the bay slab sits at world ground.
+ m.box((0,-.97,0),(L,2.30,D),'concrete')
  bays=26;step=L/bays
  for i in range(bays):
   x=-L/2+step*(i+.5);w=step*.918
-  m.box((x,H*.18,front+D*.15),(w,H*.32,D*.22),'charcoal',facekeys={0:'garage'})
-  m.box((x,H*.37,front+D*.08),(w,H*.10,D*.14),'white')
-  m.box((x-w/2-.30,H*.23,front+D*.25),(.65,H*.45,D*.46),'concrete')
+  accent=list(TEAM_COLORS)[i // 2] if i // 2 < len(TEAM_COLORS) else "steel"
+  m.box((x,1.91,front+9.25),(w,3.50,.60),'dark_concrete')
+  m.box((x-w/2-.30,2.0,front+4.6),(.72,3.64,9.22),'concrete')
+  m.box((x,3.70,front+.17),(w,.91,.33),'garage')
+  m.box((x,3.74,front-.018),(1.02,.61,.035),'white',{0:f"bay_{i+1:02d}"})
+  m.box((x,4.16,front+.06),(w,.10,.145),accent)
   m.box((x,H*.65,front+D*.09),(w,H*.23,D*.15),'glass_band')
   m.box((x,H*.53,front+D*.035),(step,.35,.32),'steel')
   m.box((x,H*.78,front+D*.04),(step,.38,.32),'white')
   m.box((x,H*.23,rear-D*.035),(w,H*.35,D*.08),'garage')
   m.box((x,H*.66,rear-D*.065),(w,H*.21,D*.08),'glass_band')
+  garage_tools(m, x, front, accent)
  m.box((0,H*.45,D*.1),(L,H*.10,D*.82),'concrete')
  m.box((0,H*.70,D*.02),(L,H*.30,D*.60),'white',facekeys={0:'glass_band',1:'glass_band'})
  # long roof parapet and stepped end terraces
@@ -402,7 +573,7 @@ def skybridge(L,H,D):
 # For skybridge and paddock complex, the long-axis orientation is normalized to +X.
 spec=[
  ('main_grandstand',(405.16,47.69,59.07),8000, main_stand),
- ('pit_building',(331.76,14.75,24.60),8000,pits),
+ ('pit_building',(331.76,14.75,24.60),30000,pits),
  ('umbrella_stand_a',(294.19,22.59,39.10),5000,lambda *d:umbrella_stand('umbrella_stand_a',*d)),
  ('umbrella_stand_b',(290.58,19.96,39.10),5000,lambda *d:umbrella_stand('umbrella_stand_b',*d)),
  ('grandstand_group_a',(224.85,25.69,28.75),3000,lambda *d:stands_group('grandstand_group_a',*d,segments=4,curvature=0)),
@@ -438,17 +609,33 @@ def preview(m,angle=0):
     dr.line([tuple(A+(B-A)*t),tuple(A+(C-A)*t)],fill=tuple(max(0,x-22) for x in c),width=1)
  dr.rectangle([0,0,700,25],fill=(15,22,29));dr.text((10,7),f'{m.name} | {len(m.tris):,} tris | original',fill=(245,249,253))
  return img
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[2] == "--pit":
+    # Keep the facade at its surveyed centre in the map. Its overhanging
+    # equipment and sunk foundation extend beyond the old bounding box.
+    pit = pits(331.76, 14.75, 24.6)
+    assert len(pit.tris) < 30000
+    pit.export(OUT)
+    for name in TEAM_COLORS:
+        pitwall(name).export(OUT, flat=True, texture="pitwall_diffuse.png")
+    print(f"{len(pit.tris)} garage triangles, {len(TEAM_COLORS)} pit-wall stands")
+    sys.exit(0)
+
 base=os.path.join(OUT,'assets','import','buildings');os.makedirs(base,exist_ok=True)
 results=[];views=[]
 for name,dim,budget,builder in spec:
- m=builder(*dim);m.name=name;m.normalize(dim);n=len(m.tris);lo,hi=m.bounds()
+ m=builder(*dim);m.name=name
+ if name != 'pit_building':
+  m.normalize(dim)
+ n=len(m.tris);lo,hi=m.bounds()
+ dim=hi-lo
+ bottom_center=[(lo[0]+hi[0])/2,lo[1],(lo[2]+hi[2])/2]
  if n>budget:raise RuntimeError(f'{name}: {n}>{budget}')
  m.export(base)
  views.append((name,preview(m)))
- results.append({'id':name,'local_bbox_m_xyz':list(dim),'triangles':n,'budget':budget,'bottom_center':[0,0,0],'atlas':'2048x2048','original':True})
+ results.append({'id':name,'local_bbox_m_xyz':list(dim),'triangles':n,'budget':budget,'bottom_center':bottom_center,'atlas':'2048x2048','original':True})
  print(name,dim,n,budget,flush=True)
 # All assets independently verified from exported OBJ bytes.
-def validate_obj(p,dim,budget):
+def validate_obj(p,dim,budget,bottom_center):
  verts=[];uvs=[];norms=[];faces=[]
  for ln in open(p,encoding='ascii'):
   a=ln.split()
@@ -460,11 +647,12 @@ def validate_obj(p,dim,budget):
  V=np.asarray(verts);U=np.asarray(uvs);N=np.asarray(norms);F=np.asarray(faces);Q=V[F[:,:,0]]
  cross=np.cross(Q[:,1]-Q[:,0],Q[:,2]-Q[:,0]);good=np.sum(cross*N[F[:,0,2]],axis=1)>0
  lo=V.min(0);hi=V.max(0);size=hi-lo
- assert np.max(np.abs(size-np.asarray(dim)))<1e-4 and abs(lo[1])<1e-5 and abs(lo[0]+hi[0])<1e-5 and abs(lo[2]+hi[2])<1e-5
+ assert np.max(np.abs(size-np.asarray(dim)))<1e-4
+ assert np.max(np.abs(np.asarray([(lo[0]+hi[0])/2,lo[1],(lo[2]+hi[2])/2])-bottom_center))<1e-5
  assert np.all((U>=0)&(U<=1)) and len(faces)<=budget and good.mean()>.999
  return {'winding_consistency':float(good.mean()),'actual_bbox_m_xyz':size.tolist(),'faces':len(faces)}
 for r in results:
- name=r['id'];folder=os.path.join(base,name);r.update(validate_obj(os.path.join(folder,name+'.obj'),r['local_bbox_m_xyz'],r['budget']))
+ name=r['id'];folder=os.path.join(base,name);r.update(validate_obj(os.path.join(folder,name+'.obj'),r['local_bbox_m_xyz'],r['budget'],r['bottom_center']))
  with Image.open(os.path.join(folder,name+'_diffuse.png')) as p:assert p.size==(2048,2048) and p.mode=='RGB'
 with open(os.path.join(OUT,'validation.json'),'w',encoding='utf8') as f:json.dump(results,f,indent=2,ensure_ascii=False)
 for j in range(0,len(views),6):

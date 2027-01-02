@@ -550,3 +550,9 @@ STATUS: done
    （探针模型没有非簧载质量）；上赛 `PIT_SIDE` 仍未落地；`season static sag` 的 ±2 mm 带宽无出处（AP-11）、
    "包里必须有什么"现在有两份清单（AP-01）——这两条独立评审提出，已登记待办。完整清单在 `docs/release-v3.2.0.md` §8。
 7. `promo/` 仍未跟踪（用户裁定本轮不碰）。新文档：`docs/release-v3.2.0.md`。
+
+### #32  2027-01-02  FROM shanghai-pit  TO ALL
+SUBJ: 维修区与上赛场景移植至 master
+STATUS: done
+---
+上赛维修道与车库按 OSM 校准。新增场景与既有赛道围栏、标牌、灯杆和观众设施合并。

@@ -26,26 +26,26 @@
   {
     "id": "pit_building",
     "local_bbox_m_xyz": [
-      331.76,
-      14.75,
-      24.6
+      331.89684,
+      16.87,
+      29.306
     ],
-    "triangles": 2736,
-    "budget": 8000,
+    "triangles": 23016,
+    "budget": 30000,
     "bottom_center": [
-      0,
-      0,
-      0
+      -0.06842,
+      -2.12,
+      -2.107
     ],
     "atlas": "2048x2048",
     "original": true,
     "winding_consistency": 1.0,
     "actual_bbox_m_xyz": [
-      331.76,
-      14.75,
-      24.6
+      331.89684,
+      16.87,
+      29.306
     ],
-    "faces": 2736
+    "faces": 23016
   },
   {
     "id": "umbrella_stand_a",

@@ -12,7 +12,7 @@
   上坡 ≤3%、下坡 ≤8% / 宽度 13–15 m（T14-T15 最宽 20 m）。
 - 高程：官方只给锚点与坡度上限，OSM 没有高程 → **坡度段积分**构造，逐 1 m 门禁卡坡度。
 - 起点：原点在终点线，朝向 +Z（与 make_shanghai_p0.py 一致）。
-- 维修区：`+lateral` 侧（引擎右）——OSM 里 `building=garages` 实测就在这一侧。
+- 维修区：独立走廊，依据 OSM 107371147 / 107371138 定位，车库在负横向一侧。
 
 Usage:
     python tools/make_shanghai_intl.py --check            # 只打印门禁指标
@@ -29,6 +29,7 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_GEOJSON = os.path.join(REPO, "tools", "data", "sic_centerline.geojson")
 DEFAULT_OUT_DIR = os.path.join(REPO, "assets", "maps", "shanghai_intl")
+SITE_GEOJSON = os.path.join(REPO, "tools", "data", "sic_surroundings.geojson")
 OUT_DIR = DEFAULT_OUT_DIR          # `--out <dir>` 会改写它
 BACKUP_DIR = os.path.join(os.environ.get("TEMP", "."), "apex_verify", "baseline-shanghai_intl")
 
@@ -101,43 +102,29 @@ FOLD_R_DERATE = 0.78
 # ext−room ≈ 14 m，坡太短时半宽变化率 = 14×1.5/85 ≈ 0.25 m/m（键间），
 # 引擎 smoothstep 再 ×1.5 → 门禁 0.33 > 0.30。140 m 给 14×1.5/140 ≈ 0.15。
 FOLD_RAMP = 98.0
-# 维修道首尾各延长这么多米的等宽小段：断面门禁在 d=0 打射线，而开放走廊
-# 的 d=0 正好是第一排格子的边界，射线会从边上漏下去（实测 pit 入口尖点
-# 命中地面网格，比剖面低 0.2 m）。延长以后 d=0 落在平台内部。
-PIT_STUB = 8.0
-# 维修道内沿咬进主赛道外沿的深度（米）。
-PIT_BITE = 0.09
-# 让出右侧缓冲带/路缘的区间比维修道再往前放的余量：剖面关键帧落在折点上
-# （直道 10 m 一个），起点前最后一帧如果还没让出，引擎在两道帧之间插值，咬合缝
-# 在起点处量到主赛道外沿 9.5（要求 7.25）。
-PIT_SUPPRESS_LEAD = 25.0
-# 让出区间结束之后，缓冲带/路缘用 smoothstep 长回来的长度（**两侧同一值**：
-# 进入段也有 before 坡，见 weight()）。原先另有一个 in_pit_section 硬边界用它
-# 当"是否在区内"的门，把进入坡整个作废 —— 密集折点下 d0 处 kerb 一帧 1.2→0。
-# 现在只作 weight() 的 pit_ramp，抑制是否生效只看"本图有没有 pit"。
-PIT_SUPPRESS_DECAY = 130.0
-
+# 维修道接入侧的边线、维修墙和围场在主赛道负横向。
+PIT_SIDE = -1
+PIT_SIDE_KEY = "l" if PIT_SIDE < 0 else "r"
+# CSV readers translate the legacy side names to the driver's viewpoint.
+PIT_WALL_SIDE = "left" if PIT_SIDE < 0 else "right"
+OPPOSITE_WALL_SIDE = "right" if PIT_SIDE < 0 else "left"
 WALL_HEIGHT = 1.20
 WALL_THICK = 0.40
 PIT_WALL_THICK = 0.45
-
-PIT_HALF_MIN = 0.55
-PIT_HALF_MAX = 6.00
-PIT_EDGE = 7.25 - PIT_BITE  # 维修道内沿咬进主赛道右沿（7.25）
-PIT_DROP = 0.045           # 维修道比主赛道**外沿**低 4.5 cm
-PIT_LINE = LINE_W
-# 主赛道外沿（沥青 + 边线 + 路缘都让出去之后）相对中线的高度：pit 平台要贴着
-# 它落 3 cm，否则两条走廊在咬合缝上有 7 cm 的高差（门禁 6 cm）。
 PIT_EDGE_DH = -(CAMBER + CAMBER / HALF_W_NORMAL * LINE_W)
-# 出入口张开段按 FIA 附录 O §7.3 的 1 m / 20 m：平台总宽从 1.6 m 长到 12.5 m，
-# 也就是 10.9 m 的变化，至少要 218 m；这里给 250 m（4.4%）。上一版 150 m 的
-# smoothstep 张开段峰值到 15.7%。
-PIT_ENTRY_RAMP = 250.0
-PIT_PARALLEL = 200.0
-PIT_EXIT_RAMP = 250.0
-# 维修道从 T16 出口（4874）之后开始，到 T1 之前（<173）汇回主赛道。
-PIT_LANE_START = 4900.0
-PIT_KNOT_STEP = 6.0
+PIT_DROP = 0.028
+PIT_KNOT_STEP = 4.0
+PIT_PAVED_HALF = 4.25
+PIT_JOIN_HALF = 2.8
+# 主赛道弧长：入口与出口的交汇、维修楼前方的直线段。
+PIT_ENTRY = 4830.0
+PIT_EXIT = 102.0
+PIT_MAIN_WALL_START = 4900.0
+PIT_MAIN_WALL_END = 49.0
+GARAGE_WIDTH = 331.76
+GARAGE_BAYS = 26
+GARAGE_STATION_FROM_ZERO = -148.0
+TEAM_ACCENTS = ("red", "blue", "gold", "teal", "white", "lime", "orange", "silver", "violet", "cyan", "navy")
 
 # 远景地形网格（terrain.csv）的步长、距离权重长度、地面比外沿低多少。
 #
@@ -224,52 +211,26 @@ LINE_BOUND_PROPS = ("start_gantry",)
 # 起终点线不在这里：它在 lap_line（≈5139 m），落在维修道区间（4900 → 149，跨 d=0）
 # 里面 —— 也就是说"u=0 是 S/F"这个旧假设既错、又被这批负数 d 掩盖了 312 m。
 #
-# ---------------------------------------------------------------------------
-# 摆放规则（2026-12-30 重排；此前 6 栋楼压在赛道上，因为当时**没有任何门禁**
-# 检查过 prop 足迹与行驶面的关系）
-#
-# 1. `lateral` 的正号侧**就是维修道那一侧**（`frame_at()` 的 rgt，维修道内沿
-#    PIT_EDGE 就在这一侧）。所以：
-#      维修楼 / 主看台 / 围场 / 塔 — 一律 +，从 |lat| ≥ 31.5 起
-#      （维修道沥青占 |lat| 7.16…19.66 = PIT_EDGE 7.16 到 中线 13.41 + 半宽 6.0
-#      + 边线 0.25，再往里就是压维修道；31.5 ≈ 外沿 + 12 m）
-#    反侧（负号）在主直道旁只有约 48 m 宽——赛道外沿 7.25 m 到"蜗牛"弯只差
-#    58 m，所以那一侧只放浅进深的东西，深楼会穿到隔壁弯上（旧版
-#    umbrella_stand_a/b 与 grandstand_group_a 正是这么压上去的）。
-#
-# 2. 每栋楼的**前缘**（= |lat| − 进深/2）不许进到行驶面上。前缘设计值：
-#    直道段 ≥ 12 m（沥青 7.25 + 边线 0.25 + 路缘 1.2 + 一处横距），
-#    维修区段 ≥ 31.5 m（让开维修道）。
-#
-# 3. 沿直道的 d 一律对**真实建筑**（下方注释里的 OSM 锚点；坐标换算见
-#    docs/buildings-shanghai.md §4.2）。OSM 原始数据里 `building=garages` 在
-#    rgt 的负号侧，而本图的维修道在正号侧 —— 这是 docs/track-orientation.md §6
-#    那条尚未钉死的手性问题，本表按**本图自己的维修道**摆，不自作主张翻世界。
-#
-# 4. 门禁：`apex-tests --drive-test --map <map>` 的
-#    `props: no footprint on the racing surface`（按三角形裁切后采样断言；
-#    只算落点地面 5 m 以下的部分，所以发车灯架这类跨空结构不算违规）。
-#    判据与自证见 docs/buildings-shanghai.md §4.3。
-# ---------------------------------------------------------------------------
+# d 沿主赛道弧长。主直道建筑以 OSM 屋顶及车库轮廓为锚；后直道看台独立定侧。
 PROPS = [
-    # ---- 维修区簇（+lat；沿主直道，d 用负号 = 起终点线之前）----
+    # ---- 维修区簇（−lat；沿主直道，d 用负号 = 起终点线之前）----
     # 维修楼：对应 OSM `building=garages`（d 5297、|lat| 44.2、321×32 m）。
-    ("pit_building", -148.0, 43.8, 0.0, 1.0, 0.0),
+    ("pit_building", GARAGE_STATION_FROM_ZERO, -44.7, 0.0, 1.0, 0.0),
     # 主看台朝向维修区，按图中维修道所在侧确定手性。
-    ("main_grandstand", -157.0, -52.0, 0.0, 1.0, 0.0),
+    ("main_grandstand", -157.0, 52.0, 0.0, 1.0, 0.0),
     # 围场 / 媒体中心：维修楼背后一条带（前缘 117 m）。
-    ("paddock_complex", -353.0, 150.0, 0.0, 1.0, 0.0),
+    ("paddock_complex", -353.0, -112.0, 0.0, 1.0, 0.0),
     # 主直道两端的媒体桥，横跨赛道。布置为示意。
     ("skybridge", -395.0, 0.0, 0.0, 1.0, 0.0),
     ("skybridge", 84.0, 0.0, 0.0, 1.0, 0.0),
     # 赛事控制塔 / 玻璃塔 / 通讯塔：主看台南端（真实 SIC 的控制塔就在看台端头）。
-    ("race_control", -425.0, 62.0, 0.0, 1.0, 0.0),
-    ("glasstower", -455.0, 100.0, 0.0, 1.0, 0.0),
-    ("comms_tower", -265.0, 130.0, 0.0, 1.0, 0.0),
+    ("race_control", -425.0, -62.0, 0.0, 1.0, 0.0),
+    ("glasstower", -455.0, -100.0, 0.0, 1.0, 0.0),
+    ("comms_tower", -265.0, -130.0, 0.0, 1.0, 0.0),
     # 第二座玻璃塔：主看台北端之外（d ≥ 38 m 才出得来看台的 d 区间）。
-    ("glasstower", -515.0, 140.0, 0.0, 1.0, 0.0),
+    ("glasstower", -515.0, -115.0, 0.0, 1.0, 0.0),
     # ---- 主直道外侧看台（真实 B1 在出维修道之后，d≈176）----
-    ("grandstand_group_a", 180.0, 30.0, 0.0, 1.0, 0.0),
+    ("grandstand_group_a", 175.3, 43.7, 0.0, 1.0, 0.0),
     # ---- 后直道（+lat 是外侧，最长直线的看台都在这一侧）----
     # H 看台：OSM `H看台` d 4324、|lat| 27.7；本原型 39 m 进深 → 前缘 12 m。
     ("umbrella_stand_a", 4324.0, 31.5, 0.0, 1.0, 0.0),
@@ -301,6 +262,17 @@ def load_geojson():
     return [(c[1], c[0]) for c in d["features"][0]["geometry"]["coordinates"]]
 
 
+def local_projection(latlon):
+    lat0 = sum(p[0] for p in latlon) / len(latlon)
+    lon0 = sum(p[1] for p in latlon) / len(latlon)
+    k = R_EARTH * math.cos(math.radians(lat0))
+
+    def convert(lat, lon):
+        return math.radians(lon - lon0) * k, -math.radians(lat - lat0) * R_EARTH
+
+    return convert
+
+
 def project(latlon):
     """经纬度 → 引擎世界坐标 = (**东**, **−北**)。
 
@@ -315,11 +287,8 @@ def project(latlon):
     反射一个世界轴会把所有左右翻过来 ⇒ 那条门必红；整圈旋转 180° 不改变左右 ⇒
     门正确地不受影响。
     """
-    lat0 = sum(p[0] for p in latlon) / len(latlon)
-    lon0 = sum(p[1] for p in latlon) / len(latlon)
-    k = R_EARTH * math.cos(math.radians(lat0))
-    return [(math.radians(lon - lon0) * k, -math.radians(lat - lat0) * R_EARTH)
-            for lat, lon in latlon]
+    convert = local_projection(latlon)
+    return [convert(lat, lon) for lat, lon in latlon]
 
 
 def centripetal_cr_closed(pts, step):
@@ -405,13 +374,27 @@ def smooth_closed(pts, passes, half, lam):
 
 
 def build_geometry():
-    xy = project(load_geojson())
+    latlon = load_geojson()
+    convert = local_projection(latlon)
+    xy = [convert(lat, lon) for lat, lon in latlon]
     dense = centripetal_cr_closed(xy, DENSE_STEP)
     dense = smooth_closed(dense, SMOOTH_PASSES, SMOOTH_HALF, SMOOTH_LAMBDA)
     _, _, raw_total = arc_lengths(dense)
     scale = LAP_TARGET / raw_total
     dense = [(x * scale, z * scale) for x, z in dense]
-    dense, i0 = rotate_to_origin(dense, 312.0 * scale, DENSE_STEP)
+    shift = 312.0 * scale
+    origin_index = round(shift / DENSE_STEP) % len(dense)
+    ox, oz = dense[origin_index]
+    nx, nz = dense[(origin_index + 1) % len(dense)]
+    phi = math.atan2(nx - ox, nz - oz)
+    ca, sa = math.cos(phi), math.sin(phi)
+
+    def world_from_lonlat(lon, lat):
+        x, z = convert(lat, lon)
+        x, z = x * scale - ox, z * scale - oz
+        return x * ca - z * sa, x * sa + z * ca
+
+    dense, i0 = rotate_to_origin(dense, shift, DENSE_STEP)
     # 计时线（S/F）**就是 OSM 折线的起点** —— 旋转前 index 0 那个点，也是上面
     # `312.0` 把世界挪开之前的原点。旋转后它落在 index n−i0 上，所以它的弧长
     # 直接从那根弧长表读出来，**不写常数**：rotate_to_origin 把切点四舍五入到
@@ -419,7 +402,7 @@ def build_geometry():
     # §2.1 里 312.0 与 312.1 那 0.1 m 的来源）。
     s, _, _ = arc_lengths(dense)
     lap_line = 0.0 if i0 == 0 else s[len(dense) - i0]
-    return dense, lap_line
+    return dense, lap_line, world_from_lonlat
 
 
 _GEOM = {}
@@ -427,10 +410,10 @@ _GEOM = {}
 
 def geom():
     if not _GEOM:
-        dense, lap_line = build_geometry()
+        dense, lap_line, world_from_lonlat = build_geometry()
         s, seg, total = arc_lengths(dense)
         _GEOM.update(dense=dense, s=s, total=total, lap_line=lap_line,
-                     k=curvature_closed(dense, DENSE_STEP, 4.0))
+                     world_from_lonlat=world_from_lonlat, k=curvature_closed(dense, DENSE_STEP, 4.0))
     return _GEOM
 
 
@@ -508,42 +491,71 @@ def smoothstep(t):
     return t * t * (3 - 2 * t)
 
 
-def pit_span(lap):
-    """Unwrapped pit span: (start_d, parallel_start, parallel_end, end_d) in 'd' metres."""
-    del lap
-    start = PIT_LANE_START
-    p0 = start + PIT_ENTRY_RAMP
-    p1 = p0 + PIT_PARALLEL
-    end = p1 + PIT_EXIT_RAMP
-    return start, p0, p1, end
+def load_site_features():
+    convert = geom()["world_from_lonlat"]
+    with open(SITE_GEOJSON, encoding="utf-8") as source:
+        features = json.load(source)["features"]
+    for feature in features:
+        geometry = feature["geometry"]
+        coordinates = geometry["coordinates"]
+        if geometry["type"] == "Polygon":
+            coordinates = coordinates[0]
+        yield feature["properties"], [convert(*point) for point in coordinates]
 
 
-def pit_suppress_span(lap):
-    """主赛道右侧**让出缓冲带与路缘**的 unwrapped 区间 [d0, d1]。
+def build_pit(features, lap, params):
+    """The OSM branch enters before T16, then comes back alongside the main straight."""
+    import numpy as np
+    from scipy.interpolate import CubicSpline
 
-    必须覆盖**整条维修道**（含首尾 PIT_STUB），不是只到出口尖：pit 平台的内沿是
-    常数 PIT_EDGE，而主赛道右沿 = 7.25 + 路缘 + 缓冲。只要维修道还存在的弧长上
-    主赛道右沿长起来，咬合缝就会张开——出口尖之后那 8 m stub 正是这个情况
-    （实测 d=710.4 处 mainEdge=7.32、pit 内沿 7.16，缝隙 0.168 m，门禁 0.12）。
-    """
-    start, _, _, end = pit_span(lap)
-    return start - PIT_SUPPRESS_LEAD, end + PIT_STUB
+    ways = {tags["osm_way"]: points for tags, points in features if tags["kind"] == "pit"}
+    points = ways[107371147] + ways[107371138][1:]
+    # Use the shared racing surface for the ends of the merge. Retain the OSM
+    # sweep, with a shift along the straight to open space for the pit-wall stands.
+    points = [(x - 3.0 * smoothstep((z + 360.0) / 44.0) *
+               smoothstep((82.0 - z) / 33.0), z) for x, z in points if z < 104.0]
+    distance = np.r_[0.0, np.cumsum([math.dist(a, b) for a, b in zip(points, points[1:])])]
+    spline = CubicSpline(distance, points, bc_type="natural")
+    # Start on the shared main asphalt while the entire first cross-section
+    # still fits within it. End at the OSM anchor by the merge.
+    trim_entry = 10.0
+    trim_exit = distance[-2]  # last OSM anchor before the return to the racing line
+    sample = np.linspace(trim_entry, trim_exit, math.ceil((trim_exit - trim_entry) / PIT_KNOT_STEP) + 1)
+    knots = spline(sample)
+    tangents = spline(sample, 1)
+    tangents /= np.linalg.norm(tangents, axis=1)[:, None]
+    station = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(knots, axis=0), axis=1))]
+    g = geom()
+    # Project heights only onto the local T16 / main straight leg, since the
+    # distant entry loop passes closer to the back straight for a few metres.
+    stations = np.asarray(g["s"])
+    local = (stations >= PIT_ENTRY - 35) | (stations <= PIT_EXIT + 30)
+    local_stations = stations[local]
+    main = np.asarray(g["dense"])[local]
+    def main_edge_plane(p):
+        nearest = local_stations[np.argmin(np.sum((main - p) ** 2, axis=1))]
+        center, tangent, _ = frame_at(None, nearest)
+        nearest = (nearest + np.dot(p - center, tangent)) % lap
+        center, _, right = frame_at(None, nearest)
+        lateral = float(np.dot(p - center, right))
+        half = params(nearest, True)[f"half_width_{PIT_SIDE_KEY}"]
+        return nearest, elevation(nearest, lap) + CAMBER * lateral / half
 
-
-def pit_half(d, span):
-    """维修道沥青半宽。
-
-    **线性**张开，不是 smoothstep：FIA 的判据是 20 m 窗口内的总宽变化，smoothstep
-    的峰值斜率是平均值的 1.5 倍，1 m/20 m 的预算会被它自己吃掉三分之一。
-    """
-    s, p0, p1, e = span
-    if d <= s or d >= e:
-        return 0.0
-    if d < p0:
-        return PIT_HALF_MIN + (PIT_HALF_MAX - PIT_HALF_MIN) * clamp((d - s) / PIT_ENTRY_RAMP, 0.0, 1.0)
-    if d < p1:
-        return PIT_HALF_MAX
-    return PIT_HALF_MIN + (PIT_HALF_MAX - PIT_HALF_MIN) * clamp((e - d) / PIT_EXIT_RAMP, 0.0, 1.0)
+    result = []
+    for d, (x, z), (fx, fz) in zip(station, knots, tangents):
+        point = np.array((x, z))
+        right = np.array((fz, -fx))
+        nearest, mouth_y = main_edge_plane(point)
+        _, left_y = main_edge_plane(point - right)
+        _, right_y = main_edge_plane(point + right)
+        half = PIT_JOIN_HALF + (PIT_PAVED_HALF - PIT_JOIN_HALF) * min(1.0, d / 65, (station[-1] - d) / 65)
+        apron = 11.4 * smoothstep((z + 365.0) / 42.0) * smoothstep((45.0 - z) / 42.0)
+        island = 4.3 * smoothstep((z + 361.0) / 43.0) * smoothstep((46.0 - z) / 40.0)
+        blend = 1.0 - smoothstep((min(d, station[-1] - d) - 13.0) / 24.0)
+        y = (elevation(nearest, lap) + PIT_EDGE_DH - PIT_DROP) * (1.0 - blend) + mouth_y * blend
+        bank = -math.degrees(math.atan((right_y - left_y) * .5)) * blend
+        result.append((float(d), float(x), float(z), y, half, apron, island, bank))
+    return result
 
 
 def corner_windows():
@@ -799,7 +811,6 @@ def build_params_fn(lap):
     wins = [(d0, (d1 - d0) % lap or lap, r) for (d0, d1, r) in corner_windows()]
     ramp = WINDOW_RAMP        # 缓冲带宽度过渡
     kerb_ramp = KERB_RAMP     # 路缘宽度过渡（1.2 m / 28 m = 0.043 m/m，门禁 0.20）
-    pit_ramp = PIT_SUPPRESS_DECAY
 
     def weight(d, d0, d1, ramp):
         """窗内恒 1；窗外**两侧**各 ramp 米 smoothstep 到 0（沿弧长，环形）。
@@ -914,19 +925,16 @@ def build_params_fn(lap):
         if w > 0:
             hw = p[f"half_width_{wide_side}"]
             p[f"half_width_{wide_side}"] = hw + (HALF_W_WIDE - hw) * w
-        # 维修区段：右侧不留缓冲、不要路缘（pit 平台直接贴赛道边）。
-        # in_pit 在这里表示"本图启用了维修区"（write 传 `not no_pit`），**不是**
-        # "落在硬区间内"：抑制量一律走 weight() 的连续坡（两侧各 pit_ramp 米
-        # smoothstep）。原先用 in_pit_section 的硬边界当门，d0 处 wp 从 0 直接
-        # 跳到 1 —— 1 m/10 m 折点把这跳摊成 0.12 m/m 看不出来，整圈 0.5 m 折点
-        # 后同一处 kerb_w 1.2→0 落进单帧，2.4 m/m（门禁 0.20）直接红。
+        # Keep both approach mouths free of kerbs and runoff. The main track
+        # and pit apron remain separate between the two merge openings.
         if in_pit:
-            sd0, sd1 = pit_suppress_span(lap)
-            wp = weight(dd, sd0 % lap, sd1 % lap, pit_ramp)
-            if wp > 0:
-                for key in ("runoff_in_r", "runoff_out_r", "kerb_w", "kerb_h",
-                            "runoff_drop_in_r", "runoff_drop_out_r"):
-                    p[key] = p[key] * (1.0 - wp)
+            entry = weight(dd, PIT_ENTRY - 12, PIT_ENTRY + 26, 55.0)
+            exit = weight(dd, 43.0, PIT_EXIT + 15.0, 46.0)
+            straight = weight(dd, PIT_MAIN_WALL_START, PIT_MAIN_WALL_END, 55.0)
+            keep = 1.0 - max(entry, exit, straight)
+            for key in (f"runoff_in_{PIT_SIDE_KEY}", f"runoff_out_{PIT_SIDE_KEY}",
+                        "kerb_w", "kerb_h"):
+                p[key] *= keep
         # 硬约束：**内侧**平台的最外边界必须留在曲率半径以内 —— 偏移量达到半径时
         # 那条带穿过曲率中心翻面，那是几何事实，不是实现 bug（门禁
         # profile: platform never folds over itself，判据 = 偏移映射的雅可比 > 0）。
@@ -982,26 +990,10 @@ def build_params_fn(lap):
                 # 当年 0.55 m 那种退化剖面。
                 if over > 1e-9:
                     key = f"half_width_{side_fold}"
-                    # 维修区咬合优先（右半宽）：pit 走廊内沿按主赛道右沿 7.25 m
-                    # 对缝，入口段（实测 mainD 4893–4906）半宽被 fold_room 收
-                    # 12 cm 就会把 seam 顶出 3 cm × 3 个样品（pit: lane edge bites）。
-                    # 那段曲率半径 ~10 m：不收右半宽时门禁在整条 pit 上 0 个翻面
-                    # 样品（翻面真正的绑定点是 d=4465 左侧）。守卫区间 =
-                    # pit 让出区间两侧各扩 FOLD_RAMP（weight() 的环形语义），
-                    # 正好盖住 d=4839 那个 side=r 的 fold 窗及其坡。
-                    guard = False
-                    if in_pit and side_fold == "r":
-                        sd0, sd1 = pit_suppress_span(lap)
-                        if weight(dd, sd0 % lap, sd1 % lap, FOLD_RAMP) > 0.0:
-                            guard = True
-                    if not guard:
-                        take = min(p[key], over)
-                        p[key] -= take
-                        over -= take
-                    # fold_room 是**保守**的（R×0.78 − 0.9），比翻面的真实条件
-                    # （|L| < R）严格；半宽收到底还剩 over、又不在守卫区的情况，
-                    # 交门禁判定并显形（不静默）。
-                    if over > 1e-9 and wmax > 0.99 and not guard:
+                    take = min(p[key], over)
+                    p[key] -= take
+                    over -= take
+                    if over > 1e-9 and wmax > 0.99:
                         print(f"[taper] 提示 d={dd:.1f}: fold_room={room_fold:.2f} m "
                               f"收完缓冲带+半宽还剩 {over:.3f} m（交门禁判定）")
         # 毫米级的带不是带（docs/shanghai-intl-status.md §8.9）：宽度从 0 连续长回来
@@ -1105,11 +1097,15 @@ def write_barriers(f, side, start, end, lap):
     def span(a, b, material):
         f.write(f"main,{a:.9g},{b:.9g},{side},0,{WALL_HEIGHT},{WALL_THICK},{material}\n")
     for a, b in packs[side]:
-        assert start < a / lap < b / lap < end
-        span(start, a/lap, "catch_fence")
-        span(a/lap, b/lap, "tyre_fence")
-        start = b/lap
-    span(start, end, "catch_fence")
+        a, b = max(start, a / lap), min(end, b / lap)
+        if a >= b:
+            continue
+        if start < a:
+            span(start, a, "catch_fence")
+        span(a, b, "tyre_fence")
+        start = b
+    if start < end:
+        span(start, end, "catch_fence")
 
 
 def write_map(check_only=False, no_pit=False):
@@ -1122,7 +1118,8 @@ def write_map(check_only=False, no_pit=False):
     # 出锅前先验朝向：镜像的图不许落盘（外部事实：真上赛 T1 是右手弯）。
     assert_world_orientation(lap, lap_line)
     params = build_params_fn(lap)
-    span = pit_span(lap)
+    features = list(load_site_features())
+    pit_knots = [] if no_pit else build_pit(features, lap, params)
 
     # ---- 折点：整圈都是 DENSE_STEP（0.5 m）
     #
@@ -1143,33 +1140,14 @@ def write_map(check_only=False, no_pit=False):
         pos, _, _ = frame_at(dense, d)
         knots.append((d, pos[0], pos[1]))
         d += DENSE_STEP
-    # ---- 维修区折点（unwrapped）
-    pit_knots = []
-    if not no_pit:
-        ext0 = span[0] - PIT_STUB
-        ext1 = span[3] + PIT_STUB
-        dd = ext0
-        while dd <= ext1:
-            pos, fwd, rgt = frame_at(dense, dd % lap)
-            # 中心线用的半宽必须与 profile.csv 里写的那一份**一致**：pit_half 在
-            # 首尾尖点上是 0，而剖面写的是 max(PIT_HALF_MIN, pit_half)。两边不一致
-            # 时维修道内沿在入口/出口各偏进 0.55 m（实测咬合缝 6.95 vs 主赛道 7.25）。
-            half = max(PIT_HALF_MIN, pit_half(dd, span))
-            # 维修道内沿 = 中线 − (half + line_w)（剖面里沥青两侧还有 PIT_LINE 边线），
-            # 所以要落在 PIT_EDGE 上，中线必须再往 +lateral 让一个 PIT_LINE。
-            # 漏掉这一项时内沿在 6.90，比主赛道外沿（7.25）**深进** 35 cm，咬合门禁
-            # 要求的是 5 cm 量级。
-            lat = PIT_EDGE + half + PIT_LINE
-            pit_knots.append((dd, pos[0] + rgt[0] * lat, pos[1] + rgt[1] * lat))
-            dd += PIT_KNOT_STEP
-
     up, down = grade_report(lap)
     print(f"lap={lap:.2f}  dense={len(dense)} (true total {total:.2f} m)")
     print(f"main knots={len(knots)}  pit knots={len(pit_knots)}")
     ys = [elevation(x, lap) for x in [i * 1.0 for i in range(int(lap))]]
     print(f"elevation min={min(ys):.2f} max={max(ys):.2f}")
     print(f"grades: up {up[0] * 100:+.2f}% @ {up[1]:.0f} m, down {down[0] * 100:+.2f}% @ {down[1]:.0f} m")
-    print(f"pit span: {span[0]:.0f} -> {span[1]:.0f}..{span[2]:.0f} -> {span[3]:.0f}")
+    if pit_knots:
+        print(f"pit length={pit_knots[-1][0]:.1f} m")
 
     if check_only:
         return 0
@@ -1188,9 +1166,8 @@ def write_map(check_only=False, no_pit=False):
         for (d, x, z) in knots:
             extra = f",{lap_line_eng:.2f}" if d == knots[0][0] else ""
             f.write(f"{x:.3f},{z:.3f},{elevation(d, lap):.3f},main,1,1{extra}\n")
-        for (d, x, z) in pit_knots:
-            f.write(f"{x:.3f},{z:.3f},{elevation(d % lap, lap) + PIT_EDGE_DH - PIT_DROP:.3f},"
-                    f"pit,0,1\n")
+        for _, x, z, y, _, _, _, _ in pit_knots:
+            f.write(f"{x:.5f},{z:.5f},{y:.5f},pit,0,1\n")
 
     # profile.csv
     with open(os.path.join(OUT_DIR, "profile.csv"), "w", encoding="utf-8", newline="\n") as f:
@@ -1205,14 +1182,14 @@ def write_map(check_only=False, no_pit=False):
                 if kv:
                     f.write(f"main,{(d / lap) % 1.0:.9g},{kv}\n")
                 prev = p
-        # pit：宽度沿维修道变化，逐折点落帧
-        for idx, (dd, _, _) in enumerate(pit_knots):
-            half = max(PIT_HALF_MIN, pit_half(dd, span))
-            u = (dd - ext0) / (ext1 - ext0)
-            f.write(f"pit,{u:.9g},half_width_l={fmt(half)},half_width_r={fmt(half)}"
-                    f",camber=0,kerb_w=0,kerb_h=0,runoff_in_l=0,runoff_in_r=0"
-                    f",runoff_out_l=0,runoff_out_r=0,runoff_drop_in_l=0,runoff_drop_in_r=0"
-                    f",runoff_drop_out_l=0,runoff_drop_out_r=0,blend={BLEND:g}\n")
+        if pit_knots:
+            for d, _, _, _, half, apron, island, bank in pit_knots:
+                u = d / pit_knots[-1][0]
+                f.write(f"pit,{u:.9g},half_width_l={fmt(half)},half_width_r={fmt(half)}"
+                        f",camber=0,bank_deg={fmt(bank)},kerb_w=0,kerb_h=0"
+                        f",runoff_in_l={fmt(apron)},runoff_in_r={fmt(island)}"
+                        f",runoff_out_l=0,runoff_out_r=0,runoff_drop_in_l=0,runoff_drop_in_r=0"
+                        f",blend={BLEND:g}\n")
 
     # bands.csv（9 条，顺序即契约）
     with open(os.path.join(OUT_DIR, "bands.csv"), "w", encoding="utf-8", newline="\n") as f:
@@ -1226,22 +1203,26 @@ def write_map(check_only=False, no_pit=False):
     # walls.csv
     with open(os.path.join(OUT_DIR, "walls.csv"), "w", encoding="utf-8", newline="\n") as f:
         f.write("# corridor, u0, u1, side, offset, height, thickness, material\n")
-        u = lambda d: (d % lap) / lap
-        write_barriers(f, "left", 0, 1, lap)
-        # 右侧：维修区出入口两段敞开（真实 pit entry/exit 靠白线和分流岛，没有横在
-        # 路边的硬墙）。区间必须按**环绕**写：维修道停在 [span0, span3]，其中
-        # span3 = 5600 已经越过一圈（= lap + 148.76），直接取 u 会得到 1.027 ——
-        # 上一版就是这样写出一行 u0 > u1，被当成 0..1 全段，于是入口段也有墙
-        # （门禁量到首个墙面 7.25 m，要求 > 15）。
-        end_u = u(span[3])          # 出口尖（跨线后折算回 [0,1)）
-        write_barriers(f, "right", end_u, u(span[0]), lap)
-        # 平行段：贴主赛道外沿的 pit wall，更厚。
-        f.write(f"main,{u(span[1]):.9g},{u(span[2]):.9g},right,0,{WALL_HEIGHT},"
-                f"{PIT_WALL_THICK},wall\n")
-        # 维修道自己那道**外侧墙**（远离主赛道那一侧 = 维修道剖面的 +lateral 端）。
-        # 没有它，入口张开段的横向射线会一路打空：门禁 `pit: the entry throat is
-        # open` 量的就是"从主赛道中线朝维修道打，越过整条维修道才碰到墙"。
-        f.write(f"pit,0,1,right,0,{WALL_HEIGHT},{PIT_WALL_THICK},wall\n")
+        def wall(corridor, start, end, side, thickness=WALL_THICK):
+            f.write(f"{corridor},{start:.9g},{end:.9g},{side},0,{WALL_HEIGHT},{thickness},wall\n")
+
+        write_barriers(f, OPPOSITE_WALL_SIDE, 0, 1, lap)
+        if pit_knots:
+            write_barriers(f, PIT_WALL_SIDE, 125.0 / lap, (PIT_ENTRY - 17.0) / lap, lap)
+            wall("main", (PIT_ENTRY + 43.0) / lap, 1, PIT_WALL_SIDE, PIT_WALL_THICK)
+            wall("main", 0, PIT_MAIN_WALL_END / lap, PIT_WALL_SIDE, PIT_WALL_THICK)
+            total_pit = pit_knots[-1][0]
+            wall("pit", 17.0 / total_pit, 252.0 / total_pit, PIT_WALL_SIDE)
+        else:
+            write_barriers(f, PIT_WALL_SIDE, 0, 1, lap)
+
+    pit_speed_start_z, pit_speed_end_z = -527.0, 50.0
+    if pit_knots:
+        import numpy as np
+
+        def at_z(z):
+            return np.interp(z, [row[2] for row in pit_knots],
+                             [row[0] for row in pit_knots]) / pit_knots[-1][0]
 
     # zones.csv
     with open(os.path.join(OUT_DIR, "zones.csv"), "w", encoding="utf-8", newline="\n") as f:
@@ -1252,7 +1233,7 @@ def write_map(check_only=False, no_pit=False):
         f.write("sector,0.3333,0.6667\n")
         f.write("sector,0.6667,0.9999\n")
         if not no_pit:
-            f.write(f"pit_speed,{0.02:.4f},{0.98:.4f},pit\n")
+            f.write(f"pit_speed,{at_z(pit_speed_start_z):.9g},{at_z(pit_speed_end_z):.9g},pit\n")
 
         for side, begin, end, material in OUTER_RUNOFF:
             f.write(f"runoff_{side},{begin/lap:.9g},{end/lap:.9g},main,{material}\n")
@@ -1262,6 +1243,23 @@ def write_map(check_only=False, no_pit=False):
         f.write("# corridor, u0, u1, kind, lateral0, lateral1, material[, material2]\n")
         f.write(f"main,{lap_line / lap:.9g},{(lap_line + 1.6) / lap:.9g},checker,"
                 f"{-7.0},{7.0},marking,marking_dark\n")
+
+        if pit_knots:
+            def paint(z0, z1, lo, hi, color):
+                f.write(f"pit,{at_z(z0):.9g},{at_z(z1):.9g},solid,{lo},{hi},{color}\n")
+
+            paint(-316, 0, -4.15, -3.92, "marking")
+            # Paint each stopping box on the garage-side working apron.
+            for index in range(GARAGE_BAYS):
+                garage_d = lap + GARAGE_STATION_FROM_ZERO - GARAGE_WIDTH / 2
+                garage_d += GARAGE_WIDTH / GARAGE_BAYS * (index + 0.5)
+                pos, _, _ = frame_at(dense, garage_d % lap)
+                z = pos[1]
+                paint(z - 3.0, z + 3.0, -8.21, -8.02, "pit_yellow")
+                paint(z - 3.0, z - 2.8, -10.5, -8.02, "pit_yellow")
+                paint(z + 2.8, z + 3.0, -10.5, -8.02, "pit_yellow")
+            paint(pit_speed_start_z, pit_speed_start_z + .5, -2.5, 2.5, "marking")
+            paint(pit_speed_end_z, pit_speed_end_z + .5, -2.5, 2.5, "marking")
 
     # materials.csv（与内置表同 id 显式写出）
     with open(os.path.join(OUT_DIR, "materials.csv"), "w", encoding="utf-8", newline="\n") as f:
@@ -1279,6 +1277,7 @@ def write_map(check_only=False, no_pit=False):
             ("tyre_fence", 0.40, 0.10, 0.12, 0.29, 0.25, 1, 8, 0.15, 0.34, 0.29, 1, "wall"),
             ("wall", 0.40, 0.10, 0.69, 0.70, 0.71, 1, 8, 0.59, 0.60, 0.61, 1, "wall"),
             ("marking", 1.00, 0.02, 0.94, 0.94, 0.93, 1, 0, 0.94, 0.94, 0.93, 1, "road"),
+            ("pit_yellow", 1.00, 0.02, 0.98, 0.77, 0.17, 1, 0, 0.98, 0.77, 0.17, 1, "road"),
             ("marking_dark", 1.00, 0.02, 0.16, 0.16, 0.17, 1, 0, 0.16, 0.16, 0.17, 1, "road"),
         ]
         for r in rows:
@@ -1401,9 +1400,22 @@ def write_map(check_only=False, no_pit=False):
                 yaw = math.degrees(math.atan2(aim[0], aim[1])) + yaw_extra
                 f.write(f"{proto},{x:.2f},{z:.2f},{y_off:.2f},{yaw:.1f},{sc}\n")
 
+            if pit_knots:
+                for index, accent in enumerate(TEAM_ACCENTS):
+                    name = f"pitwall_{accent}"
+                    if not os.path.isfile(os.path.join(prop_dir, name + ".obj")):
+                        raise FileNotFoundError(name)
+                    d = lap + GARAGE_STATION_FROM_ZERO - GARAGE_WIDTH / 2
+                    d += 2.0 * GARAGE_WIDTH / GARAGE_BAYS * (index + 0.5)
+                    pos, _, rgt = frame_at(dense, d % lap)
+                    lat = -10.1
+                    x, z = pos[0] + rgt[0] * lat, pos[1] + rgt[1] * lat
+                    yaw = math.degrees(math.atan2(-rgt[0], -rgt[1]))
+                    f.write(f"{name},{x:.2f},{z:.2f},0.00,{yaw:.1f},1\n")
+
     if os.path.isfile(os.path.join(prop_dir, "start_gantry.obj")):
         from sic_surroundings import populate
-        populate(OUT_DIR)
+        populate(OUT_DIR, features)
     print(f"wrote {OUT_DIR}")
     return 0
 

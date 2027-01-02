@@ -2048,12 +2048,7 @@ int RunTrackWindingTest(IPhysicsWorld& world) {
 //      数之间的空档里：距车顶 3.80 m、距灯箱底 0.70 m —— 两侧都不贴身，而且
 //      没有任何实例的几何落在这 4.5 m 宽的空档里（AP-11）。
 //
-// `start_gantry` 是**唯一**允许在维修道沥青上落地的实例：本图维修道内沿
-// PIT_EDGE = 7.16 m 紧贴主赛道沥青边（7.25 m），灯架腿在 ±10…±11.5 m，落在维修道
-// 沥青上无处可避。主赛道沥青对它照样断言（腿在 10 m > 7.25 m 通过）；维修道那一支
-// 显式放行并**单独打印计数**（不许静默）：见 `[SKIP] props: … spanning instance(s)`。
-// 等 pit 侧手性问题（docs/track-orientation.md §5 的 PIT_SIDE）修好、维修道翻到
-// 另一侧之后，这个例外应当自然消失，届时删掉它并重新断言。
+// 发车灯架与其他道具同样使用这条门禁。维修道与主赛道之间的独立走台留出支腿位置。
 //
 // 判别力自证（AP-09）：同一函数里喂四个合成实例 —— 压在主赛道中线（必须报）、
 // 离开 30 m（不许报）、压在维修道中线（必须报维修道那一条）、整栋悬空 ≥ 6 m
@@ -2067,12 +2062,10 @@ constexpr int kPropAsphaltBand = 4;          // 带表下标：左外→右外�
 constexpr float kPropStepToBandRatio = 0.25f;   // 步长 = 最窄沥青带宽 × 它
 
 // 允许在维修道沥青上落地的实例（见上面的注释）。
-bool IsSpanningProp(const std::string& name) { return name == "start_gantry"; }
 
 struct PropHits {
     int onAsphalt = 0;        // 压在主赛道沥青上的实例数
     int onPitAsphalt = 0;     // 压在维修道沥青上的实例数
-    int spanningSkipped = 0;  // 维修道那一支被放行的跨空实例数（会打印出来）
     int noGround = 0;         // 没有任何贴地几何的实例数（会打印出来）
     int alongDropped[2] = {0, 0};   // 沿切线残差超限、被判为"不在这个站位旁边"的点数
                                     // （[0] = 主赛道走廊，[1] = 维修道走廊）
@@ -2162,7 +2155,6 @@ PropHits ScanPropsOnAsphalt(const Track& track, const std::vector<PropProto>& pr
         const PropProto& proto = protos[static_cast<size_t>(inst.proto)];
         const size_t count = proto.positions.size() / 3;
         if (count == 0 || proto.indices.size() < 3) continue;
-        const bool spanning = IsSpanningProp(proto.name);
         const Quat yaw = Quat::FromAxisAngle(up, inst.yawDeg * kDegToRad);
         // 落点世界坐标：与 geometry.cpp 的实例化一致（地形高度 + 数据里的 y 偏移）。
         const Vec3 base{inst.position.x,
@@ -2191,10 +2183,6 @@ PropHits ScanPropsOnAsphalt(const Track& track, const std::vector<PropProto>& pr
         for (int slot = 0; slot < 2; ++slot) {
             const int corridor = (slot == 0) ? mainCorridor : pitCorridor;
             if (corridor < 0) continue;
-            if (slot == 1 && spanning) {
-                ++hits.spanningSkipped;
-                continue;   // 见上面的注释；计数会打印出来，不许静默
-            }
 
             const float d0 = track.ProjectDistance(corridor, base);
             const Vec3 c0 = track.PositionAt(corridor, d0);
@@ -2507,10 +2495,6 @@ int RunPropPlacementTest(IPhysicsWorld& world, const Config& config) {
 
     const PropHits hits = ScanPropsOnAsphalt(track, map.propProtos, map.props, asphaltMaterial,
                                              sampleStep, mainCorridor, pitCorridor, true);
-    if (hits.spanningSkipped > 0) {
-        std::printf("[SKIP] props: %d spanning instance(s) exempt from the pit-lane assertion "
-                    "(start_gantry; docs/buildings-shanghai.md §4.3)\n", hits.spanningSkipped);
-    }
     if (hits.noGround > 0) {
         std::printf("[SKIP] props: %d instance(s) have no geometry within %.1f m of their base\n",
                     hits.noGround, kPropBodyClearance);
@@ -2602,93 +2586,145 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
     check(maxRayError <= 0.03f, "pit: pit collision matches ProfileAt", maxRayError, 0.03f);
     check(surfaceErrors == 0, "pit: pit surface is road", static_cast<float>(surfaceErrors), 0.f);
 
-    // ---- 维修道右沿必须**咬住**主赛道左沿（P6：FIA 楔形入口）----------------
-    // 维修道与主赛道仍是两条并排走廊，但pit 右沿不再"共边重合"，而是咬进主赛道
-    // 平台 PIT_OVERLAP（5 cm）并低 3 cm，落在主赛道沥青下面：
-    //   · 咬进去，是因为几何折点（Hermite）和剖面参数（smoothstep）是两条各自
-    //     插值的曲线，右沿必然有亚厘米级抖动；留一条缝就会露出地形；
-    //   · 低 3 cm，是因为咬合区在主赛道沥青下方，同高会 z-fighting。
-    // 判据因此从"差 = 0"变成区间：横向 [−1 cm, +12 cm]（咬住但不过界），高度 ≤6 cm。
-    {
+    // Shanghai's surveyed lane is a separate road outside T16. The P0
+    // fixture models a continuous wedge and must still pass its seam gates.
+    const bool separatePit = mapName == "shanghai_intl";
+    if (separatePit) {
         const Vec3 up{0.f, 1.f, 0.f};
-        int seamChecked = 0;
-        int seamBad = 0;
-        float worstLat = 0.f;
-        float worstHeight = 0.f;
-        // 维修道在主赛道的哪一侧由几何决定，不写死：上海国际赛道的 pit 在**右侧**
-        // （OSM 的 building=garages 实测横向 +27…+59 m），而夹具在左侧。
-        const float midMain = track.ProjectDistance(0, track.PositionAt(pitId, 0.5f * pit.length));
-        const Vec3 midRight = Normalize(Cross(up, track.ForwardAt(0, midMain)));
-        const float pitCentreLat =
-            Dot(track.PositionAt(pitId, 0.5f * pit.length) - track.PositionAt(0, midMain), midRight);
-        const bool pitOnLeft = pitCentreLat > 0.f;
-        const int pitInnerEdge = pitOnLeft ? 0 : kBandBoundaryCount - 1;
-        for (size_t i = 0; i < pit.samples.size(); i += 3) {
-            const float d = pit.samples[i].distance;
-            const CrossProfile cp = track.BandsAt(pitId, d);
-            if (!cp.valid) continue;
-            const float lat = cp.lateral[pitInnerEdge];   // pit 靠主赛道那条边
-            const ProfileHit pitEdge = track.ProfileAt(pitId, d, lat);
-            const Vec3 p = track.PositionAt(pitId, d) +
-                           Normalize(Cross(up, track.ForwardAt(pitId, d))) * lat;
-            const float mainD = track.ProjectDistance(0, p);
-            const Vec3 mainRight = Normalize(Cross(up, track.ForwardAt(0, mainD)));
-            const float mainLat = Dot(p - track.PositionAt(0, mainD), mainRight);
-            const float mainEdge = track.EdgeLateralAt(0, mainD, pitOnLeft);
-            const ProfileHit mainHit = track.ProfileAt(0, mainD, mainLat);
-            const float lateralGap = pitOnLeft ? (mainEdge - mainLat) : (mainLat - mainEdge);
-            const float heightGap = std::fabs(pitEdge.height - mainHit.height);
-            ++seamChecked;
-            if (lateralGap < -0.01f || lateralGap > 0.12f || heightGap > 0.06f) {
-                ++seamBad;
-                worstLat = std::max(worstLat, std::fabs(lateralGap));
-                worstHeight = std::max(worstHeight, heightGap);
-                if (seamBad <= 6) {
-                    std::printf("[info] pit seam deviates: d=%.1f latGap=%.3f heightGap=%.3f "
-                                "pitLat=%.2f mainEdge=%.2f mainD=%.1f side=%s\n",
-                                d, lateralGap, heightGap, lat, mainEdge, mainD,
-                                pitOnLeft ? "left" : "right");
+        const float mid = .7f * pit.length;
+        const Vec3 center = track.PositionAt(pitId, mid);
+        const float mainD = track.ProjectDistance(0, center);
+        const Vec3 outward = Normalize(Cross(up, track.ForwardAt(0, mainD)));
+        const Vec3 main = track.PositionAt(mainD);
+        const float lateral = Dot(center - main, outward);
+        check(lateral < 0.f, "pit: garage and lane on the OSM side of the main straight",
+              lateral, 0.f);
+        const RayHit divider = world.Raycast(main + up * .6f, -outward, std::fabs(lateral), kInvalidBody);
+        check(divider.hit && SurfaceFromTag(divider.userData) == SurfaceType::Wall,
+              "pit: a wall separates the lane from the track", divider.hit ? 1.f : 0.f, 1.f);
+
+        // The first/last points of the separate corridor must be on the
+        // main paved surface. Rays down the approach and along the driving
+        // line detect a hole, a level mismatch or a wall across either mouth.
+        for (const bool exit : {false, true}) {
+            const float end = exit ? pit.length : 0.f;
+            const Vec3 mouth = track.PositionAt(pitId, end);
+            const float station = track.ProjectDistance(0, mouth);
+            const float lat = Dot(mouth - track.PositionAt(station),
+                                  Normalize(Cross(up, track.ForwardAt(0, station))));
+            const ProfileHit join = track.ProfileAt(0, station, lat);
+            float maxStep = std::fabs(join.height - mouth.y);
+            bool connected = join.inside && join.material >= 0 &&
+                             static_cast<size_t>(join.material) < map.materials.size() &&
+                             map.materials[static_cast<size_t>(join.material)].surface == SurfaceClass::Road;
+            Vec3 prev = mouth;
+            for (int i = 1; i <= 15; ++i) {
+                const Vec3 next = track.PositionAt(pitId, end + static_cast<float>(exit ? -i : i));
+                const RayHit floor = world.Raycast(next + up * 1.0f, -up, 2.f, kInvalidBody);
+                connected &= floor.hit && SurfaceFromTag(floor.userData) == SurfaceType::Road;
+                if (floor.hit) maxStep = std::max(maxStep, std::fabs(floor.point.y - next.y));
+                const Vec3 step = next - prev;
+                const RayHit block = world.Raycast(prev + up * .6f, Normalize(step),
+                                                  Length(step), kInvalidBody);
+                connected &= !block.hit || SurfaceFromTag(block.userData) != SurfaceType::Wall;
+                prev = next;
+            }
+            check(connected, exit ? "pit: exit connects to main road without a wall"
+                                  : "pit: entrance connects to main road without a wall",
+                  connected ? 1.f : 0.f, 1.f);
+            check(maxStep <= .06f, exit ? "pit: exit join step is within 6 cm"
+                                        : "pit: entrance join step is within 6 cm", maxStep, .06f);
+        }
+    } else {
+        // ---- 维修道右沿必须**咬住**主赛道左沿（P6：FIA 楔形入口）----------------
+        // 维修道与主赛道仍是两条并排走廊，但pit 右沿不再"共边重合"，而是咬进主赛道
+        // 平台 PIT_OVERLAP（5 cm）并低 3 cm，落在主赛道沥青下面：
+        //   · 咬进去，是因为几何折点（Hermite）和剖面参数（smoothstep）是两条各自
+        //     插值的曲线，右沿必然有亚厘米级抖动；留一条缝就会露出地形；
+        //   · 低 3 cm，是因为咬合区在主赛道沥青下方，同高会 z-fighting。
+        // 判据因此从"差 = 0"变成区间：横向 [−1 cm, +12 cm]（咬住但不过界），高度 ≤6 cm。
+        {
+            const Vec3 up{0.f, 1.f, 0.f};
+            int seamChecked = 0;
+            int seamBad = 0;
+            float worstLat = 0.f;
+            float worstHeight = 0.f;
+            // 维修道在主赛道的哪一侧由几何决定，不写死：上海国际赛道的 pit 在**右侧**
+            // （OSM 的 building=garages 实测横向 +27…+59 m），而夹具在左侧。
+            const float midMain = track.ProjectDistance(0, track.PositionAt(pitId, 0.5f * pit.length));
+            const Vec3 midRight = Normalize(Cross(up, track.ForwardAt(0, midMain)));
+            const float pitCentreLat =
+                Dot(track.PositionAt(pitId, 0.5f * pit.length) - track.PositionAt(0, midMain), midRight);
+            const bool pitOnRight = pitCentreLat > 0.f;
+            const int pitInnerEdge = pitOnRight ? 0 : kBandBoundaryCount - 1;
+            for (size_t i = 0; i < pit.samples.size(); i += 3) {
+                const float d = pit.samples[i].distance;
+                const CrossProfile cp = track.BandsAt(pitId, d);
+                if (!cp.valid) continue;
+                const float lat = cp.lateral[pitInnerEdge];   // pit 靠主赛道那条边
+                const ProfileHit pitEdge = track.ProfileAt(pitId, d, lat);
+                const Vec3 p = track.PositionAt(pitId, d) +
+                               Normalize(Cross(up, track.ForwardAt(pitId, d))) * lat;
+                const float mainD = track.ProjectDistance(0, p);
+                const Vec3 mainRight = Normalize(Cross(up, track.ForwardAt(0, mainD)));
+                const float mainLat = Dot(p - track.PositionAt(0, mainD), mainRight);
+                const float mainEdge = track.EdgeLateralAt(0, mainD, pitOnRight);
+                const ProfileHit mainHit = track.ProfileAt(0, mainD, mainLat);
+                const float lateralGap = pitOnRight ? (mainEdge - mainLat) : (mainLat - mainEdge);
+                const float heightGap = std::fabs(pitEdge.height - mainHit.height);
+                ++seamChecked;
+                if (lateralGap < -0.01f || lateralGap > 0.12f || heightGap > 0.06f) {
+                    ++seamBad;
+                    worstLat = std::max(worstLat, std::fabs(lateralGap));
+                    worstHeight = std::max(worstHeight, heightGap);
+                    if (seamBad <= 6) {
+                        std::printf("[info] pit seam deviates: d=%.1f latGap=%.3f heightGap=%.3f "
+                                    "pitLat=%.2f mainEdge=%.2f mainD=%.1f side=%s\n",
+                                    d, lateralGap, heightGap, lat, mainEdge, mainD,
+                                    pitOnRight ? "right" : "left");
+                    }
                 }
             }
+            std::printf("[info] pit seam: %d 个样品，%d 个咬不住（最大横向 %.2f m / 高度 %.3f m）\n",
+                        seamChecked, seamBad, worstLat, worstHeight);
+            check(seamChecked > 40, "pit: the lane edge was sampled", static_cast<float>(seamChecked),
+                  40.f);
+            check(seamBad == 0, "pit: lane edge bites the main track edge", static_cast<float>(seamBad),
+                  0.f);
         }
-        std::printf("[info] pit seam: %d 个样品，%d 个咬不住（最大横向 %.2f m / 高度 %.3f m）\n",
-                    seamChecked, seamBad, worstLat, worstHeight);
-        check(seamChecked > 40, "pit: the lane edge was sampled", static_cast<float>(seamChecked),
-              40.f);
-        check(seamBad == 0, "pit: lane edge bites the main track edge", static_cast<float>(seamBad),
-              0.f);
-    }
 
-    // ---- 入口是"楔形张开"，不是"护栏上开个洞"（P6）------------------------
-    // 真实维修区的入口是 200~300 m 的斜线（FIA 附录 O §7.3：总宽变化 ≤1 m/20 m），
-    // 从赛道边缘向外张开，这一段本来就**没有**主赛道左壁——只有 pit 外侧墙在
-    // 远处跟着张开。所以一根横向射线在入口段靠后的位置应该越过整条维修道
-    // （≥15 m）才碰到墙；而平行段应该 8 m 左右就撞上 pit wall。
-    // 入口顶点本身（平台只有 1.4 m 宽）射线当然很短，那不是"开口被堵"。
-    {
-        const Vec3 up{0.f, 1.f, 0.f};
-        // 朝**维修道自己那一侧**打射线（p0 的 pit 在左，上海国际赛道的在右）。
-        const float midMain2 = track.ProjectDistance(0, track.PositionAt(pitId, 0.5f * pit.length));
-        const Vec3 midRight2 = Normalize(Cross(up, track.ForwardAt(0, midMain2)));
-        const float centreLat2 =
-            Dot(track.PositionAt(pitId, 0.5f * pit.length) - track.PositionAt(0, midMain2), midRight2);
-        const float sideSign = centreLat2 > 0.f ? 1.f : -1.f;
-        auto firstWallDistance = [&](float pitDistance) {
-            const float mainD = track.ProjectDistance(0, track.PositionAt(pitId, pitDistance));
-            const Vec3 from = track.PositionAt(0, mainD) + Vec3{0.f, 0.6f, 0.f};
-            const Vec3 dir = midRight2 * sideSign;
-            const RayHit hit = world.Raycast(from, dir, 40.f, kInvalidBody);
-            if (!hit.hit) return -1.f;
-            if (SurfaceFromTag(hit.userData) != SurfaceType::Wall) return -1.f;
-            return Length(hit.point - from);
-        };
-        const float atEntry = firstWallDistance(200.f);   // 入口段靠后，平台已张开 ~9.5 m
-        const float atMiddle = firstWallDistance(0.5f * pit.length);   // 维修中段
-        std::printf("[info] pit wall: 入口段后部首个墙面 %.2f m，维修中段 %.2f m\n", atEntry,
-                    atMiddle);
-        check(atEntry > 15.f, "pit: the entry throat is open (no wall across it)", atEntry, 15.f);
-        check(atMiddle > 0.f && atMiddle < 10.f, "pit: a wall separates the lane from the track",
-              atMiddle, 10.f);
+        // ---- 入口是"楔形张开"，不是"护栏上开个洞"（P6）------------------------
+        // 真实维修区的入口是 200~300 m 的斜线（FIA 附录 O §7.3：总宽变化 ≤1 m/20 m），
+        // 从赛道边缘向外张开，这一段本来就**没有**主赛道左壁——只有 pit 外侧墙在
+        // 远处跟着张开。所以一根横向射线在入口段靠后的位置应该越过整条维修道
+        // （≥15 m）才碰到墙；而平行段应该 8 m 左右就撞上 pit wall。
+        // 入口顶点本身（平台只有 1.4 m 宽）射线当然很短，那不是"开口被堵"。
+        {
+            const Vec3 up{0.f, 1.f, 0.f};
+            // 朝**维修道自己那一侧**打射线（p0 的 pit 在左，上海国际赛道的在右）。
+            const float midMain2 = track.ProjectDistance(0, track.PositionAt(pitId, 0.5f * pit.length));
+            const Vec3 midRight2 = Normalize(Cross(up, track.ForwardAt(0, midMain2)));
+            const float centreLat2 =
+                Dot(track.PositionAt(pitId, 0.5f * pit.length) - track.PositionAt(0, midMain2), midRight2);
+            const float sideSign = centreLat2 > 0.f ? 1.f : -1.f;
+            auto firstWallDistance = [&](float pitDistance) {
+                const float mainD = track.ProjectDistance(0, track.PositionAt(pitId, pitDistance));
+                const Vec3 from = track.PositionAt(0, mainD) + Vec3{0.f, 0.6f, 0.f};
+                const Vec3 dir = midRight2 * sideSign;
+                const RayHit hit = world.Raycast(from, dir, 40.f, kInvalidBody);
+                if (!hit.hit) return -1.f;
+                if (SurfaceFromTag(hit.userData) != SurfaceType::Wall) return -1.f;
+                return Length(hit.point - from);
+            };
+            const float atEntry = firstWallDistance(200.f);   // 入口段靠后，平台已张开 ~9.5 m
+            const float atMiddle = firstWallDistance(0.5f * pit.length);   // 维修中段
+            std::printf("[info] pit wall: 入口段后部首个墙面 %.2f m，维修中段 %.2f m\n", atEntry,
+                        atMiddle);
+            check(atEntry > 15.f, "pit: the entry throat is open (no wall across it)", atEntry, 15.f);
+            check(atMiddle > 0.f && atMiddle < 10.f, "pit: a wall separates the lane from the track",
+                  atMiddle, 10.f);
+        }
+
     }
 
     // ---- 入口/出口的张开斜率 ≤ FIA 的 1 m / 20 m（P6）----------------------
@@ -2701,7 +2737,8 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
         for (const TrackSample& s : pit.samples) {
             const CrossProfile cp = track.BandsAt(pitId, s.distance);
             if (!cp.valid) continue;
-            width.push_back(cp.lateral[kBandBoundaryCount - 1] - cp.lateral[0]);
+            width.push_back(separatePit ? cp.lateral[7] - cp.lateral[3]
+                                        : cp.lateral[kBandBoundaryCount - 1] - cp.lateral[0]);
             dist.push_back(s.distance);
         }
         float maxRate = 0.f;
@@ -2724,7 +2761,7 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
     float maxStep = -1e9f;
     for (float d = 5.f; d < pit.length; d += 20.f) {
         const Vec3 pos = track.PositionAt(pitId, d);
-        const float mainD = track.ProjectDistance(0, pos, hint);
+        const float mainD = track.ProjectDistance(pos, hint);
         hint = mainD;
         if (prevMain >= 0.f) {
             // 维修道跨终点线时主赛道进度会从 length 回绕到 0（上海国际赛道的 pit
@@ -2758,7 +2795,10 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
     const float dt = 1.f / 240.f;
     float drift = 0.f, hint2 = d0;
     int offCorridor = 0;
-    for (int i = 0; i < static_cast<int>(7.f / dt); ++i) {
+    // Let the Shanghai car clear the tight entry bend before checking speed.
+    // Keep sampling corridor membership while it slows and turns.
+    const float driveTime = separatePit ? 10.f : 7.f;
+    for (int i = 0; i < static_cast<int>(driveTime / dt); ++i) {
         const Vec3 pos = car.State().transform.position;
         const float dNow = track.ProjectDistance(pitId, pos, hint2);
         hint2 = dNow;
@@ -2766,9 +2806,19 @@ int RunPitCorridorTest(IPhysicsWorld& world, const Config& config) {
         drift = std::max(drift, Length(Vec3{pos.x - center.x, 0.f, pos.z - center.z}));
         if (track.CorridorIdAt(pos + Vec3{0.f, 0.2f, 0.f}) != pitId) ++offCorridor;
         const Vec3 fwd = TransformDirection(car.State().transform, Vec3{0.f, 0.f, 1.f});
-        const Vec3 target = track.PositionAt(pitId, std::min(dNow + 25.f, pit.length - 1.f));
+        const float lookAhead = separatePit ? 8.f : 25.f;
+        const float ahead = std::min(dNow + lookAhead, pit.length - 1.f);
+        const Vec3 target = track.PositionAt(pitId, ahead);
         CarInput in;
         in.throttle = 0.5f;
+        if (separatePit) {
+            const float curvature = std::max(std::fabs(track.CurvatureAt(pitId, dNow)),
+                                             std::fabs(track.CurvatureAt(pitId, ahead)));
+            const float targetSpeed = std::min(80.f / 3.6f, std::sqrt(5.f / std::max(.001f, curvature)));
+            const float speedError = targetSpeed - car.State().speed;
+            in.throttle = Clampf(speedError * .18f, 0.f, .5f);
+            in.brake = Clampf(-speedError * .18f, 0.f, .6f);
+        }
         // steer +1 = 车辆几何右（= forward x up）；目标在右时 Cross(fwd, to).y < 0。
         in.steer = Clampf(-Cross(fwd, Normalize(target - pos)).y * 3.5f, -1.f, 1.f);
         car.Update(in, dt);

@@ -4,7 +4,7 @@ drs,0.661169,0.808096
 sector,0.0,0.3333
 sector,0.3333,0.6667
 sector,0.6667,0.9999
-pit_speed,0.0200,0.9800,pit
+pit_speed,0.169725968,0.94329049,pit
 runoff_right,0.0266304248,0.0817278554,main,gravel
 runoff_left,0.0964205036,0.132968466,main,asphalt_runoff
 runoff_right,0.220389722,0.247020147,main,gravel

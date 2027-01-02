@@ -30,3 +30,10 @@ Python 3 + numpy + Pillow：
 `python build_shanghai.py <独立输出目录>`
 不会访问参考模型或网络，生成全部 OBJ/MTL/PNG、validation.json 和预览。 
 
+
+
+### 维修区更新
+
+从仓库根目录运行 `python assets/import/buildings/build_shanghai.py <输出目录> --pit`。
+维修楼输出到该目录下的 `pit_building/`，11 个维修墙指挥台及共用图集输出到该目录顶层。
+模型以原维修楼平面中心为基准，地基向下，维修设备伸向车道，全部车位留空。

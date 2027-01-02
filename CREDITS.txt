@@ -18,3 +18,11 @@ Both notices are reproduced verbatim from the author/licence records in
 assets/import/LICENSES.md, which stays the single source of truth for source
 links, download dates and the per-model inspection numbers.
 Binaural filters derived from MIT KEMAR normal pinna, Bill Gardner and Keith Martin, Copyright 1994 MIT Media Laboratory. Generated with libmysofa.
+
+Shanghai International Circuit map data
+---------------------------------------
+© OpenStreetMap contributors (https://www.openstreetmap.org/copyright).
+Open Database License 1.0 (https://opendatacommons.org/licenses/odbl/1-0/).
+The source extracts and way IDs are in tools/data/sic_centerline.geojson
+and tools/data/sic_surroundings.geojson. The game projects the coordinates
+to its local map and adds its own geometry, profiles and surface artwork.
